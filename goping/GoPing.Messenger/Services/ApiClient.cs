@@ -53,7 +53,8 @@ public sealed class ApiClient : IDisposable
         _http = new HttpClient
         {
             BaseAddress = new Uri(BaseUrl + "/"),
-            Timeout = TimeSpan.FromSeconds(20)
+            // 500 MB uploads need far more than the old 20 second default.
+            Timeout = TimeSpan.FromMinutes(10)
         };
         _http.DefaultRequestHeaders.UserAgent.ParseAdd("GoPing-Client/1.0");
     }

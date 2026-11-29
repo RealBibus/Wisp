@@ -1,14 +1,18 @@
-using System.Drawing;
-using System.Drawing.Imaging;
 using System.IO;
 using System.Text;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
 
 namespace GoPing.Services;
 
-/// <summary>Prepares media files for upload without adding external dependencies.</summary>
+/// <summary>Prepares media files for upload without platform-specific codecs.</summary>
 public sealed class MediaCompressionService
 {
-    /// <summary>Downsamples and re-encodes images as JPEG, preserving GIF animations.</summary>
+    /// <summary>
+    /// Downsamples and re-encodes images as JPEG. Windows imaging (WIC) also
+    /// handles WebP, so screenshots saved in that format can be sent too.
+    /// Animated GIFs are kept untouched.
+    /// </summary>
     public Task<(byte[] Bytes, string Mime, string Extension)> CompressImageAsync(
         byte[] input, int maxDimension = 1920, int quality = 82)
     {
@@ -52,74 +56,68 @@ public sealed class MediaCompressionService
         if (input.Length >= 3 && input[0] == (byte)'G' && input[1] == (byte)'I' && input[2] == (byte)'F')
             return (input, "image/gif", ".gif");
 
-        bool looksLikeJpeg = input.Length >= 3 && input[0] == 0xFF && input[1] == 0xD8 && input[2] == 0xFF;
         using var source = new MemoryStream(input, writable: false);
-        using Image image = Image.FromStream(source);
+        BitmapFrame frame = BitmapFrame.Create(
+            source, BitmapCreateOptions.IgnoreColorProfile, BitmapCacheOption.OnLoad);
 
-        int orientation = ReadOrientation(image);
-        if (looksLikeJpeg && orientation <= 1
-            && image.Width <= maxDimension && image.Height <= maxDimension
-            && image.RawFormat.Guid == ImageFormat.Jpeg.Guid)
-        {
-            return (input, "image/jpeg", ".jpg");
-        }
+        var group = new TransformGroup();
+        AddOrientation(group, ReadOrientation(frame.Metadata as BitmapMetadata));
+        double scale = Math.Min(1.0, (double)maxDimension / Math.Max(frame.PixelWidth, frame.PixelHeight));
+        if (scale < 1.0) group.Children.Add(new ScaleTransform(scale, scale));
 
-        if (orientation > 1) image.RotateFlip(RotateFlipFor(orientation));
+        BitmapSource output = group.Children.Count > 0
+            ? new TransformedBitmap(frame, group)
+            : frame;
 
-        double scale = Math.Min(1.0, (double)maxDimension / Math.Max(image.Width, image.Height));
-        int width = Math.Max(1, (int)Math.Round(image.Width * scale));
-        int height = Math.Max(1, (int)Math.Round(image.Height * scale));
-
-        using var bitmap = new Bitmap(width, height, PixelFormat.Format24bppRgb);
-        using (var graphics = Graphics.FromImage(bitmap))
-        {
-            graphics.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
-            graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.HighQuality;
-            graphics.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
-            graphics.DrawImage(image, new Rectangle(0, 0, width, height));
-        }
-
-        using var output = new MemoryStream();
-        ImageCodecInfo? codec = ImageCodecInfo.GetImageEncoders()
-            .FirstOrDefault(c => string.Equals(c.MimeType, "image/jpeg", StringComparison.OrdinalIgnoreCase));
-        if (codec is null)
-        {
-            bitmap.Save(output, ImageFormat.Jpeg);
-        }
-        else
-        {
-            using var parameters = new EncoderParameters(1);
-            parameters.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, (long)quality);
-            bitmap.Save(output, codec, parameters);
-        }
-        return (output.ToArray(), "image/jpeg", ".jpg");
+        var encoder = new JpegBitmapEncoder { QualityLevel = quality };
+        encoder.Frames.Add(BitmapFrame.Create(output));
+        using var target = new MemoryStream();
+        encoder.Save(target);
+        return (target.ToArray(), "image/jpeg", ".jpg");
     }
 
-    private static int ReadOrientation(Image image)
+    private static int ReadOrientation(BitmapMetadata? metadata)
     {
         try
         {
-            PropertyItem? item = image.GetPropertyItem(0x0112);
-            if (item?.Value is { Length: > 0 } value) return value[0];
+            object? value = metadata?.GetQuery("System.Orientation");
+            return value is null ? 1 : Convert.ToInt32(value);
         }
-        catch (ArgumentException)
+        catch
         {
-            // No EXIF orientation block on this image.
+            return 1;
         }
-        return 1;
     }
 
-    private static RotateFlipType RotateFlipFor(int orientation) => orientation switch
+    private static void AddOrientation(TransformGroup group, int orientation)
     {
-        2 => RotateFlipType.RotateNoneFlipX,
-        3 => RotateFlipType.Rotate180FlipNone,
-        4 => RotateFlipType.Rotate180FlipX,
-        5 => RotateFlipType.Rotate90FlipX,
-        6 => RotateFlipType.Rotate90FlipNone,
-        7 => RotateFlipType.Rotate270FlipX,
-        8 => RotateFlipType.Rotate270FlipNone,
-        _ => RotateFlipType.RotateNoneFlipNone
-    };
+        switch (orientation)
+        {
+            case 2:
+                group.Children.Add(new ScaleTransform(-1, 1));
+                break;
+            case 3:
+                group.Children.Add(new RotateTransform(180));
+                break;
+            case 4:
+                group.Children.Add(new ScaleTransform(1, -1));
+                break;
+            case 5:
+                group.Children.Add(new RotateTransform(90));
+                group.Children.Add(new ScaleTransform(-1, 1));
+                break;
+            case 6:
+                group.Children.Add(new RotateTransform(90));
+                break;
+            case 7:
+                group.Children.Add(new RotateTransform(270));
+                group.Children.Add(new ScaleTransform(-1, 1));
+                break;
+            case 8:
+                group.Children.Add(new RotateTransform(270));
+                break;
+        }
+    }
 
     private static string VideoExtension(byte[] input)
     {

@@ -37,14 +37,31 @@ public class GlobalExceptionHandler {
     }
 
     @ExceptionHandler(MissingServletRequestPartException.class)
-    public ResponseEntity<ErrorDtos.ErrorEnvelope> handleMissingPart(HttpServletRequest request) {
+    public ResponseEntity<ErrorDtos.ErrorEnvelope> handleMissingPart(
+            MissingServletRequestPartException e, HttpServletRequest request) {
+        String part = partForRequest(request);
         return build(HttpStatus.UNPROCESSABLE_ENTITY, "VALIDATION_ERROR",
-                "Выберите файл аватарки", Map.of("avatar", "файл обязателен"), request);
+                "Выберите файл: " + part, Map.of(part, "файл обязателен"), request);
     }
 
     @ExceptionHandler(MaxUploadSizeExceededException.class)
     public ResponseEntity<ErrorDtos.ErrorEnvelope> handleMaxUpload(HttpServletRequest request) {
-        return build(HttpStatus.PAYLOAD_TOO_LARGE, "AVATAR_TOO_LARGE", "Файл слишком большой", null, request);
+        String part = partForRequest(request);
+        String code = switch (part) {
+            case "avatar" -> "AVATAR_TOO_LARGE";
+            case "audio" -> "VOICE_TOO_LARGE";
+            default -> "FILE_TOO_LARGE";
+        };
+        return build(HttpStatus.PAYLOAD_TOO_LARGE, code, "Файл слишком большой", null, request);
+    }
+
+    /** The same generic multipart exceptions are used by avatar, voice and chat media endpoints. */
+    private static String partForRequest(HttpServletRequest request) {
+        String path = request.getRequestURI();
+        if (path.endsWith("/avatar")) return "avatar";
+        if (path.endsWith("/messages/voice")) return "audio";
+        if (path.endsWith("/messages/media")) return "file";
+        return "file";
     }
 
     @ExceptionHandler(MultipartException.class)

@@ -14,7 +14,8 @@ public enum CallStatus
     Incoming,
     Outgoing,
     Active,
-    Ended
+    Ended,
+    Busy
 }
 
 public sealed record CallInfo(string CallId, string ChatId, string PeerUserId, string PeerName);
@@ -61,6 +62,7 @@ public sealed class CallService
     private CancellationTokenSource? _screenCaptureCts;
     private Task? _screenCaptureTask;
     private WgcScreenCapturer? _wgcCapturer;
+    private CancellationTokenSource? _noAnswerCts;
 
     public CallService(ApiClient api, Func<string, Task> sendAsync, Action<string>? dropPending = null)
     {
@@ -98,6 +100,7 @@ public sealed class CallService
     public event Action<CallStatsSnapshot>? StatsUpdated;
     public event Action<bool, string?>? ScreenShareStateChanged;
     public event Action<bool, bool>? PeerMediaStateChanged;
+    public event Action<string>? Busy;
 
     public Task InitializeAsync(WebView2? webView = null)
     {
@@ -169,7 +172,7 @@ public sealed class CallService
                 _coreReady = false;
                 CallLogger.Error("WebView2 call engine init failed", ex);
             }
-        });
+        }).Task.Unwrap();
     }
 
     private static string DefaultIceJson() =>
@@ -288,14 +291,69 @@ public sealed class CallService
             _current = call;
             _muted = false;
             _deafened = false;
-            _localSignalsReady = true;
+            // Keep remote signals buffered until the WebView2 engine is started;
+            // a fast web peer can answer before getUserMedia has resolved.
+            _localSignalsReady = false;
             _pendingRemoteSignals.Clear();
         }
         IsScreenSharing = false;
         Emit(CallStatus.Outgoing, "Calling…");
-        await ExecJsAsync($"window.gopingCall && window.gopingCall.prepare(true,{JsStr(_iceServersJson)})");
-        await ExecJsAsync("window.gopingCall && window.gopingCall.startOutgoing()");
-        await SendAsync(new { type = "call.invite", chatId, callId = call.CallId });
+
+        // Register the call on the server before the engine can emit its offer.
+        // Otherwise the server sees an orphan signal and ends the call instantly.
+        await SendAsync(new { type = "call.invite", chatId, callId = call.CallId, video = false });
+        StartNoAnswerTimer(call.CallId);
+
+        try
+        {
+            await ExecJsAsync($"window.gopingCall && window.gopingCall.prepare(true,{JsStr(_iceServersJson)})");
+            await ExecJsAsync("window.gopingCall && window.gopingCall.startOutgoing()");
+            lock (_lock)
+            {
+                if (SameCall(_current?.CallId, call.CallId)) _localSignalsReady = true;
+            }
+            await DrainPendingSignalsAsync();
+            await SendMediaStateAsync();
+        }
+        catch (Exception ex)
+        {
+            CallLogger.Error("outgoing call engine failed", ex);
+            if (SameCall(_current?.CallId, call.CallId)) await EndAsync("engine-error");
+        }
+    }
+
+    /// <summary>
+    /// An unanswered outgoing call used to keep the client busy forever, which
+    /// silently swallowed every later incoming call (including from the web).
+    /// </summary>
+    private void StartNoAnswerTimer(string callId)
+    {
+        CancelNoAnswerTimer();
+        var cts = new CancellationTokenSource();
+        _noAnswerCts = cts;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(60), cts.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            CallLogger.Info($"no answer timeout callId={callId}");
+            Application.Current?.Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (SameCall(_current?.CallId, callId)) _ = EndAsync("no-answer");
+            }));
+        });
+    }
+
+    private void CancelNoAnswerTimer()
+    {
+        try { _noAnswerCts?.Cancel(); } catch { /* already disposed */ }
+        _noAnswerCts?.Dispose();
+        _noAnswerCts = null;
     }
 
     public async Task AcceptIncomingAsync()
@@ -328,7 +386,7 @@ public sealed class CallService
         lock (_lock) call = _current;
         if (call is null) return;
         await SendAsync(new { type = "call.end", callId = call.CallId, chatId = call.ChatId, reason });
-        Finish("Call ended", call.CallId);
+        Finish(reason == "no-answer" ? "No answer" : "Call ended", call.CallId);
     }
 
     public Task HandleInviteAsync(string callId, string chatId, string fromUserId, string peerName)
@@ -337,10 +395,15 @@ public sealed class CallService
         {
             if (_current is not null)
             {
-                // Busy - reject incoming
+                // Busy - reject incoming, but tell the user instead of silently dropping it.
+                CallLogger.Info($"busy, rejecting incoming call {callId}");
                 _ = SendAsync(new { type = "call.reject", callId, chatId });
+                void RaiseBusy() => Busy?.Invoke($"Missed call from {peerName} — you are on another call.");
+                if (Application.Current?.Dispatcher?.CheckAccess() == true) RaiseBusy();
+                else Application.Current?.Dispatcher?.BeginInvoke(new Action(RaiseBusy));
                 return Task.CompletedTask;
             }
+            CancelNoAnswerTimer();
             _current = new CallInfo(callId, chatId, fromUserId, peerName);
             _localSignalsReady = false;
             _pendingRemoteSignals.Clear();
@@ -360,6 +423,7 @@ public sealed class CallService
         CallInfo? call;
         lock (_lock) call = _current;
         if (call is null || !SameCall(call.CallId, callId)) return;
+        CancelNoAnswerTimer();
         Emit(CallStatus.Active, "Connecting…");
         await DrainPendingSignalsAsync();
         await SendMediaStateAsync();
@@ -569,7 +633,9 @@ public sealed class CallService
             {
                 var (maxW, jpegQ) = ResolveScreenShareQuality(ScreenShareQuality);
                 var capturer = _wgcCapturer;
-                string? dataUrl = capturer?.TryCaptureJpegBase64(maxW, jpegQ);
+                string? dataUrl = capturer is not null
+                    ? await capturer.TryCaptureJpegBase64Async(maxW, jpegQ)
+                    : null;
                 if (dataUrl is null) dataUrl = await CaptureFrameDataUrlGdiAsync(src, maxW, jpegQ);
                 if (dataUrl is not null)
                 {
@@ -732,6 +798,7 @@ public sealed class CallService
 
     private void Finish(string text, string? callId)
     {
+        CancelNoAnswerTimer();
         CallInfo? call;
         lock (_lock) call = _current;
         if (callId is not null && call is not null && !SameCall(call.CallId, callId))

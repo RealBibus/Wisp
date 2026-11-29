@@ -31,9 +31,12 @@ public class RateLimitFilter extends OncePerRequestFilter {
             "/api/v1/auth/refresh",
             "/api/v1/auth/logout",
             "/api/v1/auth/github/start",
-            "/api/v1/auth/github/callback",
-            "/api/v1/auth/github/poll"
+            "/api/v1/auth/github/callback"
     );
+    private static final String GITHUB_POLL_PATH = "/api/v1/auth/github/poll";
+    // The client polls every 1.5s for up to 10 minutes. The old auth bucket
+    // (30/min) expired in ~45s and broke GitHub login.
+    private static final int MIN_POLL_LIMIT = 120;
     private static final long WINDOW_MS = 60_000;
 
     private final ObjectMapper objectMapper;
@@ -60,7 +63,10 @@ public class RateLimitFilter extends OncePerRequestFilter {
         String bucket = null;
         int limit = 0;
 
-        if (AUTH_PATHS.contains(path) || path.startsWith("/api/v1/admin/")) {
+        if (GITHUB_POLL_PATH.equals(path)) {
+            bucket = "github-poll";
+            limit = Math.max(MIN_POLL_LIMIT, authLimit * 4);
+        } else if (AUTH_PATHS.contains(path) || path.startsWith("/api/v1/admin/")) {
             bucket = "auth";
             limit = authLimit;
         } else if ("GET".equalsIgnoreCase(request.getMethod())

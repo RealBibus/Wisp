@@ -15,11 +15,24 @@
     #sharePrompt button { border: 0; border-radius: 10px; padding: 10px 16px; font-size: 14px; cursor: pointer; margin: 0 6px; }
     #shareStartBtn { background: #5865f2; color: white; }
     #shareCancelBtn { background: #2b2d31; color: #f2f3f5; }
+    #videoControls { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%);
+                     z-index: 15; display: none; gap: 8px; padding: 8px; border-radius: 14px;
+                     background: rgba(20, 21, 24, .9); border: 1px solid #3a3c42; }
+    #videoControls.visible { display: flex; }
+    #videoControls button { border: 0; border-radius: 10px; padding: 9px 14px; font-size: 12px;
+                            font-family: Segoe UI, sans-serif; cursor: pointer;
+                            background: #2b2d31; color: #f2f3f5; }
+    #videoControls button:hover { background: #3a3c42; }
   </style>
 </head>
 <body>
   <div id="wrap">
     <video id="remoteVideo" autoplay playsinline></video>
+  </div>
+  <div id="videoControls">
+    <button id="videoPlayBtn" type="button" title="Pause or resume video">Pause</button>
+    <button id="videoMuteBtn" type="button" title="Mute or unmute video sound">Sound on</button>
+    <button id="videoFullscreenBtn" type="button" title="Toggle fullscreen">Full screen</button>
   </div>
   <div id="sharePrompt">
     <div class="card">

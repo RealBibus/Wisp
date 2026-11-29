@@ -47,7 +47,9 @@ Environment variables are read from `.env` automatically.
 | `GITHUB_CALLBACK_URL` | `http://localhost:8080/api/v1/auth/github/callback` | OAuth callback |
 | `UPLOAD_DIR` | `./data/uploads` | Uploaded avatars, voice and media files |
 | `PUBLIC_BASE_URL` | `http://localhost:8080` | Base for absolute media URLs |
-| `MAX_FILE_BYTES` | `52428800` | Multipart limit and max size for voice and media uploads |
+| `MAX_FILE_BYTES` | `524288000` | Multipart limit and max size for voice and media uploads |
+| `MAX_REQUEST_BYTES` | `528482304` | Total multipart request limit (500 MB plus form overhead) |
+| `MAX_SWALLOW_BYTES` | `528482304` | Multipart swallow size, so oversized requests return 413 |
 | `MAX_TEXT_LENGTH` | `4000` | Max message length in code points |
 | `MAX_VOICE_SECONDS` | `300` | Max voice message duration |
 | `MAX_CALL_MINUTES` | `0` | Max call length, 0 means unlimited |
@@ -74,7 +76,7 @@ If GitHub credentials are missing, GitHub endpoints return `503 GITHUB_NOT_CONFI
 PollDto fields are `id`, `question`, `options` (`id`, `text`, `votes`), `totalVotes`, `closed`, `votedOptionIdSet` and `myVoteOptionId`. Poll create and vote also send a `poll.updated` frame to chat members. `GET /api/v1/chats` items include `unreadCount` from the stored read timestamp, and `POST /api/v1/chats/{chatId}/read` clears it.
 
 ```json
-{ "maxTextLength": 4000, "maxVoiceSeconds": 300, "maxCallMinutes": 0, "maxFileBytes": 52428800 }
+{ "maxTextLength": 4000, "maxVoiceSeconds": 300, "maxCallMinutes": 0, "maxFileBytes": 524288000 }
 ```
 
 ## Server tokens

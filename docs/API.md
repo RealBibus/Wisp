@@ -133,10 +133,10 @@ Text length is 1 to the current `maxTextLength` limit, 4000 by default. The limi
 | GET | `/healthz` | Public, no prefix. `{"status":"ok"}` |
 | GET | `/readyz` | Public. `{"status":"ready"}` or 503 `DB_UNAVAILABLE` |
 
-Limits fields are `maxTextLength`, `maxVoiceSeconds`, `maxCallMinutes` and `maxFileBytes`. Defaults are 4000, 300, 0 (unlimited calls) and 52428800 bytes.
+Limits fields are `maxTextLength`, `maxVoiceSeconds`, `maxCallMinutes` and `maxFileBytes`. Defaults are 4000, 300, 0 (unlimited calls) and 524288000 bytes.
 
 ```json
-{ "allowDeleteOthersMessages": true, "limits": { "maxTextLength": 4000, "maxVoiceSeconds": 300, "maxCallMinutes": 0, "maxFileBytes": 52428800 } }
+{ "allowDeleteOthersMessages": true, "limits": { "maxTextLength": 4000, "maxVoiceSeconds": 300, "maxCallMinutes": 0, "maxFileBytes": 524288000 } }
 ```
 
 Public media paths are served from `UPLOAD_DIR` with `Cache-Control: public, max-age=86400`:
@@ -155,7 +155,7 @@ POST `/api/v1/chats/{chatId}/messages/voice` uses `multipart/form-data` with the
 - `durationSec`: optional integer, capped at `maxVoiceSeconds` (300 by default)
 - `replyToId`: optional UUID
 
-The file must be non-empty and at most the current `maxFileBytes` limit, 52428800 bytes by default. Allowed formats are webm, ogg, mp3, wav, m4a and mp4. mp4 and m4a are stored as `.m4a`. Other formats return 415. Files are saved to `UPLOAD_DIR/voice/<uuid>.<ext>`. The stored message has `kind:"voice"` and encrypted `text` equal to `{"path":"/media/voice/<uuid>.<ext>","durationSec":N}`. API and WebSocket responses replace `path` with an absolute URL built from `PUBLIC_BASE_URL`.
+The file must be non-empty and at most the current `maxFileBytes` limit, 524288000 bytes by default. Allowed formats are webm, ogg, mp3, wav, m4a and mp4. mp4 and m4a are stored as `.m4a`. Other formats return 415. Files are saved to `UPLOAD_DIR/voice/<uuid>.<ext>`. The stored message has `kind:"voice"` and encrypted `text` equal to `{"path":"/media/voice/<uuid>.<ext>","durationSec":N}`. API and WebSocket responses replace `path` with an absolute URL built from `PUBLIC_BASE_URL`.
 
 ## 6. WebSocket `/api/v1/ws`
 
@@ -256,7 +256,9 @@ Environment variables can also be set in a `.env` file in the working directory.
 | `UPLOAD_DIR` | `./data/uploads` | Root for `avatars/`, `voice/` and `media/` |
 | `PUBLIC_BASE_URL` | `http://localhost:8080` | Prefix for absolute media URLs |
 | `MAX_AVATAR_BYTES` | `5242880` | Avatar limit, 5 MiB |
-| `MAX_FILE_BYTES` | `52428800` | Multipart limit and max size for voice and media uploads |
+| `MAX_FILE_BYTES` | `524288000` | Multipart limit and max size for voice and media uploads |
+| `MAX_REQUEST_BYTES` | `528482304` | Total multipart request limit (500 MB plus form overhead) |
+| `MAX_SWALLOW_BYTES` | `528482304` | Multipart swallow size, so oversized requests return 413 |
 | `MAX_TEXT_LENGTH` | `4000` | Max message length in code points |
 | `MAX_VOICE_SECONDS` | `300` | Max voice message duration |
 | `MAX_CALL_MINUTES` | `0` | Max call length, 0 means unlimited |

@@ -46,7 +46,7 @@ internal sealed class WgcScreenCapturer : IDisposable
         }
     }
 
-    public string? TryCaptureJpegBase64(int maxW = 960, long quality = 45L)
+    public async Task<string?> TryCaptureJpegBase64Async(int maxW = 960, long quality = 45L)
     {
         try
         {
@@ -63,7 +63,10 @@ internal sealed class WgcScreenCapturer : IDisposable
             {
                 int w = Math.Max(1, last.ContentSize.Width);
                 int h = Math.Max(1, last.ContentSize.Height);
-                using var sb = SoftwareBitmap.CreateCopyFromSurfaceAsync(last.Surface).GetAwaiter().GetResult();
+                // CreateCopyFromSurfaceAsync — асинхронный WinRT-вызов.
+                // Раньше .GetAwaiter().GetResult() блокировал поток захвата
+                // и мог подвесить передачу экрана.
+                using var sb = await SoftwareBitmap.CreateCopyFromSurfaceAsync(last.Surface);
                 using var converted = SoftwareBitmap.Convert(sb, BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied);
                 using var bmp = SoftwareBitmapToBitmap(converted, w, h);
                 if (bmp is null) return null;

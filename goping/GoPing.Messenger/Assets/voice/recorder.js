@@ -164,5 +164,99 @@
     post('cancelled', {});
   }
 
+  // ===================================================================
+  // Воспроизведение голосовых. Chromium (WebView2) умеет WebM/Opus и
+  // playbackRate, чего нет у WPF MediaPlayer. байты приходят из C# как
+  // base64 — это обходит zone-check .NET 10 и PROBLEM с PUBLIC_BASE_URL.
+  // ===================================================================
+  const audio = new Audio();
+  audio.preload = 'auto';
+  let audioObjectUrl = null;
+  // Events from a previous note can arrive after switching messages. The id
+  // lets C# ignore them instead of moving the new note's progress bar.
+  let playingMessageId = null;
+
+  audio.addEventListener('loadedmetadata', () => {
+    post('voice:meta', { id: playingMessageId, duration: Number.isFinite(audio.duration) ? audio.duration : 0 });
+  });
+  audio.addEventListener('timeupdate', () => {
+    post('voice:time', {
+      id: playingMessageId,
+      time: audio.currentTime || 0,
+      duration: Number.isFinite(audio.duration) ? audio.duration : 0
+    });
+  });
+  audio.addEventListener('ended', () => post('voice:ended', { id: playingMessageId }));
+  audio.addEventListener('error', () => post('voice:error', { id: playingMessageId, error: errText(audio.error) }));
+  audio.addEventListener('play', () => post('voice:state', { id: playingMessageId, playing: true }));
+  audio.addEventListener('pause', () => post('voice:state', { id: playingMessageId, playing: false }));
+
+  function bytesFromBase64(base64) {
+    const binary = atob(base64 || '');
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return bytes;
+  }
+
+  function releaseAudioUrl() {
+    if (audioObjectUrl) {
+      try { URL.revokeObjectURL(audioObjectUrl); } catch (_) {}
+      audioObjectUrl = null;
+    }
+  }
+
+  function playPromise() {
+    try {
+      const result = audio.play();
+      if (result && typeof result.catch === 'function') {
+        result.catch(e => post('voice:error', { id: playingMessageId, error: errText(e) }));
+      }
+    } catch (e) {
+      post('voice:error', { id: playingMessageId, error: errText(e) });
+    }
+  }
+
+  window.voicePlayer = {
+    play(arg) {
+      try {
+        const options = arg || {};
+        playingMessageId = options.id || null;
+        audio.pause();
+        releaseAudioUrl();
+        const blob = new Blob(
+          [bytesFromBase64(options.base64)],
+          { type: options.mime || 'audio/webm' }
+        );
+        audioObjectUrl = URL.createObjectURL(blob);
+        audio.src = audioObjectUrl;
+        audio.playbackRate = Math.min(4, Math.max(0.25, Number(options.rate) || 1));
+        const from = Math.max(0, Number(options.from) || 0);
+        if (from > 0) {
+          const restore = () => {
+            audio.removeEventListener('loadedmetadata', restore);
+            try { audio.currentTime = Math.min(from, audio.duration || from); } catch (_) {}
+          };
+          audio.addEventListener('loadedmetadata', restore);
+        }
+        playPromise();
+      } catch (e) {
+        post('voice:error', { id: playingMessageId, error: errText(e) });
+      }
+    },
+    pause() { try { audio.pause(); } catch (_) {} },
+    resume() { playPromise(); },
+    stop() {
+      try { audio.pause(); audio.currentTime = 0; } catch (_) {}
+      releaseAudioUrl();
+      try { audio.removeAttribute('src'); audio.load(); } catch (_) {}
+    },
+    seek(seconds) {
+      try { audio.currentTime = Math.max(0, Number(seconds) || 0); } catch (_) {}
+    },
+    setRate(rate) {
+      try { audio.playbackRate = Math.min(4, Math.max(0.25, Number(rate) || 1)); } catch (_) {}
+    }
+  };
+
   window.voiceRecorder = { start, stop, cancel };
 })();

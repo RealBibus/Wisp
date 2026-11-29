@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO;
 using System.Net.Http;
 using System.Text.Json;
@@ -16,14 +17,60 @@ public partial class MainWindow
 {
     private readonly Dictionary<string, int> _unreadCounts = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _listenedVoices = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, double> _voiceSpeeds = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, VoiceAudioVisual> _voiceVisuals = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, TextBlock> _voiceListenedGlyphs = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, BitmapImage> _avatarBitmaps = new(StringComparer.OrdinalIgnoreCase);
+    private readonly MediaImageService _mediaImages = new();
+    private readonly VoiceAudioCache _voiceCache = new();
     private readonly DispatcherTimer _typingTimer = new() { Interval = TimeSpan.FromSeconds(2.5) };
     private string? _typingChatId;
     private MediaPayload? _activeMedia;
     private string? _activeMediaPath;
+    private string? _activeMediaSavedPath;
+    private readonly DispatcherTimer _mediaPositionTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
+    private bool _mediaPlaying;
+    private bool _mediaSeeking;
     private string _separatorKey = string.Empty;
     private string? _activeVoiceMessageId;
-    private readonly Dictionary<string, TextBlock> _voiceListenedGlyphs = new(StringComparer.OrdinalIgnoreCase);
+    private bool _voicePlaying;
+    private bool _voiceSeeking;
+    private bool _voiceStartPending;
+    private double _voicePositionSec;
+    private double _voiceDurationSec;
+
+    private sealed class VoiceAudioVisual
+    {
+        public string MessageId { get; init; } = "";
+        public StackPanel Bars { get; init; } = new();
+        public Grid Track { get; init; } = new();
+        public Border Fill { get; init; } = new();
+        public TextBlock Time { get; set; } = new();
+        public double FallbackDuration { get; init; }
+        public double LastRatio { get; set; } = -1;
+    }
+
+    // Аватары показываются в 26–40 px: кэшируем уменьшенную копию и не
+    // загружаем исходное изображение заново при каждом обновлении чата.
+    private async Task<BitmapImage?> LoadAvatarBitmapAsync(string url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return null;
+        if (_avatarBitmaps.TryGetValue(url, out BitmapImage? cached)) return cached;
+
+        byte[] bytes = await _api.DownloadAvatarAsync(url);
+        if (bytes.Length == 0) return null;
+
+        var bitmap = new BitmapImage();
+        bitmap.BeginInit();
+        bitmap.StreamSource = new MemoryStream(bytes, writable: false);
+        bitmap.CacheOption = BitmapCacheOption.OnLoad;
+        bitmap.DecodePixelWidth = 80;
+        bitmap.EndInit();
+        bitmap.Freeze();
+
+        if (_avatarBitmaps.Count > 120) _avatarBitmaps.Clear();
+        _avatarBitmaps[url] = bitmap;
+        return bitmap;
+    }
 
     private void InitializeFeatures()
     {
@@ -32,6 +79,11 @@ public partial class MainWindow
             EmojiCatalog.ClearCache();
             _messageRows.Clear();
             _unreadCounts.Clear();
+            _mediaImages.Clear();
+            _voiceCache.Clear();
+            _voiceVisuals.Clear();
+            _voiceListenedGlyphs.Clear();
+            _avatarBitmaps.Clear();
             AppLog.Info("In-memory caches cleared.");
         };
 
@@ -58,8 +110,6 @@ public partial class MainWindow
         if (AdminCloseButton is not null) AdminCloseButton.Click += AdminCloseButton_Click;
         if (AdminLoadLogsButton is not null) AdminLoadLogsButton.Click += AdminLoadLogsButton_Click;
         if (AdminIssueTokenButton is not null) AdminIssueTokenButton.Click += AdminIssueTokenButton_Click;
-        if (MediaSaveButton is not null) MediaSaveButton.Click += MediaSaveButton_Click;
-        if (MediaCloseButton is not null) MediaCloseButton.Click += MediaCloseButton_Click;
 
         _typingTimer.Tick += (_, _) =>
         {
@@ -483,114 +533,385 @@ public partial class MainWindow
     internal UIElement BuildMediaContent(ChatMessage message)
     {
         MediaPayload? media = message.ParseMedia();
-        var panel = new StackPanel { MinWidth = 200 };
+        var panel = new StackPanel { MinWidth = 220, MaxWidth = 360 };
         if (media is null)
         {
             panel.Children.Add(new TextBlock { Text = "Attachment", FontSize = 13 });
             return panel;
         }
 
-        string glyph = media.Kind == "video" ? "\uE714" : media.Kind == "photo" ? "\uE91B" : "\uE8E5";
+        bool isPhoto = string.Equals(media.Kind, "photo", StringComparison.OrdinalIgnoreCase);
+        string glyph = string.Equals(media.Kind, "video", StringComparison.OrdinalIgnoreCase)
+            ? "\uE714" : isPhoto ? "\uE91B" : "\uE8E5";
+
         var card = new Border
         {
-            CornerRadius = new CornerRadius(12),
-            Padding = new Thickness(12, 10, 12, 10),
+            CornerRadius = new CornerRadius(14),
+            Padding = new Thickness(8),
             BorderThickness = new Thickness(1),
             Cursor = Cursors.Hand,
-            Child = new StackPanel
-            {
-                Children =
-                {
-                    new TextBlock
-                    {
-                        Text = glyph + "   " + media.FileName,
-                        FontSize = 13,
-                        TextTrimming = TextTrimming.CharacterEllipsis
-                    },
-                    new TextBlock
-                    {
-                        Text = media.Kind.ToUpperInvariant()
-                            + (media.SizeBytes > 0 ? "  " + (media.SizeBytes / (1024.0 * 1024.0)).ToString("F1") + " MB" : ""),
-                        FontSize = 10,
-                        Margin = new Thickness(0, 4, 0, 0),
-                        Foreground = Brushes.Gray
-                    }
-                }
-            }
+            ToolTip = "Open preview"
         };
         card.SetResourceReference(Border.BackgroundProperty, "SurfaceBrush");
         card.SetResourceReference(Border.BorderBrushProperty, "BorderBrush");
+        card.MouseEnter += (_, _) => card.SetResourceReference(Border.BorderBrushProperty, "AccentBrush");
+        card.MouseLeave += (_, _) => card.SetResourceReference(Border.BorderBrushProperty, "BorderBrush");
+
+        var cardContent = new StackPanel();
+        if (isPhoto)
+        {
+            var placeholderIcon = new TextBlock
+            {
+                Text = glyph,
+                FontFamily = new FontFamily("Segoe MDL2 Assets"),
+                FontSize = 34,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            placeholderIcon.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
+            var placeholder = new Border
+            {
+                Width = 300,
+                Height = 190,
+                CornerRadius = new CornerRadius(10),
+                Child = placeholderIcon
+            };
+            placeholder.SetResourceReference(Border.BackgroundProperty, "SurfaceHoverBrush");
+
+            var thumbnail = new Image
+            {
+                Tag = message.Id,
+                Width = 300,
+                Height = 190,
+                Stretch = Stretch.Uniform,
+                IsHitTestVisible = false,
+                Visibility = Visibility.Collapsed
+            };
+            var stage = new Grid { Width = 300, Height = 190 };
+            stage.Children.Add(placeholder);
+            stage.Children.Add(thumbnail);
+            cardContent.Children.Add(stage);
+            _ = LoadMediaThumbnailAsync(ResolveMediaUrl(media.Url), thumbnail, placeholder, message.Id);
+        }
+        else
+        {
+            var tileIcon = new TextBlock
+            {
+                Text = glyph,
+                FontFamily = new FontFamily("Segoe MDL2 Assets"),
+                FontSize = 20,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            tileIcon.SetResourceReference(TextBlock.ForegroundProperty, "AccentBrush");
+            var tile = new Border
+            {
+                Width = 44,
+                Height = 44,
+                CornerRadius = new CornerRadius(10),
+                HorizontalAlignment = HorizontalAlignment.Left,
+                Child = tileIcon
+            };
+            tile.SetResourceReference(Border.BackgroundProperty, "SurfaceHoverBrush");
+
+            var caption = new StackPanel { Margin = new Thickness(10, 2, 0, 0) };
+            caption.Children.Add(new TextBlock
+            {
+                Text = media.FileName,
+                FontSize = 13,
+                FontWeight = FontWeights.SemiBold,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                MaxWidth = 250
+            });
+            caption.Children.Add(new TextBlock
+            {
+                Text = media.Kind.ToUpperInvariant()
+                    + (media.SizeBytes > 0 ? "  ·  " + FormatSize(media.SizeBytes) : ""),
+                FontSize = 11,
+                Margin = new Thickness(0, 3, 0, 0)
+            });
+            foreach (TextBlock label in caption.Children.OfType<TextBlock>())
+                label.SetResourceReference(TextBlock.ForegroundProperty,
+                    label.FontSize > 12 ? "TextBrush" : "MutedBrush");
+
+            var row = new Grid();
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            Grid.SetColumn(tile, 0);
+            Grid.SetColumn(caption, 1);
+            row.Children.Add(tile);
+            row.Children.Add(caption);
+            cardContent.Children.Add(row);
+        }
+
+        if (isPhoto)
+        {
+            var name = new TextBlock
+            {
+                Text = media.FileName,
+                FontSize = 12,
+                FontWeight = FontWeights.SemiBold,
+                Margin = new Thickness(4, 8, 4, 0),
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            name.SetResourceReference(TextBlock.ForegroundProperty, "TextBrush");
+            cardContent.Children.Add(name);
+        }
+
+        var metaLine = new TextBlock
+        {
+            Text = media.Kind.ToUpperInvariant()
+                + (media.SizeBytes > 0 ? "  ·  " + FormatSize(media.SizeBytes) : ""),
+            FontSize = 10,
+            Margin = new Thickness(4, 3, 4, 0)
+        };
+        metaLine.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
+        if (isPhoto) cardContent.Children.Add(metaLine);
+
+        card.Child = cardContent;
         card.MouseLeftButtonUp += (_, _) => OpenMediaPreview(media.Url, media.FileName, media.Kind);
         panel.Children.Add(card);
         return panel;
     }
 
-    internal void OpenMediaPreview(string url, string fileName, string kind)
+    private static string FormatSize(long bytes)
     {
-        if (MediaPreviewPopup is null) return;
-        _activeMediaPath = url.StartsWith("/media/", StringComparison.OrdinalIgnoreCase)
-            ? _api.BaseUrl.TrimEnd('/') + url : url;
-        _activeMedia = new MediaPayload(_activeMediaPath, fileName, 0, "", kind);
-        if (MediaFileNameText is not null) MediaFileNameText.Text = fileName;
-        if (MediaPreviewImage is not null && MediaPreviewVideo is not null)
-        {
-            bool isVideo = kind == "video";
-            MediaPreviewImage.Visibility = isVideo ? Visibility.Collapsed : Visibility.Visible;
-            MediaPreviewVideo.Visibility = isVideo ? Visibility.Visible : Visibility.Collapsed;
-            try
-            {
-                if (isVideo)
-                {
-                    MediaPreviewVideo.Source = new Uri(_activeMediaPath);
-                    MediaPreviewVideo.Play();
-                }
-                else
-                {
-                    var image = new BitmapImage();
-                    image.BeginInit();
-                    image.UriSource = new Uri(_activeMediaPath);
-                    image.CacheOption = BitmapCacheOption.OnLoad;
-                    image.EndInit();
-                    image.Freeze();
-                    MediaPreviewImage.Source = image;
-                }
-            }
-            catch (Exception ex)
-            {
-                SetChatStatus("Could not open media: " + ex.Message, true);
-            }
-        }
-        MediaPreviewPopup.IsOpen = true;
+        if (bytes >= 1024L * 1024L)
+            return (bytes / (1024.0 * 1024.0)).ToString("F1") + " MB";
+        return Math.Max(1, bytes / 1024).ToString() + " KB";
     }
 
-    private void MediaCloseButton_Click(object sender, RoutedEventArgs e)
+    private async Task LoadMediaThumbnailAsync(
+        string url, Image thumbnail, Border placeholder, string messageId)
     {
-        if (MediaPreviewPopup is null) return;
-        if (MediaPreviewVideo is not null)
-        {
-            MediaPreviewVideo.Stop();
-            MediaPreviewVideo.Source = null;
-        }
-        MediaPreviewPopup.IsOpen = false;
-        _activeMedia = null;
+        BitmapImage? image = await _mediaImages.LoadAsync(url, 360).ConfigureAwait(true);
+        if (image is null) return;
+        // The row may already have been recycled by RenderMessages.
+        if (!string.Equals(thumbnail.Tag as string, messageId, StringComparison.OrdinalIgnoreCase)
+            && thumbnail.Tag is not null) return;
+        thumbnail.Source = image;
+        thumbnail.Visibility = Visibility.Visible;
+        placeholder.Visibility = Visibility.Collapsed;
     }
+
+    /// <summary>
+    /// Normalizes media paths against the active server. The server may return
+    /// absolute URLs built from PUBLIC_BASE_URL; those must be fetched from the
+    /// server this client is actually connected to.
+    /// </summary>
+    private string ResolveMediaUrl(string url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return string.Empty;
+        string value = url.Trim();
+        if (value.StartsWith("//", StringComparison.Ordinal)) value = "https:" + value;
+
+        Uri baseUri = new(_api.BaseUrl);
+        if (Uri.TryCreate(value, UriKind.Absolute, out Uri? absolute)
+            && (absolute.Scheme == Uri.UriSchemeHttp || absolute.Scheme == Uri.UriSchemeHttps))
+        {
+            if (absolute.AbsolutePath.StartsWith("/media/", StringComparison.OrdinalIgnoreCase))
+            {
+                var builder = new UriBuilder(absolute)
+                {
+                    Scheme = baseUri.Scheme,
+                    Host = baseUri.Host,
+                    Port = baseUri.Port
+                };
+                return builder.Uri.ToString();
+            }
+            return absolute.ToString();
+        }
+
+        return baseUri.GetLeftPart(UriPartial.Authority)
+            + (value.StartsWith('/') ? value : "/" + value);
+    }
+
+    internal async void OpenMediaPreview(string url, string fileName, string kind)
+    {
+        if (MediaPreviewOverlay is null) return;
+        _activeMediaPath = ResolveMediaUrl(url);
+        _activeMedia = new MediaPayload(_activeMediaPath, fileName, 0, "", kind);
+        _activeMediaSavedPath = null;
+        if (MediaFileNameText is not null) MediaFileNameText.Text = fileName;
+
+        bool isVideo = string.Equals(kind, "video", StringComparison.OrdinalIgnoreCase);
+        MediaPreviewImage.Visibility = isVideo ? Visibility.Collapsed : Visibility.Visible;
+        MediaPreviewVideo.Visibility = isVideo ? Visibility.Visible : Visibility.Collapsed;
+        MediaVideoControls.Visibility = isVideo ? Visibility.Visible : Visibility.Collapsed;
+        MediaPreviewHint.Visibility = isVideo ? Visibility.Collapsed : Visibility.Visible;
+        MediaPreviewImage.Source = null;
+        MediaPreviewVideo.Source = null;
+        _mediaPositionTimer.Stop();
+        SetMediaPlaying(false);
+        _mediaSeeking = false;
+        MediaSeekSlider.Value = 0;
+        MediaPositionText.Text = "0:00 / 0:00";
+        MediaDownloadProgress.Value = 0;
+        MediaDownloadProgress.Visibility = Visibility.Visible;
+        MediaDownloadStatusText.Text = "Downloading " + fileName;
+        MediaPreviewOverlay.Visibility = Visibility.Visible;
+
+        try
+        {
+            // Every opened photo/video is saved to Downloads\GoPing Desktop with
+            // visible progress, then played directly from that local file.
+            string saved = await SaveActiveMediaAsync().ConfigureAwait(true);
+            if (isVideo)
+            {
+                MediaPreviewVideo.Source = new Uri(saved);
+                try
+                {
+                    MediaPreviewVideo.Play();
+                    SetMediaPlaying(true);
+                    _mediaPositionTimer.Start();
+                }
+                catch { /* source may be declined by the decoder */ }
+            }
+            else
+            {
+                BitmapImage? image = await _mediaImages
+                    .LoadFromFileAsync(saved, 1920).ConfigureAwait(true);
+                if (image is null) throw new InvalidOperationException("Unsupported or corrupted image format.");
+                MediaPreviewImage.Source = image;
+            }
+        }
+        catch (Exception ex)
+        {
+            MediaDownloadStatusText.Text = "Download failed";
+            MediaDownloadProgress.Visibility = Visibility.Collapsed;
+            if (MediaFileNameText is not null)
+                MediaFileNameText.Text = fileName + " — " + ex.Message;
+            SetChatStatus("Could not open media: " + ex.Message, true);
+        }
+    }
+
+    /// <summary>Streams the active media into the GoPing Desktop download folder.</summary>
+    private async Task<string> SaveActiveMediaAsync()
+    {
+        if (_activeMedia is null) throw new InvalidOperationException("No media selected.");
+
+        var progress = new Progress<double>(value =>
+        {
+            MediaDownloadProgress.Visibility = Visibility.Visible;
+            MediaDownloadProgress.Value = value;
+            MediaDownloadStatusText.Text = $"Downloading {value:F0}%";
+        });
+        string path = await _mediaImages
+            .DownloadToFileAsync(_activeMedia.Url, _activeMedia.FileName, progress)
+            .ConfigureAwait(true);
+        _activeMediaSavedPath = path;
+        MediaDownloadProgress.Visibility = Visibility.Collapsed;
+        MediaDownloadStatusText.Text = "Saved to " + path;
+        return path;
+    }
+
+    internal void CloseMediaPreview()
+    {
+        if (MediaPreviewOverlay is null) return;
+        _mediaPositionTimer.Stop();
+        SetMediaPlaying(false);
+        try { MediaPreviewVideo.Stop(); } catch { /* MediaElement may still be initializing */ }
+        MediaPreviewVideo.Source = null;
+        MediaPreviewImage.Source = null;
+        MediaVideoControls.Visibility = Visibility.Collapsed;
+        MediaPreviewHint.Visibility = Visibility.Visible;
+        MediaPreviewOverlay.Visibility = Visibility.Collapsed;
+        MediaDownloadProgress.Visibility = Visibility.Collapsed;
+        MediaDownloadStatusText.Text = string.Empty;
+        _activeMedia = null;
+        _activeMediaSavedPath = null;
+    }
+
+    private void MediaCloseButton_Click(object sender, RoutedEventArgs e) => CloseMediaPreview();
+
+    private void SetMediaPlaying(bool playing)
+    {
+        _mediaPlaying = playing;
+        MediaPlayPauseButton.Content = playing ? "\u2759\u2759" : "\u25B6";
+        MediaPlayPauseButton.ToolTip = playing ? "Pause" : "Play";
+    }
+
+    private void MediaPlayPauseButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (MediaPreviewVideo.Visibility != Visibility.Visible) return;
+        if (_mediaPlaying)
+        {
+            MediaPreviewVideo.Pause();
+            SetMediaPlaying(false);
+        }
+        else
+        {
+            MediaPreviewVideo.Play();
+            SetMediaPlaying(true);
+            _mediaPositionTimer.Start();
+        }
+    }
+
+    private void MediaPreviewVideo_MediaOpened(object sender, RoutedEventArgs e) => UpdateMediaPosition();
+
+    private void MediaPreviewVideo_MediaEnded(object sender, RoutedEventArgs e)
+    {
+        SetMediaPlaying(false);
+        _mediaPositionTimer.Stop();
+        MediaSeekSlider.Value = 0;
+        MediaPositionText.Text = "0:00 / " + MediaPositionText.Text.Split('/').LastOrDefault()?.Trim();
+    }
+
+    private void MediaSeekSlider_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+        => _mediaSeeking = true;
+
+    private void MediaSeekSlider_PreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+        => _mediaSeeking = false;
+
+    private void MediaSeekSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (!_mediaSeeking || MediaPreviewVideo.Visibility != Visibility.Visible) return;
+        if (!MediaPreviewVideo.NaturalDuration.HasTimeSpan) return;
+        double total = MediaPreviewVideo.NaturalDuration.TimeSpan.TotalSeconds;
+        MediaPreviewVideo.Position = TimeSpan.FromSeconds(e.NewValue / 1000.0 * total);
+    }
+
+    private void MediaVolumeSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (MediaPreviewVideo is not null) MediaPreviewVideo.Volume = e.NewValue;
+    }
+
+    private static string FormatMediaTime(double seconds)
+    {
+        if (!double.IsFinite(seconds) || seconds < 0) seconds = 0;
+        int whole = (int)seconds;
+        return (whole / 60) + ":" + (whole % 60).ToString("00", CultureInfo.InvariantCulture);
+    }
+
+    private void UpdateMediaPosition()
+    {
+        if (MediaPreviewVideo.Visibility != Visibility.Visible) return;
+        double total = MediaPreviewVideo.NaturalDuration.HasTimeSpan
+            ? MediaPreviewVideo.NaturalDuration.TimeSpan.TotalSeconds
+            : 0;
+        double position = MediaPreviewVideo.Position.TotalSeconds;
+        MediaPositionText.Text = FormatMediaTime(position) + " / " + FormatMediaTime(total);
+        if (!_mediaSeeking)
+            MediaSeekSlider.Value = total > 0
+                ? Math.Clamp(position / total * 1000.0, 0, 1000)
+                : 0;
+    }
+
+    private void MediaPreviewBackdrop_Click(object sender, System.Windows.Input.MouseButtonEventArgs e)
+        => CloseMediaPreview();
+
+    private void MediaPreviewStage_Click(object sender, System.Windows.Input.MouseButtonEventArgs e)
+        => e.Handled = true;
 
     private async void MediaSaveButton_Click(object sender, RoutedEventArgs e)
     {
         if (_activeMedia is null) return;
-        var dialog = new Microsoft.Win32.SaveFileDialog
-        {
-            Title = "Save media",
-            FileName = Path.GetFileName(_activeMedia.FileName),
-            Filter = "All files|*.*"
-        };
-        if (dialog.ShowDialog() != true) return;
         try
         {
-            using var client = new HttpClient();
-            byte[] bytes = await client.GetByteArrayAsync(_activeMedia.Url);
-            await File.WriteAllBytesAsync(dialog.FileName, bytes);
-            if (MediaFileNameText is not null) MediaFileNameText.Text = "Saved to " + dialog.FileName;
+            if (_activeMediaSavedPath is null)
+                await SaveActiveMediaAsync().ConfigureAwait(true);
+            else
+                System.Diagnostics.Process.Start("explorer.exe", $"/select,\"{_activeMediaSavedPath}\"");
         }
         catch (Exception ex)
         {
@@ -663,14 +984,22 @@ public partial class MainWindow
             AppLog.Debug("Voice message listened: " + messageId);
     }
 
-    internal double GetVoiceSpeed(string messageId)
-        => _voiceSpeeds.TryGetValue(messageId, out double speed) ? speed : 1.0;
+    internal static readonly double[] VoiceSpeeds = [1, 1.25, 1.5, 2, 3, 4];
 
-    internal double CycleVoiceSpeed(string messageId)
+    /// <summary>Скорость общая для всех голосовых сообщений — как в Telegram.</summary>
+    internal double GetVoiceSpeed()
     {
-        double current = GetVoiceSpeed(messageId);
-        double next = current switch { 1.0 => 1.5, 1.5 => 2.0, 2.0 => 4.0, _ => 1.0 };
-        _voiceSpeeds[messageId] = next;
+        double speed = _appSettings.VoiceSpeed;
+        return VoiceSpeeds.Any(value => Math.Abs(value - speed) < 0.01) ? speed : 1.0;
+    }
+
+    internal double CycleVoiceSpeed()
+    {
+        double current = GetVoiceSpeed();
+        int index = Array.FindIndex(VoiceSpeeds, value => Math.Abs(value - current) < 0.01);
+        double next = VoiceSpeeds[(index + 1) % VoiceSpeeds.Length];
+        _appSettings.VoiceSpeed = next;
+        AppSettingsStore.Save(_appSettings);
         return next;
     }
 

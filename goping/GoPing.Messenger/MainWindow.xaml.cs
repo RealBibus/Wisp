@@ -48,6 +48,9 @@ public partial class MainWindow : Window
     private bool _suppressChatSelection;
     private bool _refreshing;
     private bool _handlingRealtime;
+    private bool _realtimeRefreshChats;
+    private bool _realtimeRefreshMessages;
+    private string? _realtimeRefreshChatId;
     private bool _allowDeleteOthers = true;
     private bool _maximized;
     private Rect _restoreBounds;
@@ -79,16 +82,18 @@ public partial class MainWindow : Window
     private bool _voiceRecorderInitializing;
     private bool _voiceRecording;
     private TaskCompletionSource<(bool Ok, byte[] Bytes, string Mime, int DurationSec, string? Error)>? _voiceRecordTcs;
-    private readonly System.Windows.Media.MediaPlayer _voicePlayer = new();
     private Button? _activeVoiceButton;
     private string? _activeVoiceUrl;
     private bool _voiceHoldActive;
     private int _lastVoiceRecordMs;
     private DateTime _voiceRecordStartedAt;
     private readonly DispatcherTimer _voiceRecordTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
+    private readonly DispatcherTimer _voiceProgressTimer = new() { Interval = TimeSpan.FromMilliseconds(120) };
+    private double _pendingVoiceTime;
+    private double _pendingVoiceDuration;
+    private DateTime _lastVoiceWaveAt;
+    private Storyboard? _voicePulse;
     private readonly List<System.Windows.Shapes.Rectangle> _voiceBars = new();
-    private readonly DispatcherTimer _voicePlayTimer = new() { Interval = TimeSpan.FromMilliseconds(150) };
-    private System.Windows.Controls.StackPanel? _activeVoiceBars;
     private UpdateInfo? _pendingUpdate;
     private bool _updateBusy;
 
@@ -96,6 +101,8 @@ public partial class MainWindow : Window
     {
         CacheService.ApplyPendingClear();
         InitializeComponent();
+        // Make sure the download destination exists before the first media open.
+        _ = MediaImageService.DownloadsDirectory;
         SourceInitialized += (_, _) => WindowResizeHelper.Attach(this, () => !_maximized);
         _api = api;
         _user = user;
@@ -118,6 +125,12 @@ public partial class MainWindow : Window
         _calls.StatsUpdated += OnCallStatsUpdated;
         _calls.ScreenShareStateChanged += OnCallScreenShareStateChanged;
         _calls.PeerMediaStateChanged += OnCallPeerMediaStateChanged;
+        _calls.Busy += message => Dispatcher.BeginInvoke(new Action(() =>
+        {
+            SetChatStatus(message, true);
+            if (_appSettings.NativeNotifications)
+                NotificationService.ShowMessage("Missed call", message);
+        }));
         _refreshTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(15) };
         _refreshTimer.Tick += async (_, _) => await RefreshAsync();
         _callHideTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1400) };
@@ -135,10 +148,13 @@ public partial class MainWindow : Window
             double sec = (DateTime.UtcNow - _voiceRecordStartedAt).TotalSeconds;
             if (VoiceRecordingText is not null)
                 VoiceRecordingText.Text = $"{(int)sec / 60}:{(int)sec % 60:00}";
-            if (VoiceRecordingDot is not null)
-                VoiceRecordingDot.Opacity = VoiceRecordingDot.Opacity > 0.6 ? 0.3 : 1.0;
         };
-        _voicePlayTimer.Tick += (_, _) => UpdateVoicePlaybackProgress();
+        _voiceProgressTimer.Tick += (_, _) =>
+        {
+            _voiceProgressTimer.Stop();
+            UpdateVoicePlaybackProgress(_pendingVoiceTime, _pendingVoiceDuration);
+        };
+        _mediaPositionTimer.Tick += (_, _) => UpdateMediaPosition();
         _userSearchTimer.Tick += async (_, _) =>
         {
             _userSearchTimer.Stop();
@@ -442,15 +458,8 @@ public partial class MainWindow : Window
     {
         try
         {
-            byte[] bytes = await _api.DownloadAvatarAsync(url);
-            if (!Equals(ellipse.Tag, version)) return;
-
-            var bitmap = new BitmapImage();
-            bitmap.BeginInit();
-            bitmap.StreamSource = new MemoryStream(bytes);
-            bitmap.CacheOption = BitmapCacheOption.OnLoad;
-            bitmap.EndInit();
-            bitmap.Freeze();
+            BitmapImage? bitmap = await LoadAvatarBitmapAsync(url);
+            if (bitmap is null || !Equals(ellipse.Tag, version)) return;
 
             ellipse.Fill = new ImageBrush(bitmap) { Stretch = Stretch.UniformToFill };
             initial.Visibility = Visibility.Collapsed;
@@ -470,30 +479,46 @@ public partial class MainWindow : Window
         if (string.IsNullOrWhiteSpace(url)) return;
 
         TextBlock? initial = (image.Parent as Grid)?.Children.OfType<TextBlock>().FirstOrDefault();
+        if (_avatarBitmaps.TryGetValue(url, out BitmapImage? ready))
+        {
+            image.Tag = url;
+            image.Source = ready;
+            if (initial is not null) initial.Visibility = Visibility.Collapsed;
+            return;
+        }
         if (Equals(image.Tag, url)) return;
 
         image.Tag = url;
-        image.Source = null;
-        if (initial is not null) initial.Visibility = Visibility.Visible;
+        // Раньше Source сбрасывался в null — на каждый чих списка аватар
+        // мигал. Оставляем прежнее изображение до прихода новых байт.
+        await LoadChatAvatarAsync(image, initial, url);
+    }
 
+    private async Task LoadChatAvatarAsync(Image image, TextBlock? initial, string url)
+    {
         try
         {
-            byte[] bytes = await _api.DownloadAvatarAsync(url);
-            if (!Equals(image.Tag, url)) return;
-
-            var bitmap = new BitmapImage();
-            bitmap.BeginInit();
-            bitmap.StreamSource = new MemoryStream(bytes);
-            bitmap.CacheOption = BitmapCacheOption.OnLoad;
-            bitmap.EndInit();
-            bitmap.Freeze();
-
+            BitmapImage? bitmap = await LoadAvatarBitmapAsync(url);
+            if (bitmap is null || !Equals(image.Tag, url)) return;
             image.Source = bitmap;
             if (initial is not null) initial.Visibility = Visibility.Collapsed;
         }
         catch
         {
             // Оставляем буквенную заглушку, если аватар недоступен.
+        }
+    }
+
+    private async Task LoadMessageAvatarAsync(Image image, string url)
+    {
+        try
+        {
+            BitmapImage? bitmap = await LoadAvatarBitmapAsync(url);
+            if (bitmap is not null) image.Source = bitmap;
+        }
+        catch
+        {
+            // оставляем инициал
         }
     }
 
@@ -510,6 +535,11 @@ public partial class MainWindow : Window
 
             await RefreshChatsAsync(selectFirst: false);
             await LoadMessagesAsync();
+        }
+        catch (Exception ex)
+        {
+            // таймер не должен «умирать» молча из-за одного сбоя опроса
+            AppLog.Error("Refresh failed: " + ex.Message);
         }
         finally
         {
@@ -1040,6 +1070,9 @@ public partial class MainWindow : Window
         _readSignature = string.Empty;
         CloseMessageActions();
         _messageRows.Clear();
+        _voiceVisuals.Clear();
+        _voiceListenedGlyphs.Clear();
+        _separatorKey = string.Empty;
         MessagesPanel.Children.Clear();
         PinnedList.ItemsSource = null;
         PinnedBar.Visibility = Visibility.Collapsed;
@@ -1113,9 +1146,9 @@ public partial class MainWindow : Window
             {
                 await _api.MarkReadAsync(chatId);
                 _readSignature = readSignature;
+                // Обновляем только бейджи: полный RefreshChatsAsync здесь
+                // рекурсивно дёргал список и аватары при каждом прочтении.
                 ClearUnread(chatId);
-                if (_selectedChatId == chatId)
-                    await RefreshChatsAsync(selectFirst: false);
             }
         }
         catch (ApiException ex)
@@ -1232,6 +1265,8 @@ public partial class MainWindow : Window
             _separatorKey = separatorKey;
             MessagesPanel.Children.Clear();
             _messageRows.Clear();
+            _voiceVisuals.Clear();
+            _voiceListenedGlyphs.Clear();
         }
 
         var desiredIds = new HashSet<string>(StringComparer.Ordinal);
@@ -1262,6 +1297,8 @@ public partial class MainWindow : Window
             {
                 MessagesPanel.Children.Remove(existing.Row);
                 _messageRows.Remove(message.Id);
+                _voiceVisuals.Remove(message.Id);
+                _voiceListenedGlyphs.Remove(message.Id);
             }
 
             UIElement row = BuildMessageRow(message, dayLabel);
@@ -1274,6 +1311,8 @@ public partial class MainWindow : Window
         {
             MessagesPanel.Children.Remove(_messageRows[id].Row);
             _messageRows.Remove(id);
+            _voiceVisuals.Remove(id);
+            _voiceListenedGlyphs.Remove(id);
         }
 
         if (_popupMessage is not null && !desiredIds.Contains(_popupMessage.Id))
@@ -1363,22 +1402,19 @@ public partial class MainWindow : Window
 
                 if (!string.IsNullOrWhiteSpace(message.Sender.AvatarUrl))
                 {
-                    try
+                    string avatarUrl = message.Sender.AvatarUrl;
+                    var avatar = new Image
                     {
-                        var avatar = new Image
-                        {
-                            Width = 26,
-                            Height = 26,
-                            Stretch = Stretch.UniformToFill,
-                            Source = new BitmapImage(new Uri(message.Sender.AvatarUrl)),
-                            Clip = new EllipseGeometry(new Point(13, 13), 13, 13)
-                        };
-                        avatarGrid.Children.Add(avatar);
-                    }
-                    catch
-                    {
-                        // оставляем инициал
-                    }
+                        Width = 26,
+                        Height = 26,
+                        Stretch = Stretch.UniformToFill,
+                        Clip = new EllipseGeometry(new Point(13, 13), 13, 13)
+                    };
+                    if (_avatarBitmaps.TryGetValue(avatarUrl, out BitmapImage? cached))
+                        avatar.Source = cached;
+                    else
+                        _ = LoadMessageAvatarAsync(avatar, avatarUrl);
+                    avatarGrid.Children.Add(avatar);
                 }
 
                 avatarRow.Children.Add(avatarGrid);
@@ -1396,13 +1432,15 @@ public partial class MainWindow : Window
 
             var bubble = new Border
             {
-                CornerRadius = new CornerRadius(10),
-                Padding = new Thickness(11, 8, 11, 8),
-                MaxWidth = 430,
+                CornerRadius = own ? new CornerRadius(14, 4, 14, 14) : new CornerRadius(4, 14, 14, 14),
+                Padding = new Thickness(12, 9, 12, 9),
+                MaxWidth = 440,
                 BorderThickness = new Thickness(1)
             };
             bubble.SetResourceReference(Border.BackgroundProperty, own ? "PrimaryBrush" : "SurfaceBrush");
-            bubble.SetResourceReference(Border.BorderBrushProperty, own ? "PrimaryBrush" : "BorderBrush");
+            bubble.SetResourceReference(Border.BorderBrushProperty,
+                !string.IsNullOrWhiteSpace(message.PinScope) ? "AccentBrush"
+                : own ? "PrimaryBrush" : "BorderBrush");
 
             var content = new StackPanel();
 
@@ -1655,35 +1693,43 @@ public partial class MainWindow : Window
     private UIElement BuildVoiceContent(ChatMessage message, bool own)
     {
         var vp = message.ParseVoice();
-        string url = vp?.Url ?? "";
-        if (!string.IsNullOrWhiteSpace(url) && url.StartsWith("/media/", StringComparison.OrdinalIgnoreCase))
-            url = _api.BaseUrl.TrimEnd('/') + url;
+        string url = ResolveMediaUrl(vp?.Url ?? "");
         int dur = vp?.DurationSec ?? 0;
 
-        var grid = new Grid { MinWidth = 180 };
+        var grid = new Grid { MinWidth = 200 };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
         var btn = new Button
         {
-            Width = 34, Height = 34,
+            Width = 34,
+            Height = 34,
             Margin = new Thickness(0, 0, 10, 0),
             Padding = new Thickness(0),
             Cursor = System.Windows.Input.Cursors.Hand,
-            Tag = url,
-            Content = new TextBlock { Text = "\uE768", FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 14, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
+            Content = new TextBlock
+            {
+                Text = "\uE768",
+                FontFamily = new FontFamily("Segoe MDL2 Assets"),
+                FontSize = 14,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            }
         };
         btn.SetResourceReference(Control.ForegroundProperty, own ? "PrimaryForegroundBrush" : "TextBrush");
         btn.SetResourceReference(Control.BackgroundProperty, own ? "PrimaryBrush" : "SurfaceHoverBrush");
         btn.BorderThickness = new Thickness(0);
-        btn.Click += (_, _) => ToggleVoicePlayback(btn, url, message.Id);
+        btn.Click += (_, _) => _ = ToggleVoicePlayback(btn, url, message.Id);
+        if (string.Equals(_activeVoiceMessageId, message.Id, StringComparison.OrdinalIgnoreCase))
+            ((TextBlock)btn.Content).Text = _voicePlaying ? "\uE769" : "\uE768";
 
-        // Декоративная волна, детерминированная по id сообщения
+        // waveform dekoratивная, но прогресс по ней рисуется по реальному времени
         var wave = new StackPanel
         {
-            Orientation = System.Windows.Controls.Orientation.Horizontal,
+            Orientation = Orientation.Horizontal,
             VerticalAlignment = VerticalAlignment.Center,
-            Height = 22
+            Height = 22,
+            IsHitTestVisible = false
         };
         int seed = 17;
         foreach (char c in message.Id) seed = seed * 31 + c;
@@ -1701,16 +1747,85 @@ public partial class MainWindow : Window
                 VerticalAlignment = VerticalAlignment.Center,
                 Opacity = 0.45
             };
-            bar.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, own ? "PrimaryForegroundBrush" : "AccentBrush");
+            bar.SetResourceReference(System.Windows.Shapes.Shape.FillProperty,
+                own ? "PrimaryForegroundBrush" : "AccentBrush");
             wave.Children.Add(bar);
         }
-        btn.Tag = wave;
+
+        // Перетаскиваемая дорожка прогресса.
+        var track = new Grid
+        {
+            Height = 10,
+            Margin = new Thickness(0, 2, 0, 0),
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Cursor = Cursors.Hand,
+            Background = Brushes.Transparent
+        };
+        var background = new Border
+        {
+            Height = 3,
+            VerticalAlignment = VerticalAlignment.Center,
+            CornerRadius = new CornerRadius(1.5),
+            IsHitTestVisible = false
+        };
+        background.SetResourceReference(Border.BackgroundProperty, "BorderBrush");
+        track.Children.Add(background);
+        var fill = new Border
+        {
+            Height = 3,
+            Width = 0,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Center,
+            CornerRadius = new CornerRadius(1.5),
+            IsHitTestVisible = false
+        };
+        fill.SetResourceReference(Border.BackgroundProperty,
+            own ? "PrimaryForegroundBrush" : "AccentBrush");
+        track.Children.Add(fill);
+
+        track.PreviewMouseLeftButtonDown += (s, e) =>
+        {
+            _voiceSeeking = true;
+            ((UIElement)s).CaptureMouse();
+            SeekVoiceFromPointer((Grid)s, btn, url, message.Id, dur, e.GetPosition((Grid)s).X);
+            e.Handled = true;
+        };
+        track.PreviewMouseMove += (s, e) =>
+        {
+            if (!_voiceSeeking) return;
+            SeekVoiceFromPointer((Grid)s, btn, url, message.Id, dur, e.GetPosition((Grid)s).X);
+            e.Handled = true;
+        };
+        track.PreviewMouseLeftButtonUp += (s, e) =>
+        {
+            if (!_voiceSeeking) return;
+            SeekVoiceFromPointer((Grid)s, btn, url, message.Id, dur, e.GetPosition((Grid)s).X);
+            _voiceSeeking = false;
+            ((UIElement)s).ReleaseMouseCapture();
+            e.Handled = true;
+        };
+
+        var visual = new VoiceAudioVisual
+        {
+            MessageId = message.Id,
+            Bars = wave,
+            Track = track,
+            Fill = fill,
+            FallbackDuration = dur
+        };
+        _voiceVisuals[message.Id] = visual;
+        if (string.Equals(_activeVoiceMessageId, message.Id, StringComparison.OrdinalIgnoreCase))
+        {
+            double total = _voiceDurationSec > 0 ? _voiceDurationSec : dur;
+            PaintVoiceProgress(visual, _voicePositionSec, total);
+        }
 
         var stack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         var meta = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 3, 0, 0) };
         var sub = new TextBlock { Text = dur > 0 ? FormatDuration(dur) : "Audio", FontSize = 11 };
         sub.SetResourceReference(TextBlock.ForegroundProperty, own ? "PrimaryForegroundBrush" : "MutedBrush");
         if (own) sub.Opacity = 0.85;
+        visual.Time = sub;
         meta.Children.Add(sub);
 
         var listened = new TextBlock
@@ -1728,117 +1843,240 @@ public partial class MainWindow : Window
 
         var speedButton = new Button
         {
-            Content = GetVoiceSpeed(message.Id).ToString("0.#") + "x",
+            Content = FormatSpeed(GetVoiceSpeed()),
+            Tag = "voice-speed",
             FontSize = 10,
             Width = 34,
             Height = 20,
             Padding = new Thickness(0),
             Margin = new Thickness(8, -2, 0, 0),
             Cursor = Cursors.Hand,
-            ToolTip = "Playback speed"
+            ToolTip = "Playback speed (all voice messages)"
         };
-        speedButton.SetResourceReference(Control.ForegroundProperty, own ? "PrimaryForegroundBrush" : "MutedBrush");
+        speedButton.SetResourceReference(Control.ForegroundProperty,
+            own ? "PrimaryForegroundBrush" : "MutedBrush");
         speedButton.Background = Brushes.Transparent;
         speedButton.BorderThickness = new Thickness(0);
         speedButton.Click += (_, _) =>
         {
-            double speed = CycleVoiceSpeed(message.Id);
-            speedButton.Content = speed.ToString("0.#") + "x";
-            if (string.Equals(_activeVoiceMessageId, message.Id, StringComparison.OrdinalIgnoreCase))
-                _voicePlayer.SpeedRatio = speed;
+            double speed = CycleVoiceSpeed();
+            ApplyVoiceSpeedToUi(speed);
+            // Скорость общая: применяем к тому, что сейчас играет, а не к кнопке.
+            if (!string.IsNullOrEmpty(_activeVoiceMessageId))
+                _ = RunVoiceScriptAsync("window.voicePlayer && window.voicePlayer.setRate("
+                    + speed.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) + ")");
         };
         meta.Children.Add(speedButton);
 
-        stack.Children.Add(wave);
-        stack.Children.Add(meta);
+        var body = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        body.Children.Add(wave);
+        body.Children.Add(track);
+        body.Children.Add(meta);
 
         Grid.SetColumn(btn, 0);
-        Grid.SetColumn(stack, 1);
+        Grid.SetColumn(body, 1);
         grid.Children.Add(btn);
-        grid.Children.Add(stack);
+        grid.Children.Add(body);
         return grid;
     }
 
-    private void UpdateVoicePlaybackProgress()
+    private static string FormatSpeed(double speed)
+        => speed.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) + "x";
+
+    private static IEnumerable<DependencyObject> VisualTree(DependencyObject root)
     {
-        if (_activeVoiceBars is null) return;
-        if (!_voicePlayer.NaturalDuration.HasTimeSpan) return;
-        double total = _voicePlayer.NaturalDuration.TimeSpan.TotalSeconds;
+        int count = VisualTreeHelper.GetChildrenCount(root);
+        for (int i = 0; i < count; i++)
+        {
+            DependencyObject child = VisualTreeHelper.GetChild(root, i);
+            yield return child;
+            foreach (DependencyObject descendant in VisualTree(child)) yield return descendant;
+        }
+    }
+
+    private void ApplyVoiceSpeedToUi(double speed)
+    {
+        if (MessagesPanel is null) return;
+        string label = FormatSpeed(speed);
+        foreach (Button button in VisualTree(MessagesPanel).OfType<Button>())
+        {
+            if (string.Equals(button.Tag as string, "voice-speed", StringComparison.Ordinal))
+                button.Content = label;
+        }
+    }
+
+    private void SeekVoiceFromPointer(
+        Grid track, Button btn, string url, string messageId, int fallbackDuration, double x)
+    {
+        double total = _voiceDurationSec > 0 ? _voiceDurationSec : fallbackDuration;
         if (total <= 0) return;
-        double ratio = Math.Clamp(_voicePlayer.Position.TotalSeconds / total, 0, 1);
-        int count = _activeVoiceBars.Children.Count;
+        double ratio = track.ActualWidth > 0
+            ? Math.Clamp(x / track.ActualWidth, 0, 1)
+            : 0;
+        double seconds = ratio * total;
+        if (_voiceVisuals.TryGetValue(messageId, out VoiceAudioVisual? visual))
+            PaintVoiceProgress(visual, seconds, total);
+
+        if (!string.Equals(_activeVoiceMessageId, messageId, StringComparison.OrdinalIgnoreCase))
+        {
+            // Dragging an inactive note starts playback from the dropped point.
+            if (_voiceStartPending) return;
+            _voiceStartPending = true;
+            _ = StartVoiceAtAsync(btn, url, messageId, seconds);
+            return;
+        }
+
+        _voicePositionSec = seconds;
+        _ = RunVoiceScriptAsync("window.voicePlayer && window.voicePlayer.seek("
+            + seconds.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) + ")");
+    }
+
+    private async Task StartVoiceAtAsync(Button btn, string url, string messageId, double seconds)
+    {
+        try
+        {
+            await ToggleVoicePlayback(btn, url, messageId, seconds).ConfigureAwait(true);
+        }
+        finally
+        {
+            _voiceStartPending = false;
+        }
+    }
+
+    private void UpdateVoicePlaybackProgress(double position, double duration)
+    {
+        _voicePositionSec = Math.Max(0, position);
+        if (duration > 0) _voiceDurationSec = duration;
+        if (_activeVoiceMessageId is null
+            || !_voiceVisuals.TryGetValue(_activeVoiceMessageId, out VoiceAudioVisual? visual)) return;
+        PaintVoiceProgress(visual, _voicePositionSec,
+            _voiceDurationSec > 0 ? _voiceDurationSec : visual.FallbackDuration);
+    }
+
+    private void PaintVoiceProgress(VoiceAudioVisual visual, double position, double total)
+    {
+        double ratio = total > 0 ? Math.Clamp(position / total, 0, 1) : 0;
+        if (visual.LastRatio >= 0 && Math.Abs(ratio - visual.LastRatio) < 0.002) return;
+        visual.LastRatio = ratio;
+        visual.Fill.Width = ratio * Math.Max(visual.Track.ActualWidth, 180);
+        int count = visual.Bars.Children.Count;
         int played = (int)(ratio * count);
         for (int i = 0; i < count; i++)
-            if (_activeVoiceBars.Children[i] is System.Windows.Shapes.Rectangle bar)
+            if (visual.Bars.Children[i] is System.Windows.Shapes.Rectangle bar)
                 bar.Opacity = i < played ? 1.0 : 0.45;
+
+        bool active = string.Equals(_activeVoiceMessageId, visual.MessageId, StringComparison.OrdinalIgnoreCase);
+        string prefix = active && _voicePlaying ? "Playing" : (position > 0 ? "Paused" : "");
+        visual.Time.Text = string.IsNullOrEmpty(prefix)
+            ? (total > 0 ? FormatDuration((int)total) : "Audio")
+            : $"{prefix} {FormatDuration((int)position)} / {FormatDuration((int)total)}";
     }
 
-    private void ResetVoicePlaybackVisual()
+    private void ResetVoicePlaybackVisual(string? messageId)
     {
-        _voicePlayTimer.Stop();
-        if (_activeVoiceBars is not null)
-            foreach (var child in _activeVoiceBars.Children)
+        if (messageId is not null && _voiceVisuals.TryGetValue(messageId, out VoiceAudioVisual? visual))
+        {
+            visual.LastRatio = -1;
+            visual.Fill.Width = 0;
+            foreach (object child in visual.Bars.Children)
                 if (child is System.Windows.Shapes.Rectangle bar) bar.Opacity = 0.45;
-        _activeVoiceBars = null;
+            visual.Time.Text = visual.FallbackDuration > 0
+                ? FormatDuration((int)visual.FallbackDuration)
+                : "Audio";
+        }
     }
 
-    private void ToggleVoicePlayback(Button btn, string url, string messageId)
+    private void SetVoicePlaying(bool playing)
+    {
+        _voicePlaying = playing;
+        if (_activeVoiceButton?.Content is TextBlock glyph)
+            glyph.Text = playing ? "\uE769" : "\uE768";
+        if (_voicePositionSec > 0) UpdateVoicePlaybackProgress(_voicePositionSec, _voiceDurationSec);
+    }
+
+    private async Task RunVoiceScriptAsync(string script)
+    {
+        if (VoiceRecorderWebView?.CoreWebView2 is null) return;
+        await VoiceRecorderWebView.CoreWebView2.ExecuteScriptAsync(script).ConfigureAwait(true);
+    }
+
+    private async Task StopVoiceAsync()
+    {
+        try { await RunVoiceScriptAsync("window.voicePlayer && window.voicePlayer.stop()").ConfigureAwait(true); }
+        catch (Exception ex) { VoiceDebug("voice stop failed: " + ex.Message); }
+
+        string? previous = _activeVoiceMessageId;
+        SetVoicePlaying(false);
+        _activeVoiceButton = null;
+        _activeVoiceMessageId = null;
+        _activeVoiceUrl = null;
+        _voicePositionSec = 0;
+        _voiceDurationSec = 0;
+        _voiceSeeking = false;
+        ResetVoicePlaybackVisual(previous);
+    }
+
+    private async Task ToggleVoicePlayback(
+        Button btn, string url, string messageId, double from = 0)
     {
         if (string.IsNullOrWhiteSpace(url)) return;
         try
         {
-            if (string.Equals(_activeVoiceUrl, url, StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(_activeVoiceMessageId, messageId, StringComparison.OrdinalIgnoreCase))
             {
-                _voicePlayer.Stop();
-                if (_activeVoiceButton is not null)
-                    ((TextBlock)_activeVoiceButton.Content).Text = "\uE768";
-                ResetVoicePlaybackVisual();
-                _activeVoiceButton = null;
-                _activeVoiceUrl = null;
-                _activeVoiceMessageId = null;
+                if (_voicePlaying)
+                    await RunVoiceScriptAsync("window.voicePlayer && window.voicePlayer.pause()").ConfigureAwait(true);
+                else
+                    await RunVoiceScriptAsync("window.voicePlayer && window.voicePlayer.resume()").ConfigureAwait(true);
                 return;
             }
 
-            if (_activeVoiceButton is not null)
-                ((TextBlock)_activeVoiceButton.Content).Text = "\uE768";
-            ResetVoicePlaybackVisual();
+            await StopVoiceAsync().ConfigureAwait(true);
+            await EnsureVoiceRecorderReadyAsync().ConfigureAwait(true);
+            byte[] bytes = await _voiceCache.GetAsync(url).ConfigureAwait(true);
 
-            _voicePlayer.Stop();
-            _voicePlayer.SpeedRatio = GetVoiceSpeed(messageId);
-            _voicePlayer.Open(new Uri(url));
-            _voicePlayer.Play();
+            _activeVoiceMessageId = messageId;
             _activeVoiceUrl = url;
             _activeVoiceButton = btn;
-            _activeVoiceMessageId = messageId;
-            _activeVoiceBars = btn.Tag as System.Windows.Controls.StackPanel;
-            ((TextBlock)btn.Content).Text = "\uE769";
-            MarkVoiceListened(messageId);
-            if (_voiceListenedGlyphs.TryGetValue(messageId, out TextBlock? glyph))
-                glyph.Visibility = Visibility.Visible;
-            _voicePlayer.MediaEnded -= VoicePlayer_MediaEnded;
-            _voicePlayer.MediaEnded += VoicePlayer_MediaEnded;
-            _voicePlayTimer.Start();
+            _voicePositionSec = Math.Max(0, from);
+            _voiceDurationSec = 0;
+            if (_voiceVisuals.TryGetValue(messageId, out VoiceAudioVisual? visual))
+            {
+                ((TextBlock)btn.Content).Text = "\uE768";
+                PaintVoiceProgress(visual, _voicePositionSec, visual.FallbackDuration);
+            }
+
+            var payload = new
+            {
+                id = messageId,
+                base64 = Convert.ToBase64String(bytes),
+                mime = VoiceAudioCache.MimeForUrl(url),
+                rate = GetVoiceSpeed(),
+                from = _voicePositionSec
+            };
+            string script = "window.voicePlayer && window.voicePlayer.play("
+                + System.Text.Json.JsonSerializer.Serialize(payload) + ")";
+            await RunVoiceScriptAsync(script).ConfigureAwait(true);
+            SetVoicePlaying(true);
         }
-        catch { }
+        catch (Exception ex)
+        {
+            VoiceDebug("playback failed: " + ex);
+            SetChatStatus("Voice playback failed: " + ex.Message, true);
+            await StopVoiceAsync().ConfigureAwait(true);
+        }
     }
 
-    private void VoicePlayer_MediaEnded(object? sender, EventArgs e)
+    private void HandleVoiceEnded()
     {
-        Dispatcher.Invoke(() =>
+        string? finished = _activeVoiceMessageId;
+        if (finished is not null)
         {
-            if (_activeVoiceButton is not null)
-                ((TextBlock)_activeVoiceButton.Content).Text = "\uE768";
-            if (_activeVoiceMessageId is not null)
-            {
-                MarkVoiceListened(_activeVoiceMessageId);
-                if (_voiceListenedGlyphs.TryGetValue(_activeVoiceMessageId, out TextBlock? glyph))
-                    glyph.Visibility = Visibility.Visible;
-            }
-            ResetVoicePlaybackVisual();
-            _activeVoiceButton = null;
-            _activeVoiceUrl = null;
-            _activeVoiceMessageId = null;
-        });
+            MarkVoiceListened(finished);
+            if (_voiceListenedGlyphs.TryGetValue(finished, out TextBlock? glyph))
+                glyph.Visibility = Visibility.Visible;
+        }
+        _ = StopVoiceAsync();
     }
 
     private UIElement BuildCallLogRow(ChatMessage message)
@@ -2257,7 +2495,14 @@ public partial class MainWindow : Window
 
     private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key != Key.Escape || !MessageActionsPopup.IsOpen) return;
+        if (e.Key != Key.Escape) return;
+        if (MediaPreviewOverlay is not null && MediaPreviewOverlay.IsVisible)
+        {
+            e.Handled = true;
+            CloseMediaPreview();
+            return;
+        }
+        if (!MessageActionsPopup.IsOpen) return;
         e.Handled = true;
         HandlePopupEscape();
     }
@@ -2491,6 +2736,22 @@ public partial class MainWindow : Window
         EmojiPickerPopup.IsOpen = false;
     }
 
+    private static double ReadJsonDouble(JsonElement root, string name)
+        => root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number
+            && value.TryGetDouble(out double result) ? result : 0;
+
+    private static string? ReadJsonString(JsonElement root, string name)
+        => root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
+            ? value.GetString() : null;
+
+    /// <summary>Ignores late events from a voice note that is no longer active.</summary>
+    private bool IsCurrentVoiceEvent(JsonElement root)
+    {
+        string? id = ReadJsonString(root, "id");
+        return string.IsNullOrEmpty(id)
+            || string.Equals(id, _activeVoiceMessageId, StringComparison.OrdinalIgnoreCase);
+    }
+
     private static void VoiceDebug(string message)
     {
         try
@@ -2597,10 +2858,66 @@ public partial class MainWindow : Window
             }
             if (root.ValueKind != JsonValueKind.Object) return;
             string? type = root.TryGetProperty("type", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() : null;
-            if (type is not null && !string.Equals(type, "level", StringComparison.OrdinalIgnoreCase))
+            bool noisy = string.Equals(type, "level", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(type, "voice:time", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(type, "voice:state", StringComparison.OrdinalIgnoreCase);
+            if (type is not null && !noisy)
                 VoiceDebug("JS: " + json[..Math.Min(json.Length, 400)]);
+
+            if (string.Equals(type, "voice:time", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!IsCurrentVoiceEvent(root)) return;
+                double time = ReadJsonDouble(root, "time");
+                double duration = ReadJsonDouble(root, "duration");
+                // timeupdate приходит чаще, чем нужно для отрисовки,
+                // поэтому сливаем обновления в один тик ~120 мс.
+                _pendingVoiceTime = time;
+                _pendingVoiceDuration = duration;
+                if (!_voiceProgressTimer.IsEnabled) _voiceProgressTimer.Start();
+                if (_activeVoiceMessageId is not null && duration > 0 && time >= duration * 0.9)
+                {
+                    MarkVoiceListened(_activeVoiceMessageId);
+                    if (_voiceListenedGlyphs.TryGetValue(_activeVoiceMessageId, out TextBlock? listenedGlyph))
+                        listenedGlyph.Visibility = Visibility.Visible;
+                }
+                return;
+            }
+            if (string.Equals(type, "voice:meta", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!IsCurrentVoiceEvent(root)) return;
+                _voiceProgressTimer.Stop();
+                UpdateVoicePlaybackProgress(_voicePositionSec, ReadJsonDouble(root, "duration"));
+                return;
+            }
+            if (string.Equals(type, "voice:state", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!IsCurrentVoiceEvent(root)) return;
+                if (root.TryGetProperty("playing", out var playingEl))
+                    SetVoicePlaying(playingEl.ValueKind == JsonValueKind.True);
+                return;
+            }
+            if (string.Equals(type, "voice:ended", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!IsCurrentVoiceEvent(root)) return;
+                HandleVoiceEnded();
+                return;
+            }
+            if (string.Equals(type, "voice:error", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!IsCurrentVoiceEvent(root)) return;
+                string error = root.TryGetProperty("error", out var errorEl) && errorEl.ValueKind == JsonValueKind.String
+                    ? errorEl.GetString() ?? "Playback failed." : "Playback failed.";
+                VoiceDebug("voice:error " + error);
+                SetChatStatus("Voice playback failed: " + error, true);
+                _ = StopVoiceAsync();
+                return;
+            }
             if (string.Equals(type, "level", StringComparison.OrdinalIgnoreCase))
             {
+                // WebView шлёт уровни каждые 60 мс — визуально это выглядит
+                // как дрожание. Оставляем ~10 обновлений в секунду.
+                if (DateTime.UtcNow - _lastVoiceWaveAt < TimeSpan.FromMilliseconds(100)) return;
+                _lastVoiceWaveAt = DateTime.UtcNow;
                 if (root.TryGetProperty("bands", out var bandsEl) && bandsEl.ValueKind == JsonValueKind.Array)
                     UpdateVoiceWave(bandsEl);
                 return;
@@ -2655,14 +2972,41 @@ public partial class MainWindow : Window
             EnsureVoiceBars();
             _voiceRecordStartedAt = DateTime.UtcNow;
             if (VoiceRecordingText is not null) VoiceRecordingText.Text = "0:00";
+            StartVoicePulse();
             _voiceRecordTimer.Start();
         }
         else
         {
             _voiceRecordTimer.Stop();
-            if (VoiceRecordingDot is not null) VoiceRecordingDot.Opacity = 1.0;
+            StopVoicePulse();
             foreach (var bar in _voiceBars) bar.Height = 4;
         }
+    }
+
+    private void StartVoicePulse()
+    {
+        if (VoiceRecordingDot is null) return;
+        StopVoicePulse();
+        var animation = new DoubleAnimation(0.35, 1.0, TimeSpan.FromMilliseconds(700))
+        {
+            AutoReverse = true,
+            RepeatBehavior = RepeatBehavior.Forever,
+            EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut }
+        };
+        var storyboard = new Storyboard();
+        Storyboard.SetTarget(animation, VoiceRecordingDot);
+        Storyboard.SetTargetProperty(animation, new PropertyPath(UIElement.OpacityProperty));
+        storyboard.Children.Add(animation);
+        storyboard.Begin(VoiceRecordingDot);
+        _voicePulse = storyboard;
+    }
+
+    private void StopVoicePulse()
+    {
+        if (_voicePulse is not null && VoiceRecordingDot is not null)
+            _voicePulse.Stop(VoiceRecordingDot);
+        _voicePulse = null;
+        if (VoiceRecordingDot is not null) VoiceRecordingDot.Opacity = 1.0;
     }
 
     private void EnsureVoiceBars()
@@ -3588,6 +3932,14 @@ public partial class MainWindow : Window
     private void CallPeerCenter_Click(object sender, System.Windows.Input.MouseButtonEventArgs e)
     {
         if (CallPeerVolumePopup is null) return;
+        CallPeerVolumePopup.PlacementTarget = CallPeerCenter;
+        CallPeerVolumePopup.IsOpen = !CallPeerVolumePopup.IsOpen;
+    }
+
+    private void CallVolumeButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (CallPeerVolumePopup is null) return;
+        CallPeerVolumePopup.PlacementTarget = CallVolumeButton;
         CallPeerVolumePopup.IsOpen = !CallPeerVolumePopup.IsOpen;
     }
 
@@ -3630,9 +3982,6 @@ public partial class MainWindow : Window
             await HandleCallEventAsync(root, type);
             return;
         }
-
-        if (_handlingRealtime) return;
-        _handlingRealtime = true;
 
         try
         {
@@ -3692,12 +4041,7 @@ public partial class MainWindow : Window
                             messageNode.GetRawText(), new JsonSerializerOptions(JsonSerializerDefaults.Web));
                         if (created is not null) PrunePendingDuplicates(new[] { created });
                     }
-                    await RefreshChatsAsync(selectFirst: false);
-                    if (chatId == _selectedChatId)
-                    {
-                        _messageSignature = string.Empty;
-                        await LoadMessagesAsync();
-                    }
+                    QueueRealtimeRefresh(chats: true, messages: chatId == _selectedChatId);
                     if (created is not null
                         && !string.Equals(created.Sender.Id, _user.Id, StringComparison.Ordinal)
                         && !created.IsCall
@@ -3717,12 +4061,7 @@ public partial class MainWindow : Window
                     break;
 
                 case "poll.updated":
-                    await RefreshChatsAsync(selectFirst: false);
-                    if (chatId == _selectedChatId)
-                    {
-                        _messageSignature = string.Empty;
-                        await LoadMessagesAsync();
-                    }
+                    QueueRealtimeRefresh(chats: true, messages: chatId == _selectedChatId);
                     break;
 
                 case "message.edited":
@@ -3735,28 +4074,21 @@ public partial class MainWindow : Window
                             UpsertMessage(edited);
                         }
                     }
-                    await RefreshChatsAsync(selectFirst: false);
-                    if (chatId == _selectedChatId && !_messageRows.ContainsKey(ReadString(root, "messageId") ?? string.Empty))
-                    {
-                        _messageSignature = string.Empty;
-                        await LoadMessagesAsync();
-                    }
+                    QueueRealtimeRefresh(
+                        chats: true,
+                        messages: chatId == _selectedChatId
+                            && !_messageRows.ContainsKey(ReadString(root, "messageId") ?? string.Empty));
                     break;
 
                 case "message.deleted":
                 case "message.pinned":
                 case "messages.read":
-                    await RefreshChatsAsync(selectFirst: false);
-                    if (chatId == _selectedChatId)
-                    {
-                        _messageSignature = string.Empty;
-                        await LoadMessagesAsync();
-                    }
+                    QueueRealtimeRefresh(chats: true, messages: chatId == _selectedChatId);
                     break;
 
                 case "chat.created":
                 case "chat.updated":
-                    await RefreshChatsAsync(selectFirst: false);
+                    QueueRealtimeRefresh(chats: true, messages: false);
                     break;
             }
         }
@@ -3767,6 +4099,53 @@ public partial class MainWindow : Window
         catch (ApiException)
         {
             // Сеть уже обработана в обычном опросе.
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Realtime event failed: " + ex.Message);
+        }
+    }
+
+    // События сокета приходят пачками: сливаем их в одну перезагрузку,
+    // чтобы список чатов и сообщения не дёргались на каждое уведомление.
+    private void QueueRealtimeRefresh(bool chats, bool messages)
+    {
+        _realtimeRefreshChats |= chats;
+        if (messages)
+        {
+            _realtimeRefreshMessages = true;
+            _realtimeRefreshChatId = _selectedChatId;
+        }
+        if (_handlingRealtime) return;
+        _ = DrainRealtimeRefreshAsync();
+    }
+
+    private async Task DrainRealtimeRefreshAsync()
+    {
+        if (_handlingRealtime) return;
+        _handlingRealtime = true;
+        try
+        {
+            while (_realtimeRefreshChats || _realtimeRefreshMessages)
+            {
+                bool chats = _realtimeRefreshChats;
+                bool messages = _realtimeRefreshMessages
+                    && _realtimeRefreshChatId is not null
+                    && string.Equals(_realtimeRefreshChatId, _selectedChatId, StringComparison.Ordinal);
+                _realtimeRefreshChats = false;
+                _realtimeRefreshMessages = false;
+                _realtimeRefreshChatId = null;
+                if (chats) await RefreshChatsAsync(selectFirst: false);
+                if (messages) await LoadMessagesAsync();
+            }
+        }
+        catch (ApiException)
+        {
+            // Сеть уже обработана в обычном опросе.
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Realtime refresh failed: " + ex.Message);
         }
         finally
         {
@@ -4610,12 +4989,28 @@ public partial class MainWindow : Window
     private void FadeIn(FrameworkElement panel)
     {
         if (panel.Visibility != Visibility.Visible) return;
-        var sb = new Storyboard();
-        var anim = new DoubleAnimation(0.0, 1.0, new Duration(TimeSpan.FromMilliseconds(220)));
-        Storyboard.SetTarget(anim, panel);
-        Storyboard.SetTargetProperty(anim, new PropertyPath(UIElement.OpacityProperty));
-        sb.Children.Add(anim);
-        sb.Begin(panel);
+
+        // Повторный вызов не должен начинать анимацию заново с нуля —
+        // именно из-за этого панели иногда «мигали».
+        double from = panel.Opacity;
+        panel.BeginAnimation(UIElement.OpacityProperty, null);
+        if (from >= 0.99)
+        {
+            panel.Opacity = 1.0;
+            return;
+        }
+        panel.Opacity = from;
+        var animation = new DoubleAnimation(from, 1.0, TimeSpan.FromMilliseconds(180))
+        {
+            FillBehavior = FillBehavior.Stop,
+            EasingFunction = new SineEase { EasingMode = EasingMode.EaseOut }
+        };
+        animation.Completed += (_, _) =>
+        {
+            panel.BeginAnimation(UIElement.OpacityProperty, null);
+            panel.Opacity = 1.0;
+        };
+        panel.BeginAnimation(UIElement.OpacityProperty, animation);
     }
 
     private async void SaveButton_Click(object sender, RoutedEventArgs e)
@@ -4731,27 +5126,30 @@ public partial class MainWindow : Window
     }
 
     private bool _consoleAttached;
+    private readonly List<string> _consoleLines = new();
 
     private void AttachConsole()
     {
         if (_consoleAttached) return;
         _consoleAttached = true;
         AppLog.Added += OnAppLogAdded;
-        ConsoleOutput.Text = string.Join(Environment.NewLine,
-            AppLog.Snapshot().Select(e => e.Line));
-        ConsoleOutput.ScrollToEnd();
+        _consoleLines.AddRange(AppLog.Snapshot().Select(e => e.Line));
+        AppendConsoleLine(null);
         // Radmin включается сам, если установлен — подсказка остаётся в консоли.
         HostControlService.StartRadminIfNeeded();
     }
 
+    private void AppendConsoleLine(string? line)
+    {
+        if (line is not null) _consoleLines.Add(line);
+        while (_consoleLines.Count > 600) _consoleLines.RemoveAt(0);
+        ConsoleOutput.Text = string.Join(Environment.NewLine, _consoleLines);
+        ConsoleOutput.ScrollToEnd();
+    }
+
     private void OnAppLogAdded(AppLog.Entry entry)
     {
-        Dispatcher.BeginInvoke(new Action(() =>
-        {
-            if (ConsoleOutput.Text.Length > 0) ConsoleOutput.AppendText(Environment.NewLine);
-            ConsoleOutput.AppendText(entry.Line);
-            ConsoleOutput.ScrollToEnd();
-        }));
+        Dispatcher.BeginInvoke(new Action(() => AppendConsoleLine(entry.Line)));
     }
 
     private void ConsoleToggleButton_Click(object sender, RoutedEventArgs e)

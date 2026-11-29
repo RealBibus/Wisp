@@ -49,7 +49,7 @@ public record AppProperties(
                 publicBaseUrl, maxAvatarBytes, authRateLimit, availabilityRateLimit, corsOrigins,
                 autoMigrate, allowDeleteOthersMessages, adminSecret, messageKey, githubClientId,
                 githubClientSecret, githubCallbackUrl, githubScope,
-                4000, 300, 0, 52428800L, 400);
+                4000, 300, 0, 524288000L, 400);
     }
 
     @ConstructorBinding

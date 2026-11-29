@@ -330,12 +330,14 @@
           if (p && typeof p.catch === 'function') p.catch(() => {});
         }
         if (wrap) wrap.style.display = 'flex';
+        showVideoControls(true);
         fire('status', 'Screen sharing');
         const clearRemoteVideo = () => {
           if (remoteVideoTrack !== track) return;
           remoteVideoTrack = null;
           if (video) { try { video.pause(); video.srcObject = null; video.load(); } catch (_) {} }
           if (wrap) wrap.style.display = 'none';
+          showVideoControls(false);
           fire('status', 'Connected');
         };
         track.onended = clearRemoteVideo;
@@ -501,6 +503,11 @@
     if (el) el.style.display = show ? 'flex' : 'none';
   }
 
+  function showVideoControls(show) {
+    const el = document.getElementById('videoControls');
+    if (el) el.classList.toggle('visible', !!show);
+  }
+
   document.addEventListener('DOMContentLoaded', () => {
     const startBtn = document.getElementById('shareStartBtn');
     const cancelBtn = document.getElementById('shareCancelBtn');
@@ -512,6 +519,36 @@
     if (cancelBtn) cancelBtn.addEventListener('click', () => {
       showSharePrompt(false);
       fire('screenState', JSON.stringify({ sharing: false, error: 'Screen share canceled' }));
+    });
+
+    const playBtn = document.getElementById('videoPlayBtn');
+    const muteBtn = document.getElementById('videoMuteBtn');
+    const fullscreenBtn = document.getElementById('videoFullscreenBtn');
+    if (playBtn) playBtn.addEventListener('click', () => {
+      const video = document.getElementById('remoteVideo');
+      if (!video) return;
+      if (video.paused) {
+        const p = video.play();
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+        playBtn.textContent = 'Pause';
+      } else {
+        video.pause();
+        playBtn.textContent = 'Play';
+      }
+    });
+    if (muteBtn) muteBtn.addEventListener('click', () => {
+      const video = document.getElementById('remoteVideo');
+      if (!video) return;
+      video.muted = !video.muted;
+      muteBtn.textContent = video.muted ? 'Sound off' : 'Sound on';
+    });
+    if (fullscreenBtn) fullscreenBtn.addEventListener('click', () => {
+      const video = document.getElementById('remoteVideo');
+      if (!video) return;
+      try {
+        if (document.fullscreenElement) document.exitFullscreen();
+        else if (video.requestFullscreen) video.requestFullscreen();
+      } catch (_) {}
     });
   });
 
@@ -657,6 +694,7 @@
         externalScreenCtx = null;
         externalFramePending = false;
         emit('screen-stop', {});
+        if (!remoteVideoTrack) showVideoControls(false);
         fire('screenState', JSON.stringify({ sharing: false }));
         if (!remoteVideoTrack) status('Connected');
       } catch (e) {
@@ -699,6 +737,7 @@
           if (p && typeof p.catch === 'function') p.catch(() => {});
         }
         if (wrap) wrap.style.display = 'flex';
+        showVideoControls(true);
 
         fire('screenState', JSON.stringify({ sharing: true }));
         if (remoteVideoTrack) status('Screen sharing');
@@ -754,6 +793,7 @@
       const rv = document.getElementById('remoteVideo');
       if (rv) try { rv.srcObject = null; } catch (_) {}
       if (wrap) wrap.style.display = 'none';
+      showVideoControls(false);
       if (localStream) {
         localStream.getTracks().forEach(track => track.stop());
       }

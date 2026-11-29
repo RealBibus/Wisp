@@ -550,6 +550,13 @@ class ApiIntegrationTest {
         assertThat(preflight.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(preflight.getHeaders().getAccessControlAllowOrigin()).isEqualTo("http://example.com");
 
+        // 401 is written by AuthFilter, before MVC CORS mappings. The servlet
+        // CorsFilter must still attach headers for the browser client.
+        ResponseEntity<JsonNode> unauthorized = rest.exchange(
+                "/api/v1/users/me", HttpMethod.GET, new HttpEntity<>(headers), JsonNode.class);
+        assertThat(unauthorized.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(unauthorized.getHeaders().getAccessControlAllowOrigin()).isEqualTo("http://example.com");
+
         AuthData auth = tokenLogin(issueToken());
         ResponseEntity<JsonNode> unknown = authed(HttpMethod.GET, "/api/v1/unknown-route",
                 auth.accessToken(), null);
@@ -1000,7 +1007,7 @@ class ApiIntegrationTest {
         assertThat(limits.get("maxTextLength").asInt()).isEqualTo(4000);
         assertThat(limits.get("maxVoiceSeconds").asInt()).isEqualTo(300);
         assertThat(limits.get("maxCallMinutes").asInt()).isZero();
-        assertThat(limits.get("maxFileBytes").asLong()).isEqualTo(52428800L);
+        assertThat(limits.get("maxFileBytes").asLong()).isEqualTo(524288000L);
 
         try {
             ResponseEntity<JsonNode> changed = adminPost("/api/v1/admin/limits",

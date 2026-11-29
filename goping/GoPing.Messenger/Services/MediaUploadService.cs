@@ -25,13 +25,19 @@ public sealed class MediaUploadService
             throw new ArgumentException("A file path is required.", nameof(filePath));
 
         progress?.Report(0);
-        byte[] bytes = await File.ReadAllBytesAsync(filePath);
         string mime = MimeForExtension(Path.GetExtension(filePath));
         string fileName = MediaCompressionService.SafeFileName(Path.GetFileName(filePath));
+        long sourceLength = new FileInfo(filePath).Length;
+        if (maxFileBytes > 0 && sourceLength > maxFileBytes)
+            throw new ApiException("FILE_TOO_LARGE",
+                $"The file is larger than the {maxFileBytes} byte server limit.");
 
+        // Images are small enough to decode/compress in memory. Videos up to
+        // 500 MB are streamed straight from disk instead.
         if (mime.StartsWith("image/", StringComparison.OrdinalIgnoreCase)
             && !string.Equals(mime, "image/gif", StringComparison.OrdinalIgnoreCase))
         {
+            byte[] bytes = await File.ReadAllBytesAsync(filePath);
             try
             {
                 var compressed = await _compression.CompressImageAsync(bytes);
@@ -46,22 +52,19 @@ public sealed class MediaUploadService
                 // Send the original file and let the server accept or reject it by extension.
                 AppLog.Warn("Image compression skipped, uploading original: " + ex.Message);
             }
-        }
-        else if (mime.StartsWith("video/", StringComparison.OrdinalIgnoreCase))
-        {
-            var compressed = await _compression.CompressVideoAsync(bytes, maxFileBytes, null);
-            bytes = compressed.Bytes;
-            mime = compressed.Mime;
-            string renamed = Path.ChangeExtension(fileName, compressed.Extension);
-            if (!string.IsNullOrWhiteSpace(renamed)) fileName = renamed;
+            if (maxFileBytes > 0 && bytes.LongLength > maxFileBytes)
+                throw new ApiException("FILE_TOO_LARGE",
+                    $"The file is larger than the {maxFileBytes} byte server limit.");
+            using var imageStream = new MemoryStream(bytes, writable: false);
+            await _api.UploadMediaAsync(chatId, imageStream, fileName, mime, kind, progress);
+            return;
         }
 
-        if (maxFileBytes > 0 && bytes.LongLength > maxFileBytes)
-            throw new ApiException("FILE_TOO_LARGE",
-                $"The file is larger than the {maxFileBytes} byte server limit.");
-
-        using var stream = new MemoryStream(bytes, writable: false);
-        await _api.UploadMediaAsync(chatId, stream, fileName, mime, kind, progress);
+        // Video compression is a no-op; stream the original instead of allocating
+        // up to 500 MB in memory. ApiClient wraps the stream with a progress stream.
+        await using var fileStream = new FileStream(filePath, FileMode.Open, FileAccess.Read,
+            FileShare.Read, 81920, true);
+        await _api.UploadMediaAsync(chatId, fileStream, fileName, mime, kind, progress);
     }
 
     private static string MimeForExtension(string extension) => extension.ToLowerInvariant() switch

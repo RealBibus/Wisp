@@ -37,13 +37,13 @@ public class CallSignalingService {
     private static final Logger log = LoggerFactory.getLogger(CallSignalingService.class);
     private static final Duration CALL_TTL = Duration.ofMinutes(10);
 
-    private record CallState(UUID callId, UUID chatId, UUID callerId, UUID calleeId, Instant updatedAt, Instant acceptedAt) {
+    private record CallState(UUID callId, UUID chatId, UUID callerId, UUID calleeId, Instant updatedAt, Instant acceptedAt, boolean video) {
         CallState touch() {
-            return new CallState(callId, chatId, callerId, calleeId, Instant.now(), acceptedAt);
+            return new CallState(callId, chatId, callerId, calleeId, Instant.now(), acceptedAt, video);
         }
 
         CallState accepted() {
-            return new CallState(callId, chatId, callerId, calleeId, Instant.now(), Instant.now());
+            return new CallState(callId, chatId, callerId, calleeId, Instant.now(), Instant.now(), video);
         }
 
         boolean participates(UUID userId) {
@@ -116,7 +116,8 @@ public class CallSignalingService {
             return;
         }
 
-        CallState call = new CallState(callId, chatId, from, peer.get(), Instant.now(), null);
+        CallState call = new CallState(callId, chatId, from, peer.get(), Instant.now(), null,
+                root.path("video").asBoolean(false));
         calls.put(callId, call);
         expireStale();
         expireLongCalls();
@@ -220,6 +221,8 @@ public class CallSignalingService {
         if (kind != null) {
             event.put("kind", kind);
         }
+        // Клиенты должны знать, входящий звонок голосовой или с видео.
+        event.put("video", call.video());
         return event;
     }
 

@@ -30,6 +30,12 @@
             <Grid Grid.Row="0" Background="Transparent" MouseLeftButtonDown="TitleBar_MouseLeftButtonDown">
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Left"
                             VerticalAlignment="Center" Margin="14,0,0,0">
+                    <Border Width="20" Height="20" CornerRadius="6"
+                            Background="{DynamicResource AccentBrush}" Margin="0,0,8,0">
+                        <TextBlock Text="G" FontSize="11" FontWeight="Bold"
+                                   Foreground="White" HorizontalAlignment="Center"
+                                   VerticalAlignment="Center"/>
+                    </Border>
                     <TextBlock Text="GoPing" FontSize="12" FontWeight="SemiBold"
                                Foreground="{DynamicResource TextBrush}"
                                VerticalAlignment="Center"/>
@@ -79,7 +85,7 @@
                                 <TextBlock x:Name="ChatsTitle" Text="Chats" FontSize="16"
                                            FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
                                            Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center"/>
-                                <Border Height="34" Margin="0,10,0,0" CornerRadius="8"
+                                <Border Height="36" Margin="0,10,0,0" CornerRadius="10"
                                         Background="{DynamicResource SearchFieldBrush}"
                                         BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
                                     <Grid>
@@ -114,7 +120,7 @@
                                     Click="FavoritesButton_Click" Visibility="Collapsed">
                                 <Button.Template>
                                     <ControlTemplate TargetType="Button">
-                                        <Border x:Name="FavBd" CornerRadius="8" Background="Transparent"
+                                        <Border x:Name="FavBd" CornerRadius="12" Background="Transparent"
                                                 Padding="{TemplateBinding Padding}">
                                             <ContentPresenter/>
                                         </Border>
@@ -165,17 +171,25 @@
                                      SelectionChanged="ChatList_SelectionChanged">
                                 <ListBox.Resources>
                                     <Style TargetType="ListBoxItem">
-                                        <Setter Property="Margin" Value="0,0,0,3"/>
-                                        <Setter Property="Padding" Value="10,8"/>
+                                        <Setter Property="Margin" Value="0,0,0,4"/>
+                                        <Setter Property="Padding" Value="11,9"/>
                                         <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
                                         <Setter Property="Cursor" Value="Hand"/>
                                         <Setter Property="Template">
                                             <Setter.Value>
                                                 <ControlTemplate TargetType="ListBoxItem">
-                                                    <Border x:Name="Bd" CornerRadius="8"
+                                                    <Border x:Name="Bd" CornerRadius="12"
                                                             Background="Transparent"
                                                             Padding="{TemplateBinding Padding}">
-                                                        <ContentPresenter/>
+                                                        <Grid>
+                                                            <Rectangle x:Name="SelectBar" Width="3"
+                                                                       Margin="-11,8,0,8"
+                                                                       HorizontalAlignment="Left"
+                                                                       RadiusX="1.5" RadiusY="1.5"
+                                                                       Fill="{DynamicResource AccentBrush}"
+                                                                       Visibility="Collapsed"/>
+                                                            <ContentPresenter/>
+                                                        </Grid>
                                                     </Border>
                                                     <ControlTemplate.Triggers>
                                                         <Trigger Property="IsMouseOver" Value="True">
@@ -185,6 +199,8 @@
                                                         <Trigger Property="IsSelected" Value="True">
                                                             <Setter TargetName="Bd" Property="Background"
                                                                     Value="{DynamicResource SelectedBrush}"/>
+                                                            <Setter TargetName="SelectBar" Property="Visibility"
+                                                                    Value="Visible"/>
                                                         </Trigger>
                                                     </ControlTemplate.Triggers>
                                                 </ControlTemplate>
@@ -219,21 +235,25 @@
                                                         <EllipseGeometry Center="20,20" RadiusX="20" RadiusY="20"/>
                                                     </Image.Clip>
                                                 </Image>
+                                                <Border x:Name="PresenceDot" Width="11" Height="11"
+                                                        CornerRadius="6" Margin="0,0,-1,-1"
+                                                        HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                                                        Background="{DynamicResource OnlineBrush}"
+                                                        BorderBrush="{DynamicResource SurfaceBrush}"
+                                                        BorderThickness="2" Visibility="Collapsed"/>
                                             </Grid>
                                             <StackPanel Grid.Column="1" VerticalAlignment="Center">
                                                 <TextBlock Text="{Binding Title}" FontSize="13"
                                                            FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
                                                            Foreground="{DynamicResource TextBrush}"/>
-                                                <TextBlock FontSize="12"
+                                                <TextBlock x:Name="PreviewText" FontSize="12"
                                                            Loaded="ChatPreview_Loaded"
                                                            DataContextChanged="ChatPreview_DataContextChanged"
-                                                           TextTrimming="CharacterEllipsis" Margin="0,2,0,0">
-                                                    <TextBlock.Style>
-                                                        <Style TargetType="TextBlock">
-                                                            <Setter Property="Foreground" Value="{DynamicResource MutedBrush}"/>
-                                                        </Style>
-                                                    </TextBlock.Style>
-                                                </TextBlock>
+                                                           TextTrimming="CharacterEllipsis" Margin="0,2,0,0"
+                                                           Foreground="{DynamicResource MutedBrush}"/>
+                                                <TextBlock x:Name="TypingText" Text="typing…" FontSize="12"
+                                                           Margin="0,2,0,0" Visibility="Collapsed"
+                                                           Foreground="{DynamicResource AccentBrush}"/>
                                             </StackPanel>
                                             <Border x:Name="UnreadBadge" Grid.Column="2"
                                                     Background="{DynamicResource AccentBrush}"
@@ -254,6 +274,13 @@
                                                         Value="{DynamicResource FavoritesBrush}"/>
                                                 <Setter TargetName="InitialText" Property="Visibility" Value="Collapsed"/>
                                                 <Setter TargetName="FavoritesIcon" Property="Visibility" Value="Visible"/>
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding PeerOnline}" Value="True">
+                                                <Setter TargetName="PresenceDot" Property="Visibility" Value="Visible"/>
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding PeerTyping}" Value="True">
+                                                <Setter TargetName="PreviewText" Property="Visibility" Value="Collapsed"/>
+                                                <Setter TargetName="TypingText" Property="Visibility" Value="Visible"/>
                                             </DataTrigger>
                                             <DataTrigger Binding="{Binding UnreadCount}" Value="0">
                                                 <Setter TargetName="UnreadBadge" Property="Visibility" Value="Collapsed"/>
@@ -1376,7 +1403,7 @@
 
                         <!-- Регулировка громкости собеседника -->
                         <Popup x:Name="CallPeerVolumePopup"
-                               PlacementTarget="{Binding ElementName=CallPeerCenter}"
+                               PlacementTarget="{Binding ElementName=CallVolumeButton}"
                                Placement="Bottom"
                                HorizontalOffset="0"
                                VerticalOffset="8"
@@ -1488,6 +1515,28 @@
                             <StackPanel x:Name="CallActiveActions"
                                         Orientation="Horizontal" HorizontalAlignment="Center"
                                         Visibility="Collapsed">
+                                <Button x:Name="CallVolumeButton" Width="56" Height="56" Margin="0,0,16,0"
+                                        Background="#2B2D31" BorderThickness="0" Cursor="Hand"
+                                        Content="&#xE767;" ToolTip="Participant volume"
+                                        Click="CallVolumeButton_Click">
+                                    <Button.Template>
+                                        <ControlTemplate TargetType="Button">
+                                            <Border x:Name="Bg" Background="{TemplateBinding Background}" CornerRadius="28">
+                                                <TextBlock Text="{TemplateBinding Content}" FontFamily="Segoe MDL2 Assets"
+                                                           FontSize="20" Foreground="#F2F3F5"
+                                                           HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                            </Border>
+                                            <ControlTemplate.Triggers>
+                                                <Trigger Property="IsMouseOver" Value="True">
+                                                    <Setter TargetName="Bg" Property="Opacity" Value="0.88"/>
+                                                </Trigger>
+                                                <Trigger Property="IsPressed" Value="True">
+                                                    <Setter TargetName="Bg" Property="Opacity" Value="0.75"/>
+                                                </Trigger>
+                                            </ControlTemplate.Triggers>
+                                        </ControlTemplate>
+                                    </Button.Template>
+                                </Button>
                                 <Button x:Name="CallMuteButton" Width="56" Height="56" Margin="0,0,16,0"
                                         Background="#2B2D31" BorderThickness="0" Cursor="Hand"
                                         Content="&#xE720;" ToolTip="Mute"
@@ -1834,44 +1883,6 @@
             </Border>
         </Popup>
 
-        <!-- Media preview popup -->
-        <Popup x:Name="MediaPreviewPopup"
-               IsOpen="False"
-               Placement="Center"
-               StaysOpen="True"
-               AllowsTransparency="True"
-               PopupAnimation="Fade">
-            <Border MaxWidth="760" MaxHeight="560" Padding="16"
-                    CornerRadius="16" Background="{DynamicResource SurfaceBrush}"
-                    BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
-                <Border.Effect>
-                    <DropShadowEffect BlurRadius="22" ShadowDepth="6" Opacity="0.28" Color="#000000"/>
-                </Border.Effect>
-                <Grid>
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="*"/>
-                        <RowDefinition Height="Auto"/>
-                        <RowDefinition Height="Auto"/>
-                    </Grid.RowDefinitions>
-                    <Grid x:Name="MediaPreviewStage" MinHeight="240">
-                        <Image x:Name="MediaPreviewImage" Stretch="Uniform"/>
-                        <MediaElement x:Name="MediaPreviewVideo" Stretch="Uniform"
-                                      Visibility="Collapsed"/>
-                    </Grid>
-                    <TextBlock x:Name="MediaFileNameText" Grid.Row="1" FontSize="12"
-                               Foreground="{DynamicResource MutedBrush}"
-                               TextTrimming="CharacterEllipsis" Margin="0,12,0,0"/>
-                    <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right"
-                                Margin="0,12,0,0">
-                        <Button x:Name="MediaSaveButton" Content="Save as..."
-                                Style="{StaticResource PrimaryButton}"/>
-                        <Button x:Name="MediaCloseButton" Content="Close"
-                                Style="{StaticResource GhostButton}" Margin="8,0,0,0"/>
-                    </StackPanel>
-                </Grid>
-            </Border>
-        </Popup>
-
         </Grid>
     </Border>
 
@@ -2131,6 +2142,83 @@
                             HorizontalAlignment="Right"/>
                 </Grid>
             </Border>
+        </Grid>
+
+        <!-- Просмотр медиа: занимает всё окно мессенджера, как в Telegram. -->
+        <Grid x:Name="MediaPreviewOverlay" Visibility="Collapsed" Panel.ZIndex="220"
+              Background="#F2080B12" MouseLeftButtonUp="MediaPreviewBackdrop_Click">
+            <Grid x:Name="MediaPreviewStage" Margin="0,56,0,44"
+                  MouseLeftButtonUp="MediaPreviewStage_Click">
+                <Image x:Name="MediaPreviewImage" Stretch="Uniform"
+                       RenderOptions.BitmapScalingMode="HighQuality"/>
+                <MediaElement x:Name="MediaPreviewVideo" Stretch="Uniform"
+                              Visibility="Collapsed" LoadedBehavior="Manual"
+                              UnloadedBehavior="Stop"
+                              MediaOpened="MediaPreviewVideo_MediaOpened"
+                              MediaEnded="MediaPreviewVideo_MediaEnded"/>
+            </Grid>
+
+            <Grid Height="56" VerticalAlignment="Top" Background="#D6151922"
+                  MouseLeftButtonUp="MediaPreviewStage_Click">
+                <TextBlock x:Name="MediaFileNameText" FontSize="13"
+                           Foreground="{DynamicResource TextBrush}"
+                           TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                           Margin="18,2,250,16"/>
+                <TextBlock x:Name="MediaDownloadStatusText" FontSize="10"
+                           Foreground="#B0B8C6" VerticalAlignment="Bottom"
+                           TextTrimming="CharacterEllipsis" IsHitTestVisible="False"
+                           Margin="18,0,250,4"/>
+                <ProgressBar x:Name="MediaDownloadProgress" Height="3" Minimum="0" Maximum="100"
+                             Value="0" Visibility="Collapsed" VerticalAlignment="Bottom"
+                             Margin="18,0,18,0" Foreground="{DynamicResource AccentBrush}"
+                             Background="Transparent" BorderThickness="0" IsHitTestVisible="False"/>
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right"
+                            VerticalAlignment="Center" Margin="0,0,16,0">
+                    <Button x:Name="MediaSaveButton" Content="Open folder"
+                            Style="{StaticResource SecondaryButton}"
+                            Click="MediaSaveButton_Click"/>
+                    <Button x:Name="MediaCloseButton" Content="Close"
+                            Style="{StaticResource GhostButton}" Margin="8,0,0,0"
+                            Click="MediaCloseButton_Click"/>
+                </StackPanel>
+            </Grid>
+
+            <Grid x:Name="MediaVideoControls" Height="52" VerticalAlignment="Bottom"
+                  Visibility="Collapsed" Background="#D6151922"
+                  MouseLeftButtonUp="MediaPreviewStage_Click">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <Button x:Name="MediaPlayPauseButton" Grid.Column="0" Content="&#9654;"
+                        Width="34" Height="30" Margin="12,0,8,0" FontSize="12"
+                        ToolTip="Play" Style="{StaticResource GhostButton}"
+                        Click="MediaPlayPauseButton_Click"/>
+                <TextBlock x:Name="MediaPositionText" Grid.Column="1" Text="0:00 / 0:00"
+                           FontSize="11" Foreground="#D7DAE0" VerticalAlignment="Center"
+                           Margin="0,0,10,0" MinWidth="86" IsHitTestVisible="False"/>
+                <Slider x:Name="MediaSeekSlider" Grid.Column="2" Minimum="0" Maximum="1000"
+                        Value="0" Height="18" Margin="0,0,14,0" VerticalAlignment="Center"
+                        IsMoveToPointEnabled="True"
+                        PreviewMouseLeftButtonDown="MediaSeekSlider_PreviewMouseLeftButtonDown"
+                        PreviewMouseLeftButtonUp="MediaSeekSlider_PreviewMouseLeftButtonUp"
+                        ValueChanged="MediaSeekSlider_ValueChanged"/>
+                <TextBlock Grid.Column="3" Text="Volume" FontSize="11"
+                           Foreground="#D7DAE0" VerticalAlignment="Center"
+                           Margin="0,0,8,0" IsHitTestVisible="False"/>
+                <Slider x:Name="MediaVolumeSlider" Grid.Column="4" Minimum="0" Maximum="1"
+                        Value="1" Width="84" Height="18" VerticalAlignment="Center"
+                        Margin="0,0,16,0" IsMoveToPointEnabled="True"
+                        ValueChanged="MediaVolumeSlider_ValueChanged"/>
+            </Grid>
+
+            <TextBlock x:Name="MediaPreviewHint" Text="Esc or click outside to close"
+                       FontSize="11" Foreground="#B0B8C6" HorizontalAlignment="Center"
+                       VerticalAlignment="Bottom" Margin="0,0,0,58"
+                       IsHitTestVisible="False"/>
         </Grid>
     </Grid>
 </Window>

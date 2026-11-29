@@ -31,7 +31,9 @@ public sealed class AppSettings
     public int MaxTextLength { get; set; } = 4000;
     public int MaxVoiceSeconds { get; set; } = 300;
     public int MaxCallMinutes { get; set; }
-    public long MaxFileBytes { get; set; } = 52428800;
+    public long MaxFileBytes { get; set; } = 524288000;
+    /// <summary>Общая скорость воспроизведения голосовых, как в Telegram.</summary>
+    public double VoiceSpeed { get; set; } = 1;
 
     /// <summary>Returns the selected server, or null when no server is selected.</summary>
     public ServerEntry? ActiveServer

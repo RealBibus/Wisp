@@ -45,7 +45,7 @@ public sealed record LimitsConfig(
     int MaxCallMinutes,
     long MaxFileBytes)
 {
-    public static LimitsConfig Default { get; } = new(4000, 300, 0, 52428800);
+    public static LimitsConfig Default { get; } = new(4000, 300, 0, 524288000);
 }
 
 public sealed record PollOption(string Id, string Text, int Votes);

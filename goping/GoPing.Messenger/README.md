@@ -43,7 +43,8 @@ Use a `GOPING-...` server token or the GitHub button. GitHub login requires `GIT
 - Rounded design and native Windows notifications
 - Voice playback speed up to x4 and a listened marker
 - Polls in chats
-- Media uploads with compression and a media popup with Save as
+- Media uploads up to 500 MB with compression and a full-window media popup;
+  opened photos/videos are streamed into `Downloads\GoPing Desktop` with progress
 - Chat list with unread counts and date separators
 - Server list for switching between saved servers
 - Settings cards for Servers, Limits, Experimental and Admin
@@ -55,6 +56,7 @@ Use a `GOPING-...` server token or the GitHub button. GitHub login requires `GIT
 - Session: `%LOCALAPPDATA%\GoPing\session.dat`, protected with DPAPI
 - Logs: `%LOCALAPPDATA%\GoPing\` (`app-console.log`, `call.log`, `voice-debug.log`, `pin-debug.log`)
 - Installed app: `%LOCALAPPDATA%\Programs\GoPing`
+- Downloaded media: `%USERPROFILE%\Downloads\GoPing Desktop`
 
 ## Layout
 

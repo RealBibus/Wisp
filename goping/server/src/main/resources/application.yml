@@ -7,8 +7,9 @@ spring:
     multipart:
       # The parser allows MAX_FILE_BYTES so the service can return a clean 413
       # error for oversized avatars, voice notes and media uploads.
-      max-file-size: ${MAX_FILE_BYTES:52428800}
-      max-request-size: ${MAX_FILE_BYTES:52428800}
+      max-file-size: ${MAX_FILE_BYTES:524288000}
+      # multipart needs room for boundaries and form fields on top of the file.
+      max-request-size: ${MAX_REQUEST_BYTES:528482304}
   jackson:
     serialization:
       write-dates-as-timestamps: false
@@ -18,7 +19,7 @@ server:
   shutdown: graceful
   tomcat:
     # Позволяет дочитать слишком большое тело и вернуть клиенту 413, а не оборвать соединение.
-    max-swallow-size: 20MB
+    max-swallow-size: ${MAX_SWALLOW_BYTES:528482304}
   error:
     whitelabel:
       enabled: false
@@ -36,7 +37,7 @@ app:
   max-text-length: ${MAX_TEXT_LENGTH:4000}
   max-voice-seconds: ${MAX_VOICE_SECONDS:300}
   max-call-minutes: ${MAX_CALL_MINUTES:0}
-  max-file-bytes: ${MAX_FILE_BYTES:52428800}
+  max-file-bytes: ${MAX_FILE_BYTES:524288000}
   log-lines: ${LOG_LINES:400}
   auth-rate-limit: ${AUTH_RATE_LIMIT:30}
   availability-rate-limit: ${AVAILABILITY_RATE_LIMIT:120}

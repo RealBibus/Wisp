@@ -22,9 +22,9 @@
         <SolidColorBrush x:Key="PrimaryForegroundBrush" Color="#FFFFFF"/>
 
         <!-- Shared rounded card resources -->
-        <CornerRadius x:Key="CardRadius">14</CornerRadius>
+        <CornerRadius x:Key="CardRadius">16</CornerRadius>
         <DropShadowEffect x:Key="CardShadow" Color="#FF000000"
-                          BlurRadius="22" ShadowDepth="2" Opacity="0.18"/>
+                          BlurRadius="18" ShadowDepth="1" Opacity="0.10"/>
 
         <Style x:Key="NativeCardStyle" TargetType="{x:Type Border}">
             <Setter Property="CornerRadius" Value="16"/>

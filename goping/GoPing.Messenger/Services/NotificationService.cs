@@ -80,6 +80,7 @@ public static class NotificationService
 
     private sealed class NotificationWindow : Window
     {
+        private readonly Grid _root;
         private readonly Border _card;
         private readonly NotificationAction? _action;
         private readonly DispatcherTimer _timer;
@@ -102,6 +103,7 @@ public static class NotificationService
             SnapsToDevicePixels = true;
 
             var root = new Grid { Margin = new Thickness(8) };
+            _root = root;
             root.Children.Add(new Border
             {
                 Background = new SolidColorBrush(Color.FromArgb(30, 0, 0, 0)),
@@ -256,7 +258,8 @@ public static class NotificationService
         {
             Opacity = 0;
             var transform = new TranslateTransform(0, 18);
-            RenderTransform = transform;
+            // WPF windows reject RenderTransform; animate the card host instead.
+            _root.RenderTransform = transform;
             var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
             BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(220)));
             transform.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(18, 0, TimeSpan.FromMilliseconds(260)) { EasingFunction = ease });
