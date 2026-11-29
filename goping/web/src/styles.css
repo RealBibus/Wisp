@@ -331,7 +331,7 @@ textarea { min-height: 40px; padding-top: 9px; line-height: 1.35; resize: none; 
 .wpf-messages-scroll { width: 100%; height: 100%; padding: 16px 22px; overflow-y: auto; }
 .wpf-messages-panel { display: flex; flex-direction: column; min-height: 100%; }
 .wpf-message-group { width: 100%; display: flex; flex-direction: column; min-width: 0; }
-.wpf-day-separator { align-self: center; margin: 2px 0 12px; padding: 4px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-hover); color: MediumPurple; font-size: 11px; }
+.wpf-day-separator { align-self: center; margin: 2px 0 12px; padding: 4px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-hover); color: var(--muted); font-size: 11px; }
 .wpf-message-row { display: flex; flex-direction: column; align-items: flex-start; margin-bottom: 10px; min-width: 0; max-width: 100%; }
 .wpf-message-row.own { align-items: flex-end; }
 .wpf-message-sender { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; color: var(--muted); font-size: 11px; }
@@ -462,13 +462,35 @@ textarea { min-height: 40px; padding-top: 9px; line-height: 1.35; resize: none; 
 /* ---------- media and polls in messages ---------- */
 .media-card { max-width: 360px; min-width: 220px; display: flex; flex-direction: column; align-items: stretch; gap: 7px; padding: 8px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); text-align: left; }
 .media-card:hover { border-color: var(--accent); }
+.media-photo { padding: 0; border: 0; border-radius: 0; background: transparent; }
+.media-photo:hover { border: 0; }
 .media-card img { display: block; width: 300px; max-width: 100%; height: 190px; border-radius: 10px; background: var(--surface-hover); object-fit: contain; }
-.media-icon { position: relative; width: 44px; height: 44px; display: grid; place-items: center; border-radius: 10px; background: var(--surface-hover); color: var(--accent); font-size: 20px; overflow: hidden; }
-.media-icon video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: .6; }
-.media-icon b { position: relative; z-index: 1; color: var(--accent); }
+.media-photo img { border-radius: 10px; }
+.media-video-stage { position: relative; display: block; width: 300px; max-width: 100%; height: 190px; overflow: hidden; border-radius: 10px; background: #111214; }
+.media-video-stage video { width: 100%; height: 100%; display: block; object-fit: cover; }
+.media-play-overlay { position: absolute; inset: 0; display: grid; place-items: center; color: #fff; font-size: 18px; background: rgba(0, 0, 0, .22); }
+.media-file-row { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.media-file-copy { min-width: 0; display: flex; flex-direction: column; }
+.media-file-copy b { overflow: hidden; font-size: 12px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.media-file-copy small { color: var(--muted); font-size: 10px; }
+.file-badge { width: 44px; height: 44px; flex: none; display: grid; place-items: center; border-radius: 10px; color: #fff; font-size: 10px; font-weight: 800; letter-spacing: .03em; }
+.file-badge-accent { background: var(--accent); }
+.file-badge-orange { background: #E8890C; }
+.file-badge-red { background: #D13438; }
+.file-badge-blue { background: #2B6CB0; }
+.file-badge-green { background: #217A45; }
+.file-badge-amber { background: #B7791F; }
+.file-badge-violet { background: #6B46C1; }
+.file-badge-teal { background: #0E7490; }
+.file-badge-slate { background: #475569; }
+.file-badge-indigo { background: #4338CA; }
 .media-info { display: flex; flex-direction: column; gap: 2px; text-align: left; }
 .media-info b { overflow: hidden; font-size: 12px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .media-info small { color: var(--muted); font-size: 10px; }
+.wpf-upload-progress { display: flex; align-items: center; gap: 8px; margin-top: 6px; color: var(--muted); font-size: 10px; }
+.wpf-upload-progress input { width: 120px; height: 4px; flex: 1; padding: 0; border: 0; background: transparent; accent-color: var(--accent); }
+.wpf-message-row.own .wpf-upload-progress { color: var(--primary-fg); opacity: .85; }
+.wpf-message-row.own .wpf-upload-progress input { accent-color: var(--primary-fg); }
 .poll-message { min-width: 220px; display: flex; flex-direction: column; gap: 5px; }
 .poll-question { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; font-size: 13px; font-weight: 600; }
 .poll-option { position: relative; min-width: 200px; height: 30px; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--text); font-size: 12px; text-align: left; overflow: hidden; }
@@ -514,11 +536,11 @@ textarea { min-height: 40px; padding-top: 9px; line-height: 1.35; resize: none; 
 .wpf-peer-bio { color: var(--text); font-size: 13px; line-height: 1.4; text-align: left; overflow-wrap: anywhere; }
 .wpf-quick-actions { position: absolute; left: 14px; bottom: 14px; z-index: 10; display: flex; }
 .wpf-quick-actions .wpf-composer-icon { width: 30px; height: 30px; margin-right: 4px; }
-.wpf-console-panel { position: absolute; inset: 16px; z-index: 200; display: grid; grid-template-rows: auto auto auto 1fr auto; padding: 18px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); box-shadow: 0 8px 24px rgba(0, 0, 0, .2); }
+.wpf-console-panel { position: absolute; inset: 16px; z-index: 200; display: flex; padding: 18px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); box-shadow: 0 8px 24px rgba(0, 0, 0, .2); }
 .wpf-console-heading { color: var(--text); font-size: 17px; font-weight: 600; }
 .wpf-console-hint { margin: 8px 0 12px; color: var(--muted); font-size: 12px; line-height: 1.4; }
 .wpf-console-actions { display: flex; gap: 8px; margin-bottom: 10px; }
-.wpf-console-output { min-height: 0; margin: 0; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--text); font-family: 'Cascadia Mono', Consolas, monospace; font-size: 11px; white-space: pre; overflow: auto; }
+.wpf-console-output { flex: 1; min-height: 0; margin: 0; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--text); font-family: 'Cascadia Mono', Consolas, monospace; font-size: 11px; white-space: pre; overflow: auto; }
 .wpf-console-footer { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: 12px; }
 .wpf-console-status { max-width: 520px; color: var(--muted); font-size: 12px; line-height: 1.4; }
 .wpf-console-footer-actions { display: flex; gap: 8px; }
@@ -691,6 +713,8 @@ textarea { min-height: 40px; padding-top: 9px; line-height: 1.35; resize: none; 
 .preview-play:hover { background: #2B2D31; }
 .preview-position { min-width: 86px; color: #D7DAE0; font-size: 11px; }
 .preview-seek { height: 18px; flex: 1; min-width: 0; margin-right: 4px; padding: 0; border: 0; background: transparent; accent-color: var(--accent); }
+.preview-speed { width: 44px; height: 26px; flex: none; padding: 0; border: 1px solid #3A3C42; border-radius: 8px; background: #2B2D31; color: #F2F3F5; font-size: 11px; }
+.preview-speed:hover { background: #3A3C42; }
 .preview-volume-label { color: #D7DAE0; font-size: 11px; }
 .preview-volume { width: 84px; height: 18px; padding: 0; border: 0; background: transparent; accent-color: var(--accent); }
 .preview-hint { position: absolute; bottom: 58px; left: 0; right: 0; z-index: 2; color: #B0B8C6; font-size: 11px; text-align: center; pointer-events: none; }

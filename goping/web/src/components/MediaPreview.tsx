@@ -17,6 +17,7 @@ export function MediaPreview({ url, fileName, kind, onClose }: Props) {
   const [position, setPosition] = useState(0);
   const [duration, setDuration] = useState(0);
   const [volume, setVolume] = useState(1);
+  const [rate, setRate] = useState(1);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose(); };
@@ -49,6 +50,13 @@ export function MediaPreview({ url, fileName, kind, onClose }: Props) {
     setPosition(video.currentTime);
   };
 
+  const speeds = [0.75, 1, 1.25, 1.5, 2];
+  const changeSpeed = () => {
+    const next = speeds[(speeds.indexOf(rate) + 1) % speeds.length];
+    setRate(next);
+    if (videoRef.current) videoRef.current.playbackRate = next;
+  };
+
   return (
     <div className="preview-backdrop" onMouseDown={onClose}>
       <div className="media-preview" onMouseDown={(e) => e.stopPropagation()}>
@@ -58,7 +66,7 @@ export function MediaPreview({ url, fileName, kind, onClose }: Props) {
             <div className="preview-status">{status || `Preview · ${kind}`}</div>
           </div>
           <div className="preview-top-actions">
-            <button className="wpf-secondary" title="Save as" onClick={() => void save()}>Open folder</button>
+            <button className="wpf-secondary" title="Save to your device" onClick={() => void save()}>Save</button>
             <button className="wpf-ghost" onClick={onClose}>Close</button>
           </div>
         </div>
@@ -96,6 +104,7 @@ export function MediaPreview({ url, fileName, kind, onClose }: Props) {
               value={duration > 0 ? Math.round(position / duration * 1000) : 0}
               onChange={(e) => seek(Number(e.target.value))}
             />
+            <button className="preview-speed" title="Playback speed" onClick={changeSpeed}>{rate}×</button>
             <span className="preview-volume-label">Volume</span>
             <input
               className="preview-volume"

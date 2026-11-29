@@ -68,6 +68,8 @@ export interface MessageDto {
   status?: string;
   pinScope?: 'me' | 'chat' | null;
   editedAt?: string | null;
+  progress?: number;
+  pending?: boolean;
   forwardedFromSenderNickname?: string | null;
   forwardedFromText?: string | null;
 }

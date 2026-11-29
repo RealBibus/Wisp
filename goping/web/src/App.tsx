@@ -76,7 +76,6 @@ export default function App() {
   const [screenPick, setScreenPick] = useState('');
   const [shareSettings, setShareSettings] = useState<ScreenShareOptions>({ quality: 'HD', fps: 30 });
   const [consoleLines, setConsoleLines] = useState<string[]>([]);
-  const [consoleStatus, setConsoleStatus] = useState('');
   const [themeOverlay, setThemeOverlay] = useState(false);
 
   const apiRef = useRef(api);
@@ -100,7 +99,6 @@ export default function App() {
   const peerName = activeChat?.title || activeChat?.username || 'Chat';
   const callChat = chats.find((chat) => chat.id === callState.chatId) || null;
   const callPeerName = callChat?.title || callChat?.username || (callState.peerId ? 'GoPing call' : peerName);
-  const consoleOutput = consoleLines.join('\n');
 
   const appendConsole = (line: string) => {
     const stamp = new Date().toLocaleTimeString();
@@ -133,6 +131,32 @@ export default function App() {
   useEffect(() => () => {
     if (themeTimer.current !== null) window.clearTimeout(themeTimer.current);
   }, []);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      if (permission) { resolvePermission(false); return; }
+      if (showScreenPicker) { setShowScreenPicker(false); return; }
+      if (showConnectionFailure) { setShowConnectionFailure(false); return; }
+      if (preview) { setPreview(null); return; }
+      if (forwarding) { setForwarding(null); return; }
+      if (showAdmin) { setShowAdmin(false); return; }
+      if (showSettings) { setShowSettings(false); return; }
+      if (showProfile) { setShowProfile(false); return; }
+      if (showPeer) { setShowPeer(false); return; }
+      if (showConsole) { setShowConsole(false); return; }
+      if (activeChatRef.current) {
+        activeChatRef.current = null;
+        setActiveChatId(null);
+        setMessages([]);
+        setPins([]);
+        setReplyTo(null);
+        setEditing(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [permission, preview, forwarding, showAdmin, showSettings, showProfile, showPeer, showConsole, showScreenPicker, showConnectionFailure]);
 
   const upsertMessage = (message: MessageDto) => {
     setMessages((previous) => {
@@ -169,9 +193,7 @@ export default function App() {
   const loadChats = async () => {
     try {
       const response = await apiRef.current.chats(100);
-      const items = response.items || [];
-      setChats(items);
-      if (!activeChatRef.current && items.length > 0) await selectChat(items[0].id);
+      setChats(response.items || []);
     } catch (error) {
       setStatus(errorText(error));
     }
@@ -347,7 +369,6 @@ export default function App() {
         attempts = 0;
         setSocketState('online');
         setShowConnectionFailure(false);
-        setConsoleStatus('Realtime: connected');
         appendConsole(`Realtime: connected (attempt ${attempts + 1})`);
       };
       socket.onmessage = (event) => {
@@ -364,7 +385,6 @@ export default function App() {
         if (disposed || failed) return;
         attempts += 1;
         appendConsole(`Realtime: reconnecting (attempt ${attempts} of 5)`);
-        setConsoleStatus(`Realtime: reconnecting (attempt ${attempts} of 5)`);
         if (attempts >= 5) {
           failed = true;
           setSocketState('offline');
@@ -431,7 +451,9 @@ export default function App() {
   };
 
   const updateUser = (user: UserDto) => {
-    setSession((previous) => previous ? { ...previous, user } : previous);
+    const previous = sessionRef.current;
+    if (!previous) return;
+    api.setSession({ ...previous, user });
   };
 
   const sendText = async () => {
@@ -469,24 +491,42 @@ export default function App() {
 
   const uploadFile = async (file: File) => {
     const chatId = activeChatRef.current;
-    if (!chatId) return;
+    if (!chatId || !sessionRef.current) return;
     setStatus('');
     if (limits && file.size > limits.maxFileBytes) {
       setStatus('File is too large.');
       return;
     }
+    const kind = isVideoFile(file) ? 'video' : isImageFile(file) ? 'photo' : 'file';
+    const localUrl = URL.createObjectURL(file);
+    const pendingId = `pending-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const pending: MessageDto = {
+      id: pendingId,
+      chatId,
+      sender: sessionRef.current.user,
+      text: JSON.stringify({ url: localUrl, fileName: file.name, sizeBytes: file.size, mime: file.type || undefined }),
+      kind,
+      createdAt: new Date().toISOString(),
+      status: 'uploading',
+      pending: true,
+      progress: 0,
+    };
+    upsertMessage(pending);
     setUploading(true);
-    setStatus('Uploading…');
     try {
       const prepared = await prepareUpload(file, 1920);
-      const kind = isVideoFile(file) ? 'video' : isImageFile(file) ? 'photo' : 'file';
-      const message = await api.sendMedia(chatId, prepared, kind, replyTo?.id);
+      const message = await api.sendMedia(chatId, prepared, kind, replyTo?.id, (value) => {
+        upsertMessage({ ...pending, progress: Math.max(0, Math.min(1, value)) });
+      });
+      setMessages((items) => items.filter((item) => item.id !== pendingId));
       upsertMessage(message);
       setReplyTo(null);
       setStatus('');
     } catch (error) {
+      setMessages((items) => items.filter((item) => item.id !== pendingId));
       setStatus(errorText(error));
     } finally {
+      URL.revokeObjectURL(localUrl);
       setUploading(false);
     }
   };
@@ -606,46 +646,6 @@ export default function App() {
     void callManager.current?.toggleScreenShare();
   };
 
-  const checkServerHealth = async (): Promise<boolean> => {
-    try {
-      await api.request(`${api.server}/healthz`, {}, false);
-      return true;
-    } catch {
-      return false;
-    }
-  };
-
-  const consoleStartServer = async () => {
-    setConsoleStatus('Starting server and TURN…');
-    const healthy = await checkServerHealth();
-    setConsoleStatus(healthy ? 'Server is up and healthy.' : 'Server is not running. Start it on the host machine.');
-    appendConsole(healthy ? 'server: up and healthy' : 'server: not running');
-  };
-
-  const consoleStartTurn = () => {
-    setConsoleStatus('TURN must be started on the host machine.');
-    appendConsole('turn: host-side start required');
-  };
-
-  const consoleStartRadmin = () => {
-    setConsoleStatus('Radmin VPN must be started on the host machine.');
-    appendConsole('radmin: host-side start required');
-  };
-
-  const clearConsole = () => {
-    setConsoleLines([]);
-    setConsoleStatus('Console cleared. The log file on disk is kept.');
-  };
-
-  const copyConsole = async () => {
-    try {
-      await navigator.clipboard.writeText(consoleOutput);
-      setConsoleStatus('Console log copied to clipboard.');
-    } catch (error) {
-      setConsoleStatus('Copy failed: ' + errorText(error));
-    }
-  };
-
   const toggleTheme = () => {
     if (themeTimer.current !== null) window.clearTimeout(themeTimer.current);
     setThemeOverlay(true);
@@ -706,9 +706,6 @@ export default function App() {
             <button className="wpf-title-avatar" title="Profile" onClick={() => { setShowProfile(true); setShowSettings(false); setShowPeer(false); }}>
               <span>{chatInitial(session.user.nickname || session.user.username || '')}</span>
             </button>
-            <button className="wpf-title-button" title="Minimize"><Glyph code="\uE921" size={10} /></button>
-            <button className="wpf-title-button" title="Maximize"><Glyph code="\uE922" size={10} /></button>
-            <button className="wpf-title-button wpf-title-close" title="Close"><Glyph code="\uE8BB" size={10} /></button>
           </div>
         </div>
 
@@ -983,11 +980,11 @@ export default function App() {
                     ) : (
                       <div className="wpf-empty-state">
                         <div className="wpf-empty-icon"><Glyph code="\uE8BD" size={20} /></div>
-                        <div className="wpf-empty-title">{chats.length === 0 ? 'No chats yet' : 'Select a chat'}</div>
+                        <div className="wpf-empty-title">{chats.length === 0 ? 'No chats yet' : 'Open a chat'}</div>
                         <div className="wpf-empty-text">
                           {chats.length === 0
                             ? 'Search for a friend above to start a conversation.'
-                            : 'Pick a chat on the left to read the messages.'}
+                            : 'Choose a conversation on the left or search for a friend to start one.'}
                         </div>
                       </div>
                     )}
@@ -1024,22 +1021,7 @@ export default function App() {
 
           {showConsole && (
             <div className="wpf-console-panel">
-              <div className="wpf-console-heading">Messenger console</div>
-              <p className="wpf-console-hint">This console shows what GoPing is doing and all errors. Full log: %LOCALAPPDATA%\GoPing\app-console.log</p>
-              <div className="wpf-console-actions">
-                <button className="wpf-secondary" onClick={() => void consoleStartServer()}>Start server + TURN</button>
-                <button className="wpf-secondary" onClick={consoleStartTurn}>Start TURN</button>
-                <button className="wpf-secondary" onClick={consoleStartRadmin}>Start Radmin VPN</button>
-              </div>
-              <pre className="wpf-console-output">{consoleOutput || `Realtime: ${connectionText}\nServer: ${api.server}`}</pre>
-              <div className="wpf-console-footer">
-                <span className="wpf-console-status">{consoleStatus}</span>
-                <div className="wpf-console-footer-actions">
-                  <button className="wpf-ghost" onClick={clearConsole}>Clear</button>
-                  <button className="wpf-ghost" onClick={() => void copyConsole()}>Copy</button>
-                  <button className="wpf-secondary" onClick={() => setShowConsole(false)}>Close</button>
-                </div>
-              </div>
+              <pre className="wpf-console-output">{consoleLines.join('\n') || `Realtime: ${connectionText}\nServer: ${api.server}`}</pre>
             </div>
           )}
         </div>

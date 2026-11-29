@@ -271,6 +271,8 @@ export class ApiClient {
   mediaUrl(value?: string | null): string {
     if (!value) return '';
     let url = value.trim();
+    // Local previews created with URL.createObjectURL must stay as-is.
+    if (/^(blob|data):/i.test(url)) return url;
     if (url.startsWith('//')) url = 'https:' + url;
     if (/^https?:\/\//i.test(url)) {
       const parsed = new URL(url);
@@ -384,12 +386,48 @@ export class ApiClient {
     return this.request(`/chats/${chatId}/messages/voice`, { method: 'POST', body: form });
   }
 
-  sendMedia(chatId: string, file: File, kind: string, replyToId?: string): Promise<MessageDto> {
+  sendMedia(
+    chatId: string,
+    file: File,
+    kind: string,
+    replyToId?: string,
+    onProgress?: (value: number) => void,
+  ): Promise<MessageDto> {
     const form = new FormData();
     form.append('file', file, file.name);
     form.append('kind', kind);
     if (replyToId) form.append('replyToId', replyToId);
-    return this.request(`/chats/${chatId}/messages/media`, { method: 'POST', body: form });
+    if (!onProgress) {
+      return this.request(`/chats/${chatId}/messages/media`, { method: 'POST', body: form });
+    }
+    const upload = (token: string): Promise<MessageDto> => new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', `${this.apiUrl}/chats/${chatId}/messages/media`);
+      xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+      xhr.upload.onprogress = (event) => {
+        if (event.lengthComputable) onProgress(event.total > 0 ? event.loaded / event.total : 0);
+      };
+      xhr.onerror = () => reject(new ApiError(0, 'NETWORK_ERROR', 'Upload failed.'));
+      xhr.onload = async () => {
+        const response = new Response(xhr.responseText, {
+          status: xhr.status,
+          headers: { 'Content-Type': xhr.getResponseHeader('Content-Type') || 'application/json' },
+        });
+        if (xhr.status === 401) {
+          try {
+            resolve(await this.refresh().then((next) => upload(next.accessToken)));
+            return;
+          } catch (error) {
+            reject(error);
+            return;
+          }
+        }
+        try { resolve(await this.parse<MessageDto>(response)); }
+        catch (error) { reject(error); }
+      };
+      xhr.send(form);
+    });
+    return this.token().then(upload);
   }
 
   // ---------- polls, config and calls ----------

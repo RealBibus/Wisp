@@ -1,4 +1,4 @@
-﻿using System.Collections.ObjectModel;
+using System.Collections.ObjectModel;
 using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -94,8 +94,6 @@ public partial class MainWindow : Window
     private DateTime _lastVoiceWaveAt;
     private Storyboard? _voicePulse;
     private readonly List<System.Windows.Shapes.Rectangle> _voiceBars = new();
-    private UpdateInfo? _pendingUpdate;
-    private bool _updateBusy;
 
     public MainWindow(ApiClient api, UserProfile user)
     {
@@ -178,7 +176,7 @@ public partial class MainWindow : Window
             }
             try
             {
-                await RefreshChatsAsync(selectFirst: true);
+                await RefreshChatsAsync(selectFirst: false);
             }
             catch
             {
@@ -192,7 +190,6 @@ public partial class MainWindow : Window
             HostControlService.StartRadminIfNeeded();
             _ = LogServerStatusAsync();
             _ = WarmUpVoiceRecorderAsync();
-            _ = CheckForUpdatesSilentAsync();
             ShowCompletionNotice();
             InitializeFeatures();
         };
@@ -1086,10 +1083,10 @@ public partial class MainWindow : Window
         ThreadPanel.Visibility = Visibility.Collapsed;
         NoChatSelected.Visibility = Visibility.Visible;
         bool empty = _chats.Count == 0;
-        EmptyStateTitle.Text = empty ? "No chats yet" : "Select a chat";
+        EmptyStateTitle.Text = empty ? "No chats yet" : "Open a chat";
         EmptyStateText.Text = empty
             ? "Search for a friend above to start a conversation."
-            : "Pick a chat on the left to read the messages.";
+            : "Choose a conversation on the left or search for a friend to start one.";
     }
 
     private async void ChatList_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -2495,16 +2492,54 @@ public partial class MainWindow : Window
 
     private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key != Key.Escape) return;
+        if (e.Key != Key.Escape || ChatSearchBox.IsFocused) return;
         if (MediaPreviewOverlay is not null && MediaPreviewOverlay.IsVisible)
         {
             e.Handled = true;
             CloseMediaPreview();
             return;
         }
-        if (!MessageActionsPopup.IsOpen) return;
+        if (MessageActionsPopup.IsOpen)
+        {
+            e.Handled = true;
+            HandlePopupEscape();
+            return;
+        }
+        if (AdminPanel is not null && AdminPanel.IsVisible)
+        {
+            e.Handled = true;
+            AdminPanel.Visibility = Visibility.Collapsed;
+            return;
+        }
+        if (SettingsPanel is not null && SettingsPanel.IsVisible)
+        {
+            e.Handled = true;
+            ShowChatPanel();
+            return;
+        }
+        if (ProfilePanel is not null && ProfilePanel.IsVisible)
+        {
+            e.Handled = true;
+            ShowChatPanel();
+            return;
+        }
+        if (ConsolePanel is not null && ConsolePanel.IsVisible)
+        {
+            e.Handled = true;
+            ConsolePanel.Visibility = Visibility.Collapsed;
+            return;
+        }
+        if (_selectedChatId is null) return;
         e.Handled = true;
-        HandlePopupEscape();
+        ClosePeerPanel();
+        _suppressChatSelection = true;
+        ChatList.SelectedItem = null;
+        _suppressChatSelection = false;
+        _selectedChatId = null;
+        if (FavoritesButton is not null) FavoritesButton.Tag = null;
+        ResetConversationState();
+        ShowEmptyState();
+        ShowChatPanel();
     }
 
     private void MessageActionsPopup_KeyDown(object sender, KeyEventArgs e)
@@ -3861,9 +3896,6 @@ public partial class MainWindow : Window
         if (_suppressSettingsSave) return;
         _appSettings.ScreenShareFps = fps;
         _calls.ScreenShareFps = fps;
-        if (ScreenShareFpsSlider is not null && Math.Abs(ScreenShareFpsSlider.Value - fps) > 0.01)
-            ScreenShareFpsSlider.Value = fps;
-        if (ScreenShareFpsValueText is not null) ScreenShareFpsValueText.Text = $"{fps} FPS";
         AppSettingsStore.Save(_appSettings);
     }
 
@@ -4682,12 +4714,6 @@ public partial class MainWindow : Window
                 MessageNotificationsCheckBox.IsChecked = _appSettings.ShowMessageNotifications;
             if (RaiseWindowOnCallCheckBox is not null)
                 RaiseWindowOnCallCheckBox.IsChecked = _appSettings.RaiseWindowOnIncomingCall;
-            if (ScreenShareFpsSlider is not null)
-            {
-                int fps = Math.Clamp(_appSettings.ScreenShareFps, 30, 60);
-                ScreenShareFpsSlider.Value = fps;
-                if (ScreenShareFpsValueText is not null) ScreenShareFpsValueText.Text = $"{fps} FPS";
-            }
             _calls.ScreenShareFps = Math.Clamp(_appSettings.ScreenShareFps, 30, 60);
             if (ScreenCaptureModeCombo is not null)
             {
@@ -4703,12 +4729,6 @@ public partial class MainWindow : Window
             _calls.ScreenCaptureMode = NormalizeScreenCaptureMode(_appSettings.ScreenCaptureMode);
             _calls.ScreenShareQuality = NormalizeScreenShareQuality(_appSettings.ScreenShareQuality);
             SyncCallShareSettingsUi();
-            if (BetaUpdatesCheckBox is not null)
-                BetaUpdatesCheckBox.IsChecked = _appSettings.UseBetaUpdates;
-            if (UpdateVersionText is not null)
-                UpdateVersionText.Text = $"Current version: {UpdateService.CurrentVersion}";
-            if (_pendingUpdate is not null)
-                ShowUpdateInfo(_pendingUpdate);
         }
         finally
         {
@@ -4721,220 +4741,6 @@ public partial class MainWindow : Window
         if (_suppressSettingsSave) return;
         _appSettings.ShowMessageNotifications = MessageNotificationsCheckBox.IsChecked == true;
         _appSettings.RaiseWindowOnIncomingCall = RaiseWindowOnCallCheckBox.IsChecked == true;
-        AppSettingsStore.Save(_appSettings);
-    }
-
-    // ===== Обновления через GitHub Releases =====
-
-    private void UpdateAvailableButton_Click(object sender, RoutedEventArgs e)
-    {
-        SettingsButton_Click(sender, e);
-    }
-
-    private void BetaUpdatesCheckBox_Changed(object sender, RoutedEventArgs e)
-    {
-        if (_suppressSettingsSave) return;
-        _appSettings.UseBetaUpdates = BetaUpdatesCheckBox.IsChecked == true;
-        AppSettingsStore.Save(_appSettings);
-        AppLog.Info("Beta updates " + (_appSettings.UseBetaUpdates ? "enabled" : "disabled") + ".");
-        _ = RunUpdateCheckAsync();
-    }
-
-    private async Task CheckForUpdatesSilentAsync()
-    {
-        try
-        {
-            UpdateInfo? info = await UpdateService.CheckAsync(
-                _appSettings.UpdateGitHubRepo, _appSettings.UseBetaUpdates);
-            if (info is null) return;
-            _pendingUpdate = info;
-            ShowUpdateInfo(info);
-            AppLog.Info($"Update {info.Version} available{(info.IsPrerelease ? " (beta)" : "")} — downloading.");
-            await AutoDownloadAsync(info, showProgress: false);
-        }
-        catch (Exception ex)
-        {
-            AppLog.Debug("Startup update check skipped: " + ex.Message);
-        }
-    }
-
-    private void ShowUpdateInfo(UpdateInfo info)
-    {
-        UpdateAvailableButton.Visibility = Visibility.Visible;
-        UpdateAvailableButton.ToolTip = $"Update {info.Version} available — open Settings";
-        UpdateInstallButton.Visibility = Visibility.Visible;
-
-        string notes = string.IsNullOrWhiteSpace(info.Notes) ? "" : info.Notes.Trim();
-        if (notes.Length > 16000) notes = notes[..16000] + "\n… (release notes truncated)";
-        if (notes.Length > 0)
-        {
-            UpdateNotesHeader.Visibility = Visibility.Visible;
-            UpdateNotesBox.Visibility = Visibility.Visible;
-            UpdateNotesBox.Text = $"{info.ReleaseName}{(info.IsPrerelease ? " (BETA)" : "")}\n\n{notes}";
-        }
-        else
-        {
-            UpdateNotesHeader.Visibility = Visibility.Collapsed;
-            UpdateNotesBox.Visibility = Visibility.Collapsed;
-        }
-
-        string beta = info.IsPrerelease ? " (beta)" : "";
-        string size = info.AssetSize > 0 ? $", {info.AssetSize / (1024.0 * 1024.0):F1} MB" : "";
-        if (DownloadedFileReady())
-        {
-            UpdateInstallButton.Content = "Install update";
-            UpdateStatusText.Text = $"Version {info.Version}{beta}{size} downloaded. Click Install update to apply and restart.";
-        }
-        else
-        {
-            UpdateInstallButton.Content = "Download & install";
-            UpdateStatusText.Text = $"Version {info.Version}{beta}{size} is available. Downloading automatically…";
-        }
-    }
-
-    private static bool DownloadedFileReady()
-        => UpdateService.DownloadedPath is { } path && File.Exists(path);
-
-    private async Task AutoDownloadAsync(UpdateInfo info, bool showProgress)
-    {
-        if (DownloadedFileReady()) return;
-        try
-        {
-            if (showProgress)
-            {
-                UpdateProgressBar.Visibility = Visibility.Visible;
-                UpdateProgressBar.Value = 0;
-            }
-            var progress = showProgress ? new Progress<double>(p => UpdateProgressBar.Value = p) : null;
-            string file = await UpdateService.DownloadAsync(info, progress);
-            if (!await UpdateService.VerifyAsync(file, info))
-            {
-                UpdateStatusText.Text = "Checksum mismatch — automatic download aborted.";
-                AppLog.Error("Update checksum mismatch for " + info.AssetName);
-                return;
-            }
-            UpdateService.RememberDownload(file);
-            UpdateInstallButton.Content = "Install update";
-            UpdateStatusText.Text = $"Version {info.Version} downloaded. Click Install update to apply and restart.";
-            AppLog.Info("Update downloaded: " + file);
-            NotificationService.ShowUpdateReady(info, new NotificationAction("Install now", () =>
-            {
-                Dispatcher.Invoke(() => UpdateInstallButton_Click(this, new RoutedEventArgs()));
-            }));
-        }
-        catch (Exception ex)
-        {
-            AppLog.Error("Auto-download failed: " + ex.Message);
-            UpdateStatusText.Text = "Auto-download failed — click Download & install to retry.";
-        }
-        finally
-        {
-            if (showProgress) UpdateProgressBar.Visibility = Visibility.Collapsed;
-        }
-    }
-
-    private async Task RunUpdateCheckAsync()
-    {
-        if (_updateBusy) return;
-        _updateBusy = true;
-        UpdateCheckButton.IsEnabled = false;
-        UpdateStatusText.Text = "Checking for updates…";
-        try
-        {
-            UpdateInfo? info = await UpdateService.CheckAsync(
-                UpdateService.NormalizeRepo(_appSettings.UpdateGitHubRepo), _appSettings.UseBetaUpdates);
-            if (info is null)
-            {
-                _pendingUpdate = null;
-                UpdateService.ClearDownloaded();
-                UpdateAvailableButton.Visibility = Visibility.Collapsed;
-                UpdateInstallButton.Visibility = Visibility.Collapsed;
-                UpdateNotesHeader.Visibility = Visibility.Collapsed;
-                UpdateNotesBox.Visibility = Visibility.Collapsed;
-                UpdateStatusText.Text = $"You're up to date (v{UpdateService.CurrentVersion}).";
-                AppLog.Info("No update available.");
-                return;
-            }
-            if (_pendingUpdate?.Version != info.Version) UpdateService.ClearDownloaded();
-            _pendingUpdate = info;
-            ShowUpdateInfo(info);
-            AppLog.Info($"Update {info.Version} found{(info.IsPrerelease ? " (beta)" : "")}.");
-            await AutoDownloadAsync(info, showProgress: true);
-        }
-        catch (Exception ex)
-        {
-            UpdateStatusText.Text = $"Update check failed: {ex.Message}";
-            AppLog.Error("Update check failed: " + ex.Message);
-        }
-        finally
-        {
-            _updateBusy = false;
-            UpdateCheckButton.IsEnabled = true;
-        }
-    }
-
-    private async void UpdateCheckButton_Click(object sender, RoutedEventArgs e)
-        => await RunUpdateCheckAsync();
-
-    private async void UpdateInstallButton_Click(object sender, RoutedEventArgs e)
-    {
-        if (_updateBusy) return;
-        _updateBusy = true;
-        UpdateCheckButton.IsEnabled = false;
-        UpdateInstallButton.IsEnabled = false;
-        UpdateProgressBar.Visibility = Visibility.Visible;
-        UpdateProgressBar.Value = 0;
-        try
-        {
-            UpdateInfo? info = _pendingUpdate ?? await UpdateService.CheckAsync(
-                _appSettings.UpdateGitHubRepo, _appSettings.UseBetaUpdates);
-            if (info is null)
-            {
-                UpdateStatusText.Text = $"You're up to date (v{UpdateService.CurrentVersion}).";
-                return;
-            }
-
-            string file = DownloadedFileReady()
-                ? UpdateService.DownloadedPath!
-                : await UpdateService.DownloadAsync(info, new Progress<double>(p => UpdateProgressBar.Value = p));
-
-            UpdateStatusText.Text = "Verifying download…";
-            if (!await UpdateService.VerifyAsync(file, info))
-            {
-                UpdateStatusText.Text = "Checksum mismatch — update aborted. Try again later.";
-                return;
-            }
-
-            UpdateStatusText.Text = "Installing… GoPing will restart in a moment.";
-            AppLog.Info("Installing update " + info.Version + " (" + (info.IsInstaller ? "installer" : "zip") + ")…");
-            UpdateService.ApplyAndRestart(info, file);
-            await Task.Delay(600);
-            Application.Current.Shutdown();
-        }
-        catch (Exception ex)
-        {
-            UpdateStatusText.Text = $"Update failed: {ex.Message}";
-            AppLog.Error("Update failed: " + ex.Message);
-        }
-        finally
-        {
-            _updateBusy = false;
-            UpdateCheckButton.IsEnabled = true;
-            UpdateInstallButton.IsEnabled = true;
-            UpdateProgressBar.Visibility = Visibility.Collapsed;
-        }
-    }
-
-    private void ScreenShareFpsSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
-    {
-        if (_suppressSettingsSave || _calls is null) return;
-        int fps = Math.Clamp((int)Math.Round(ScreenShareFpsSlider.Value), 30, 60);
-        if (ScreenShareFpsValueText is not null) ScreenShareFpsValueText.Text = $"{fps} FPS";
-        _appSettings.ScreenShareFps = fps;
-        _calls.ScreenShareFps = fps;
-        if (CallShareFpsSlider is not null && Math.Abs(CallShareFpsSlider.Value - fps) > 0.01)
-            CallShareFpsSlider.Value = fps;
-        if (CallShareFpsValueText is not null) CallShareFpsValueText.Text = $"{fps} FPS";
         AppSettingsStore.Save(_appSettings);
     }
 
@@ -5120,9 +4926,9 @@ public partial class MainWindow : Window
     private async Task LogServerStatusAsync()
     {
         bool up = await HostControlService.IsServerRunningAsync();
-        if (up) AppLog.Info("Server is reachable at " + HostControlService.ApiUrl + ".");
-        else AppLog.Warn("Server is not reachable at " + HostControlService.ApiUrl +
-                         " — open the Console and press Start server + TURN.");
+        AppLog.Info(up
+            ? "Server is reachable at " + HostControlService.ApiUrl + "."
+            : "Server is not reachable at " + HostControlService.ApiUrl + ".");
     }
 
     private bool _consoleAttached;
@@ -5164,60 +4970,4 @@ public partial class MainWindow : Window
         FadeIn(ConsolePanel);
     }
 
-    private void ConsoleCloseButton_Click(object sender, RoutedEventArgs e)
-        => ConsolePanel.Visibility = Visibility.Collapsed;
-
-    private void ConsoleClearButton_Click(object sender, RoutedEventArgs e)
-    {
-        ConsoleOutput.Clear();
-        AppLog.Clear();
-        ConsoleStatusText.Text = "Console cleared. The log file on disk is kept.";
-    }
-
-    private void ConsoleCopyButton_Click(object sender, RoutedEventArgs e)
-    {
-        try
-        {
-            Clipboard.SetText(ConsoleOutput.Text);
-            ConsoleStatusText.Text = "Console log copied to clipboard.";
-        }
-        catch (Exception ex)
-        {
-            ConsoleStatusText.Text = "Copy failed: " + ex.Message;
-            AppLog.Error("Console copy failed: " + ex.Message);
-        }
-    }
-
-    private async void ConsoleStartServerButton_Click(object sender, RoutedEventArgs e)
-    {
-        ConsoleStatusText.Text = "Starting server and TURN…";
-        await HostControlService.StartServerAsync();
-        ConsoleStatusText.Text = await HostControlService.IsServerRunningAsync()
-            ? "Server is up and healthy."
-            : "Server did not start — see console output above.";
-    }
-
-    private async void ConsoleStartTurnButton_Click(object sender, RoutedEventArgs e)
-    {
-        ConsoleStatusText.Text = "Starting coturn (TURN)…";
-        bool ok = await HostControlService.StartTurnAsync();
-        ConsoleStatusText.Text = ok
-            ? "TURN is running on port 3478."
-            : "TURN failed to start — see console output above.";
-    }
-
-    private void ConsoleStartRadminButton_Click(object sender, RoutedEventArgs e)
-    {
-        if (HostControlService.FindRadmin() is null)
-        {
-            ConsoleStatusText.Text = HostControlService.RadminHint;
-            AppLog.Warn("Radmin VPN is not installed. " + HostControlService.RadminHint);
-            return;
-        }
-        HostControlService.StartRadminIfNeeded(true);
-        ConsoleStatusText.Text = HostControlService.IsRadminRunning()
-            ? "Radmin VPN is running. " + HostControlService.RadminHint
-            : HostControlService.RadminHint;
-    }
 }
-

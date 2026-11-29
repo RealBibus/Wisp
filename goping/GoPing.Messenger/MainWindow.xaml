@@ -1008,22 +1008,6 @@
                                             <TextBlock Text="Screen sharing" FontSize="16" FontWeight="SemiBold"
                                                        Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center"/>
                                         </StackPanel>
-                                        <TextBlock Text="Demo FPS" FontSize="13"
-                                                   Foreground="{DynamicResource TextBrush}" Margin="0,0,0,8"/>
-                                        <Grid Margin="0,0,0,16">
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="*"/>
-                                                <ColumnDefinition Width="Auto"/>
-                                            </Grid.ColumnDefinitions>
-                                            <Slider x:Name="ScreenShareFpsSlider" Minimum="30" Maximum="60"
-                                                    TickFrequency="5" IsSnapToTickEnabled="True"
-                                                    ValueChanged="ScreenShareFpsSlider_ValueChanged"/>
-                                            <Border Grid.Column="1" CornerRadius="6" Padding="10,4" Margin="12,0,0,0"
-                                                    Background="{DynamicResource SurfaceHoverBrush}" VerticalAlignment="Center">
-                                                <TextBlock x:Name="ScreenShareFpsValueText" FontSize="12" FontWeight="SemiBold"
-                                                           Foreground="{DynamicResource TextBrush}" Text="30 FPS"/>
-                                            </Border>
-                                        </Grid>
                                         <TextBlock Text="Capture mode" FontSize="13"
                                                    Foreground="{DynamicResource TextBrush}" Margin="0,0,0,8"/>
                                         <ComboBox x:Name="ScreenCaptureModeCombo" Width="260" HorizontalAlignment="Left"
@@ -1035,45 +1019,6 @@
                                         <TextBlock Text="WGC gives better performance on supported systems. Auto falls back to GDI when WGC is unavailable."
                                                    FontSize="12" Foreground="{DynamicResource MutedBrush}"
                                                    TextWrapping="Wrap" Margin="0,8,0,0"/>
-                                    </StackPanel>
-                                </Border>
-
-                                <Border CornerRadius="14" Padding="20" Margin="0,0,0,16"
-                                        Background="{DynamicResource SurfaceBrush}"
-                                        BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
-                                    <StackPanel>
-                                        <StackPanel Orientation="Horizontal" Margin="0,0,0,14">
-                                            <TextBlock Text="&#xE895;" FontFamily="Segoe MDL2 Assets" FontSize="16"
-                                                       Foreground="{DynamicResource AccentBrush}" VerticalAlignment="Center" Margin="0,0,10,0"/>
-                                            <TextBlock Text="Updates" FontSize="16" FontWeight="SemiBold"
-                                                       Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center"/>
-                                        </StackPanel>
-                                        <TextBlock x:Name="UpdateVersionText" FontSize="13"
-                                                   Foreground="{DynamicResource MutedBrush}" Margin="0,0,0,12"
-                                                   Text="Current version: 1.0.0"/>
-                                        <CheckBox x:Name="BetaUpdatesCheckBox" Content="Receive beta updates"
-                                                  Foreground="{DynamicResource TextBrush}" FontSize="13"
-                                                  Margin="0,0,0,12" Checked="BetaUpdatesCheckBox_Changed"
-                                                  Unchecked="BetaUpdatesCheckBox_Changed"/>
-                                        <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
-                                            <Button x:Name="UpdateCheckButton" Style="{StaticResource SecondaryButton}"
-                                                    Content="Check for updates" Click="UpdateCheckButton_Click"/>
-                                            <Button x:Name="UpdateInstallButton" Style="{StaticResource PrimaryButton}"
-                                                    Content="Install update" Margin="10,0,0,0"
-                                                    Visibility="Collapsed" Click="UpdateInstallButton_Click"/>
-                                        </StackPanel>
-                                        <ProgressBar x:Name="UpdateProgressBar" Height="6" Minimum="0" Maximum="100"
-                                                     Visibility="Collapsed" Margin="0,0,0,10"/>
-                                        <TextBlock x:Name="UpdateStatusText" FontSize="12"
-                                                   Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap"
-                                                   Text="Updates download automatically when available. Click Install to apply and restart."/>
-                                        <TextBlock x:Name="UpdateNotesHeader" Text="Release notes" FontSize="12"
-                                                   FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}"
-                                                   Margin="0,12,0,6" Visibility="Collapsed"/>
-                                        <TextBox x:Name="UpdateNotesBox" Style="{StaticResource Field}"
-                                                 IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap"
-                                                 VerticalScrollBarVisibility="Auto" FontSize="11"
-                                                 MaxHeight="420" Visibility="Collapsed"/>
                                     </StackPanel>
                                 </Border>
 
@@ -1237,13 +1182,6 @@
                     <!-- Нижняя левая панель быстрых действий -->
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Left"
                                 VerticalAlignment="Bottom" Margin="14,0,0,14" Panel.ZIndex="10">
-                        <Button x:Name="UpdateAvailableButton" Style="{StaticResource GhostButton}"
-                                Width="30" Height="30" Padding="0" Margin="0,0,4,0"
-                                HorizontalContentAlignment="Center"
-                                FontFamily="Segoe MDL2 Assets" FontSize="14"
-                                Foreground="{DynamicResource AccentBrush}"
-                                Content="&#xE896;" Click="UpdateAvailableButton_Click"
-                                Visibility="Collapsed" ToolTip="Update available"/>
                         <Button x:Name="SettingsButton" Style="{StaticResource GhostButton}"
                                 Width="30" Height="30" Padding="0" Margin="0,0,4,0"
                                 HorizontalContentAlignment="Center"
@@ -2045,52 +1983,16 @@
             </Border.OpacityMask>
         </Border>
 
-        <!-- Внутренняя консоль: действия мессенджера, ошибки, запуск сервера/TURN/Radmin -->
+        <!-- Внутренняя консоль: только журнал приложения -->
         <Border x:Name="ConsolePanel" Visibility="Collapsed" Panel.ZIndex="200"
                 Margin="16" CornerRadius="12" Background="{DynamicResource BgBrush}"
                 BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
-            <Grid Margin="18">
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="Auto"/>
-                    <RowDefinition Height="Auto"/>
-                    <RowDefinition Height="Auto"/>
-                    <RowDefinition Height="*"/>
-                    <RowDefinition Height="Auto"/>
-                </Grid.RowDefinitions>
-                <TextBlock Text="Messenger console" FontSize="17" FontWeight="SemiBold"
-                           Foreground="{DynamicResource TextBrush}"/>
-                <TextBlock x:Name="ConsoleHintText" Grid.Row="1" FontSize="12" TextWrapping="Wrap"
-                           Foreground="{DynamicResource MutedBrush}" Margin="0,8,0,12"
-                           Text="This console shows what GoPing is doing and all errors. Full log: %LOCALAPPDATA%\GoPing\app-console.log"/>
-                <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="0,0,0,10">
-                    <Button Content="Start server + TURN" Style="{StaticResource SecondaryButton}"
-                            Click="ConsoleStartServerButton_Click"/>
-                    <Button Content="Start TURN" Style="{StaticResource SecondaryButton}"
-                            Margin="8,0,0,0" Click="ConsoleStartTurnButton_Click"/>
-                    <Button Content="Start Radmin VPN" Style="{StaticResource SecondaryButton}"
-                            Margin="8,0,0,0" Click="ConsoleStartRadminButton_Click"/>
-                </StackPanel>
-                <TextBox x:Name="ConsoleOutput" Grid.Row="3" IsReadOnly="True" AcceptsReturn="True"
-                         TextWrapping="NoWrap" HorizontalScrollBarVisibility="Auto"
-                         VerticalScrollBarVisibility="Auto" FontFamily="Consolas" FontSize="11"
-                         Padding="10" Background="{DynamicResource SurfaceBrush}"
-                         Foreground="{DynamicResource TextBrush}"
-                         BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"/>
-                <Grid Grid.Row="4" Margin="0,12,0,0">
-                    <TextBlock x:Name="ConsoleStatusText" HorizontalAlignment="Left"
-                               VerticalAlignment="Center" FontSize="12"
-                               Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap"
-                               MaxWidth="520"/>
-                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                        <Button Content="Clear" Style="{StaticResource GhostButton}"
-                                Margin="0,0,8,0" Click="ConsoleClearButton_Click"/>
-                        <Button Content="Copy" Style="{StaticResource GhostButton}"
-                                Margin="0,0,8,0" Click="ConsoleCopyButton_Click"/>
-                        <Button Content="Close" Style="{StaticResource SecondaryButton}"
-                                Click="ConsoleCloseButton_Click"/>
-                    </StackPanel>
-                </Grid>
-            </Grid>
+            <TextBox x:Name="ConsoleOutput" Margin="18" IsReadOnly="True" AcceptsReturn="True"
+                     TextWrapping="NoWrap" HorizontalScrollBarVisibility="Auto"
+                     VerticalScrollBarVisibility="Auto" FontFamily="Consolas" FontSize="11"
+                     Padding="10" Background="{DynamicResource SurfaceBrush}"
+                     Foreground="{DynamicResource TextBrush}"
+                     BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"/>
         </Border>
 
         <!-- Admin panel overlay -->
@@ -2163,20 +2065,23 @@
                 <TextBlock x:Name="MediaFileNameText" FontSize="13"
                            Foreground="{DynamicResource TextBrush}"
                            TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
-                           Margin="18,2,250,16"/>
+                           Margin="18,2,360,16"/>
                 <TextBlock x:Name="MediaDownloadStatusText" FontSize="10"
                            Foreground="#B0B8C6" VerticalAlignment="Bottom"
                            TextTrimming="CharacterEllipsis" IsHitTestVisible="False"
-                           Margin="18,0,250,4"/>
+                           Margin="18,0,360,4"/>
                 <ProgressBar x:Name="MediaDownloadProgress" Height="3" Minimum="0" Maximum="100"
                              Value="0" Visibility="Collapsed" VerticalAlignment="Bottom"
                              Margin="18,0,18,0" Foreground="{DynamicResource AccentBrush}"
                              Background="Transparent" BorderThickness="0" IsHitTestVisible="False"/>
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right"
                             VerticalAlignment="Center" Margin="0,0,16,0">
-                    <Button x:Name="MediaSaveButton" Content="Open folder"
+                    <Button x:Name="MediaSaveButton" Content="Save"
                             Style="{StaticResource SecondaryButton}"
                             Click="MediaSaveButton_Click"/>
+                    <Button x:Name="MediaOpenFolderButton" Content="Open folder"
+                            Style="{StaticResource GhostButton}" Margin="8,0,0,0"
+                            Click="MediaOpenFolderButton_Click"/>
                     <Button x:Name="MediaCloseButton" Content="Close"
                             Style="{StaticResource GhostButton}" Margin="8,0,0,0"
                             Click="MediaCloseButton_Click"/>
@@ -2190,6 +2095,7 @@
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
@@ -2206,10 +2112,14 @@
                         PreviewMouseLeftButtonDown="MediaSeekSlider_PreviewMouseLeftButtonDown"
                         PreviewMouseLeftButtonUp="MediaSeekSlider_PreviewMouseLeftButtonUp"
                         ValueChanged="MediaSeekSlider_ValueChanged"/>
-                <TextBlock Grid.Column="3" Text="Volume" FontSize="11"
+                <Button x:Name="MediaSpeedButton" Grid.Column="3" Content="1×"
+                        Width="44" Height="26" Margin="0,0,12,0" FontSize="11"
+                        ToolTip="Playback speed" Style="{StaticResource GhostButton}"
+                        Click="MediaSpeedButton_Click"/>
+                <TextBlock Grid.Column="4" Text="Volume" FontSize="11"
                            Foreground="#D7DAE0" VerticalAlignment="Center"
                            Margin="0,0,8,0" IsHitTestVisible="False"/>
-                <Slider x:Name="MediaVolumeSlider" Grid.Column="4" Minimum="0" Maximum="1"
+                <Slider x:Name="MediaVolumeSlider" Grid.Column="5" Minimum="0" Maximum="1"
                         Value="1" Width="84" Height="18" VerticalAlignment="Center"
                         Margin="0,0,16,0" IsMoveToPointEnabled="True"
                         ValueChanged="MediaVolumeSlider_ValueChanged"/>

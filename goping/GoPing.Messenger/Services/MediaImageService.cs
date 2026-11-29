@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
 using System.IO;
 using System.Net.Http;
+using System.Security.Cryptography;
+using System.Text;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 
@@ -104,6 +106,33 @@ public sealed class MediaImageService
     }
 
     /// <summary>
+    /// Returns a previously saved local copy for this URL, so opening the same
+    /// media twice never downloads it again.
+    /// </summary>
+    public string? TryGetCachedFilePath(string url, string fileName)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return null;
+        string marker = CacheKey(url);
+        string safe = SafeSavedName(fileName);
+        string directory = DownloadsDirectory;
+        string stem = Path.GetFileNameWithoutExtension(safe);
+        string extension = Path.GetExtension(safe);
+
+        string candidate = Path.Combine(directory, safe);
+        for (int i = 0; ; i++)
+        {
+            string sidecar = candidate + ".goping-url";
+            if (File.Exists(candidate) && File.Exists(sidecar)
+                && string.Equals(File.ReadAllText(sidecar), marker, StringComparison.Ordinal))
+            {
+                return candidate;
+            }
+            if (!File.Exists(candidate)) return null;
+            candidate = Path.Combine(directory, $"{stem} ({i + 1}){extension}");
+        }
+    }
+
+    /// <summary>
     /// Streams a media file straight into Downloads\GoPing Desktop and reports
     /// progress. A temporary .part file is used so a failed transfer never leaves
     /// a truncated media file behind.
@@ -113,9 +142,14 @@ public sealed class MediaImageService
     {
         if (string.IsNullOrWhiteSpace(url)) throw new InvalidOperationException("Empty media URL.");
 
-        string safe = MediaCompressionService.SafeFileName(
-            string.IsNullOrWhiteSpace(fileName) ? "media" : fileName);
-        if (string.IsNullOrWhiteSpace(Path.GetExtension(safe))) safe += ".bin";
+        string cached = TryGetCachedFilePath(url, fileName) ?? string.Empty;
+        if (!string.IsNullOrWhiteSpace(cached))
+        {
+            progress?.Report(100);
+            return cached;
+        }
+
+        string safe = SafeSavedName(fileName);
         string directory = DownloadsDirectory;
         string stem = Path.GetFileNameWithoutExtension(safe);
         string extension = Path.GetExtension(safe);
@@ -144,8 +178,22 @@ public sealed class MediaImageService
             }
         }
         File.Move(temp, target, true);
+        File.WriteAllText(target + ".goping-url", CacheKey(url));
         progress?.Report(100);
         return target;
+    }
+
+    private static string SafeSavedName(string fileName)
+    {
+        string safe = MediaCompressionService.SafeFileName(
+            string.IsNullOrWhiteSpace(fileName) ? "media" : fileName);
+        return string.IsNullOrWhiteSpace(Path.GetExtension(safe)) ? safe + ".bin" : safe;
+    }
+
+    private static string CacheKey(string url)
+    {
+        byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(url));
+        return Convert.ToHexString(hash)[..32];
     }
 
     /// <summary>Decodes a media file that was already saved into Downloads\GoPing Desktop.</summary>

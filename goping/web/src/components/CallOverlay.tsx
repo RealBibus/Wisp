@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { CallState, CallStats, ScreenShareOptions } from '../calls';
+import { formatDuration } from '../utils';
 import { Glyph } from './Icon';
 
 interface Props {
@@ -27,7 +28,7 @@ const QUALITY_TAGS: Record<string, string> = {
 
 export function CallOverlay(props: Props) {
   const remoteRef = useRef<HTMLVideoElement>(null);
-  const localRef = useRef<HTMLVideoElement>(null);
+  const [elapsed, setElapsed] = useState(0);
   const [volumeOpen, setVolumeOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
   const [remoteVolume, setRemoteVolume] = useState(100);
@@ -38,18 +39,27 @@ export function CallOverlay(props: Props) {
     if (remoteRef.current) remoteRef.current.srcObject = props.remoteStream;
   }, [props.remoteStream]);
   useEffect(() => {
-    if (localRef.current) localRef.current.srcObject = props.localStream;
-  }, [props.localStream]);
-  useEffect(() => {
     if (remoteRef.current) remoteRef.current.volume = Math.min(1, remoteVolume / 100);
   }, [remoteVolume, props.remoteStream]);
+  useEffect(() => {
+    if (props.state.phase !== 'active') {
+      setElapsed(0);
+      return;
+    }
+    const started = Date.now();
+    const timer = window.setInterval(() => {
+      setElapsed(Math.floor((Date.now() - started) / 1000));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [props.state.phase]);
 
   if (props.state.phase === 'idle') return null;
 
   const incoming = props.state.phase === 'incoming';
-  const status = incoming ? 'Incoming call'
+  const status = incoming ? 'Incoming voice call'
     : props.state.phase === 'outgoing' ? 'Calling…'
-      : props.state.phase === 'connecting' ? 'Connecting…' : 'In call';
+      : props.state.phase === 'connecting' ? 'Connecting…'
+        : elapsed > 0 ? formatDuration(elapsed) : 'In call';
 
   const history = props.stats?.history?.length
     ? props.stats.history.map((item) => `j ${item.jitter.toFixed(1)}ms | rtt ${item.rtt === undefined ? '   — ' : `${item.rtt}ms`}`).join('\n')
@@ -59,9 +69,6 @@ export function CallOverlay(props: Props) {
     <div className="call-overlay">
       <div className="call-video-layer">
         <video ref={remoteRef} className="call-remote-video" autoPlay playsInline />
-        {props.state.withVideo && (
-          <video ref={localRef} className="call-local-video" autoPlay playsInline muted />
-        )}
       </div>
 
       <div className="call-stage">

@@ -27,12 +27,9 @@ export function SettingsPanel(props: Props) {
   const [limitFields, setLimitFields] = useState<LimitsDto>(() => props.limits || {
     maxTextLength: 4000, maxVoiceSeconds: 300, maxCallMinutes: 0, maxFileBytes: 524288000,
   });
-  const [fps, setFps] = useState(30);
   const [capture, setCapture] = useState('Auto (WGC, then GDI)');
-  const [beta, setBeta] = useState(false);
   const [typing, setTyping] = useState(true);
   const [native, setNative] = useState(true);
-  const [updateStatus, setUpdateStatus] = useState('Updates download automatically when available. Click Install to apply and restart.');
 
   const allServers = Array.from(new Set([...SERVER_PRESETS, ...props.servers]));
 
@@ -97,11 +94,6 @@ export function SettingsPanel(props: Props) {
               <Glyph code="\uE7F4" size={16} className="accent" />
               <b>Screen sharing</b>
             </div>
-            <div className="settings-label">Demo FPS</div>
-            <div className="settings-slider-row">
-              <input type="range" min={30} max={60} step={5} value={fps} onChange={(e) => setFps(Number(e.target.value))} />
-              <span className="settings-value">{fps} FPS</span>
-            </div>
             <div className="settings-label">Capture mode</div>
             <select value={capture} onChange={(e) => setCapture(e.target.value)} className="wpf-select">
               <option>Auto (WGC, then GDI)</option>
@@ -109,19 +101,6 @@ export function SettingsPanel(props: Props) {
               <option>GDI only</option>
             </select>
             <p className="settings-note">WGC gives better performance on supported systems. Auto falls back to GDI when WGC is unavailable.</p>
-          </section>
-
-          <section className="settings-card">
-            <div className="settings-card-title">
-              <Glyph code="\uE895" size={16} className="accent" />
-              <b>Updates</b>
-            </div>
-            <p className="settings-muted">Current version: 1.0.0</p>
-            <label className="wpf-check"><input type="checkbox" checked={beta} onChange={(e) => setBeta(e.target.checked)} /> <span>Receive beta updates</span></label>
-            <div className="settings-button-row">
-              <button className="wpf-secondary" onClick={() => setUpdateStatus('You are up to date.')}>Check for updates</button>
-            </div>
-            <p className="settings-note">{updateStatus}</p>
           </section>
 
           <section className="settings-card muted-card">

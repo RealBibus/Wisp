@@ -137,11 +137,8 @@ public class MediaStore {
 
         String originalName = file.getOriginalFilename() == null ? "" : file.getOriginalFilename();
         String extension = safeExtension(originalName);
-        String mime = MEDIA_TYPES.get(extension);
-        if (mime == null) {
-            throw new ApiException(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "UNSUPPORTED_MEDIA_TYPE",
-                    "Неподдерживаемое расширение файла");
-        }
+        if (extension.isEmpty()) extension = "bin";
+        String mime = MEDIA_TYPES.getOrDefault(extension, "application/octet-stream");
 
         YearMonth month = YearMonth.now(ZoneOffset.UTC);
         String folder = String.format(Locale.ROOT, "%04d/%02d", month.getYear(), month.getMonthValue());
@@ -299,6 +296,8 @@ public class MediaStore {
         types.put("xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
         types.put("ppt", "application/vnd.ms-powerpoint");
         types.put("pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation");
+        types.put("apk", "application/vnd.android.package-archive");
+        types.put("epub", "application/epub+zip");
         return Map.copyOf(types);
     }
 

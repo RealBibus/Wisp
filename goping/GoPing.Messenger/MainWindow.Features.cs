@@ -145,13 +145,6 @@ public partial class MainWindow
         if (notice is null) return;
         AppLog.Info("Update " + notice.Version + " applied successfully.");
         NotificationService.ShowUpdateApplied(notice);
-        SettingsButton_Click(this, new RoutedEventArgs());
-        UpdateStatusText.Text = $"GoPing was successfully updated to {notice.Version}. Release notes are shown below.";
-        UpdateNotesHeader.Visibility = Visibility.Visible;
-        UpdateNotesBox.Visibility = Visibility.Visible;
-        UpdateNotesBox.Text = string.IsNullOrWhiteSpace(notice.Notes)
-            ? $"GoPing {notice.Version} installed."
-            : notice.Notes;
     }
 
     private void ApplyFeatureSettingsToUi()
@@ -383,8 +376,8 @@ public partial class MainWindow
     {
         var dialog = new Microsoft.Win32.OpenFileDialog
         {
-            Title = "Attach a photo, video or file",
-            Filter = "Images and videos|*.jpg;*.jpeg;*.png;*.gif;*.webp;*.mp4;*.webm;*.mov|All files|*.*",
+            Title = "Attach any file",
+            Filter = "All files|*.*",
             Multiselect = false
         };
         if (dialog.ShowDialog() != true) return;
@@ -541,8 +534,8 @@ public partial class MainWindow
         }
 
         bool isPhoto = string.Equals(media.Kind, "photo", StringComparison.OrdinalIgnoreCase);
-        string glyph = string.Equals(media.Kind, "video", StringComparison.OrdinalIgnoreCase)
-            ? "\uE714" : isPhoto ? "\uE91B" : "\uE8E5";
+        bool isVideo = string.Equals(media.Kind, "video", StringComparison.OrdinalIgnoreCase);
+        string glyph = isVideo ? "\uE714" : isPhoto ? "\uE91B" : FileTypeLabel(media.FileName);
 
         var card = new Border
         {
@@ -552,8 +545,17 @@ public partial class MainWindow
             Cursor = Cursors.Hand,
             ToolTip = "Open preview"
         };
-        card.SetResourceReference(Border.BackgroundProperty, "SurfaceBrush");
-        card.SetResourceReference(Border.BorderBrushProperty, "BorderBrush");
+        if (isPhoto)
+        {
+            card.Padding = new Thickness(0);
+            card.BorderThickness = new Thickness(0);
+            card.Background = Brushes.Transparent;
+        }
+        else
+        {
+            card.SetResourceReference(Border.BackgroundProperty, "SurfaceBrush");
+            card.SetResourceReference(Border.BorderBrushProperty, "BorderBrush");
+        }
         card.MouseEnter += (_, _) => card.SetResourceReference(Border.BorderBrushProperty, "AccentBrush");
         card.MouseLeave += (_, _) => card.SetResourceReference(Border.BorderBrushProperty, "BorderBrush");
 
@@ -598,12 +600,14 @@ public partial class MainWindow
             var tileIcon = new TextBlock
             {
                 Text = glyph,
-                FontFamily = new FontFamily("Segoe MDL2 Assets"),
-                FontSize = 20,
+                FontFamily = isVideo ? new FontFamily("Segoe MDL2 Assets") : new FontFamily("Segoe UI"),
+                FontSize = isVideo ? 20 : 10,
+                FontWeight = FontWeights.Bold,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center
             };
-            tileIcon.SetResourceReference(TextBlock.ForegroundProperty, "AccentBrush");
+            if (isVideo) tileIcon.SetResourceReference(TextBlock.ForegroundProperty, "AccentBrush");
+            else tileIcon.Foreground = FileTypeBrush(media.FileName);
             var tile = new Border
             {
                 Width = 44,
@@ -681,6 +685,34 @@ public partial class MainWindow
         return Math.Max(1, bytes / 1024).ToString() + " KB";
     }
 
+    private static string FileExtension(string fileName)
+    {
+        int dot = fileName.LastIndexOf('.');
+        return dot >= 0 && dot < fileName.Length - 1
+            ? fileName[(dot + 1)..].ToLowerInvariant()
+            : "file";
+    }
+
+    private static string FileTypeLabel(string fileName)
+    {
+        string extension = FileExtension(fileName);
+        return extension.Length == 0 ? "FILE" : extension[..Math.Min(4, extension.Length)].ToUpperInvariant();
+    }
+
+    private static Brush FileTypeBrush(string fileName) => FileExtension(fileName) switch
+    {
+        "apk" => new SolidColorBrush(Color.FromRgb(0xE8, 0x89, 0x0C)),
+        "pdf" => new SolidColorBrush(Color.FromRgb(0xD1, 0x34, 0x38)),
+        "doc" or "docx" or "rtf" => new SolidColorBrush(Color.FromRgb(0x2B, 0x6C, 0xB0)),
+        "xls" or "xlsx" or "csv" => new SolidColorBrush(Color.FromRgb(0x21, 0x7A, 0x45)),
+        "ppt" or "pptx" => new SolidColorBrush(Color.FromRgb(0xB7, 0x79, 0x1F)),
+        "zip" or "7z" or "rar" or "tar" or "gz" => new SolidColorBrush(Color.FromRgb(0x6B, 0x46, 0xC1)),
+        "mp3" or "ogg" or "wav" or "m4a" or "flac" => new SolidColorBrush(Color.FromRgb(0x0E, 0x74, 0x90)),
+        "txt" or "json" or "xml" or "yaml" or "yml" => new SolidColorBrush(Color.FromRgb(0x47, 0x55, 0x69)),
+        "exe" or "msi" => new SolidColorBrush(Color.FromRgb(0x43, 0x38, 0xCA)),
+        _ => (Brush)(Application.Current?.TryFindResource("AccentBrush") ?? Brushes.DeepSkyBlue),
+    };
+
     private async Task LoadMediaThumbnailAsync(
         string url, Image thumbnail, Border placeholder, string messageId)
     {
@@ -741,6 +773,8 @@ public partial class MainWindow
         MediaPreviewHint.Visibility = isVideo ? Visibility.Collapsed : Visibility.Visible;
         MediaPreviewImage.Source = null;
         MediaPreviewVideo.Source = null;
+        MediaPreviewVideo.SpeedRatio = 1;
+        MediaSpeedButton.Content = "1×";
         _mediaPositionTimer.Stop();
         SetMediaPlaying(false);
         _mediaSeeking = false;
@@ -796,12 +830,13 @@ public partial class MainWindow
             MediaDownloadProgress.Value = value;
             MediaDownloadStatusText.Text = $"Downloading {value:F0}%";
         });
-        string path = await _mediaImages
+        string? cached = _mediaImages.TryGetCachedFilePath(_activeMedia.Url, _activeMedia.FileName);
+        string path = cached ?? await _mediaImages
             .DownloadToFileAsync(_activeMedia.Url, _activeMedia.FileName, progress)
             .ConfigureAwait(true);
         _activeMediaSavedPath = path;
         MediaDownloadProgress.Visibility = Visibility.Collapsed;
-        MediaDownloadStatusText.Text = "Saved to " + path;
+        MediaDownloadStatusText.Text = (cached is null ? "Saved to " : "Opened cached ") + path;
         return path;
     }
 
@@ -876,6 +911,16 @@ public partial class MainWindow
         if (MediaPreviewVideo is not null) MediaPreviewVideo.Volume = e.NewValue;
     }
 
+    private void MediaSpeedButton_Click(object sender, RoutedEventArgs e)
+    {
+        double[] speeds = new[] { 0.75, 1, 1.25, 1.5, 2 };
+        double current = MediaPreviewVideo.SpeedRatio;
+        int index = Array.FindIndex(speeds, value => Math.Abs(value - current) < 0.01);
+        double next = speeds[(index + 1) % speeds.Length];
+        MediaPreviewVideo.SpeedRatio = next;
+        MediaSpeedButton.Content = next.ToString("0.##", CultureInfo.InvariantCulture) + "×";
+    }
+
     private static string FormatMediaTime(double seconds)
     {
         if (!double.IsFinite(seconds) || seconds < 0) seconds = 0;
@@ -908,14 +953,25 @@ public partial class MainWindow
         if (_activeMedia is null) return;
         try
         {
-            if (_activeMediaSavedPath is null)
-                await SaveActiveMediaAsync().ConfigureAwait(true);
-            else
-                System.Diagnostics.Process.Start("explorer.exe", $"/select,\"{_activeMediaSavedPath}\"");
+            await SaveActiveMediaAsync().ConfigureAwait(true);
         }
         catch (Exception ex)
         {
             SetChatStatus("Save failed: " + ex.Message, true);
+        }
+    }
+
+    private async void MediaOpenFolderButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_activeMedia is null) return;
+        try
+        {
+            string path = _activeMediaSavedPath ?? await SaveActiveMediaAsync().ConfigureAwait(true);
+            System.Diagnostics.Process.Start("explorer.exe", $"/select,\"{path}\"");
+        }
+        catch (Exception ex)
+        {
+            SetChatStatus("Open folder failed: " + ex.Message, true);
         }
     }
 

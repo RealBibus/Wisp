@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ApiClient, ApiError } from '../api';
 import type { Session } from '../types';
-import { Glyph } from './Icon';
 
 interface Props {
   api: ApiClient;
@@ -17,40 +16,11 @@ export function LoginScreen({ api, servers: _servers, onServersChange: _onServer
   const [error, setError] = useState('');
   const [githubUrl, setGithubUrl] = useState('');
   const [githubStatus, setGithubStatus] = useState('');
-  const [serverStatus, setServerStatus] = useState('');
   const pollRef = useRef<number | null>(null);
 
-  const checkServer = async (): Promise<boolean> => {
-    try {
-      await api.request(`${api.server}/healthz`, {}, false);
-      setServerStatus(`Local server is running at ${api.server}.`);
-      return true;
-    } catch {
-      setServerStatus('Local server is not running.');
-      return false;
-    }
-  };
-
-  useEffect(() => {
-    void checkServer();
-    return () => {
-      if (pollRef.current !== null) window.clearInterval(pollRef.current);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [api]);
-
-  const startLocalServer = async () => {
-    setBusy(true);
-    setServerStatus('Starting the local server…');
-    try {
-      const running = await checkServer();
-      if (!running) {
-        setServerStatus('Server start failed: the browser cannot launch a local server; start it on the host machine.');
-      }
-    } finally {
-      setBusy(false);
-    }
-  };
+  useEffect(() => () => {
+    if (pollRef.current !== null) window.clearInterval(pollRef.current);
+  }, []);
 
   const finish = (session: Session) => {
     setError('');
@@ -123,10 +93,6 @@ export function LoginScreen({ api, servers: _servers, onServersChange: _onServer
             <span className="accent-dot" />
             <span>GoPing</span>
           </div>
-          <div className="login-title-actions">
-            <button className="wpf-title-button" title="Minimize"><Glyph code="\uE921" size={10} /></button>
-            <button className="wpf-title-button wpf-title-close" title="Close"><Glyph code="\uE8BB" size={10} /></button>
-          </div>
         </div>
 
         <div className="login-main">
@@ -174,11 +140,6 @@ export function LoginScreen({ api, servers: _servers, onServersChange: _onServer
           </p>
         </div>
 
-        <div className="login-server-card">
-          <p>Need your own server? Start the local server before signing in.</p>
-          <button className="wpf-secondary" disabled={busy} onClick={() => void startLocalServer()}>Start local server</button>
-          <p className="login-server-status">{serverStatus}</p>
-        </div>
       </div>
     </div>
   );

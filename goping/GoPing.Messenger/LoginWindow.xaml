@@ -102,32 +102,6 @@
                 </Grid>
             </Grid>
 
-            <Border Grid.Row="1"
-                    Margin="40,0,40,20"
-                    Padding="14"
-                    CornerRadius="{StaticResource CardRadius}"
-                    Background="{StaticResource SurfaceBrush}"
-                    BorderBrush="{StaticResource BorderBrush}"
-                    BorderThickness="1"
-                    Effect="{StaticResource CardShadow}">
-                <StackPanel>
-                    <TextBlock Text="Need your own server? Start the local server before signing in."
-                               FontSize="12"
-                               Foreground="{StaticResource MutedBrush}"
-                               TextWrapping="Wrap"/>
-                    <Button x:Name="StartServerButton"
-                            Style="{StaticResource SecondaryButton}"
-                            Content="Start local server"
-                            Height="32"
-                            Margin="0,10,0,0"/>
-                    <TextBlock x:Name="ServerStatusText"
-                               Text=""
-                               FontSize="11"
-                               Foreground="{StaticResource MutedBrush}"
-                               TextWrapping="Wrap"
-                               Margin="0,6,0,0"/>
-                </StackPanel>
-            </Border>
         </Grid>
     </Border>
 </Window>

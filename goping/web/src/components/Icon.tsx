@@ -54,6 +54,13 @@ const glyphs = {
   sun: '\uE706',
 } as const;
 
+function decodeGlyph(code: string): string {
+  // JSX string attributes keep "\uXXXX" as literal text, so decode it here.
+  return code.replace(/\\u([0-9A-Fa-f]{4})/g, (_, hex: string) =>
+    String.fromCharCode(parseInt(hex, 16)),
+  );
+}
+
 export function Glyph({
   code,
   size = 14,
@@ -74,7 +81,7 @@ export function Glyph({
       title={title}
       aria-hidden="true"
     >
-      {code}
+      {decodeGlyph(code)}
     </span>
   );
 }

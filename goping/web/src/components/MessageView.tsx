@@ -61,9 +61,10 @@ export function MessageView(props: Props) {
   }, [menu]);
 
   const senderName = message.sender?.nickname || message.sender?.username || '?';
-  const status = message.status === 'sending' ? 'Sending…'
-    : message.status === 'read' ? 'Read'
-      : message.status === 'sent' ? 'Sent' : '';
+  const status = message.pending ? 'Uploading…'
+    : message.status === 'sending' ? 'Sending…'
+      : message.status === 'read' ? 'Read'
+        : message.status === 'sent' ? 'Sent' : '';
 
   return (
     <div
@@ -109,6 +110,12 @@ export function MessageView(props: Props) {
           {message.kind === 'call' && <CallLog message={message} />}
           {!special && <RichText text={message.text || ''} />}
         </div>
+        {message.pending && (
+          <div className="wpf-upload-progress">
+            <input type="range" min={0} max={100} value={Math.round((message.progress || 0) * 100)} disabled aria-label="Upload progress" />
+            <span>{Math.round((message.progress || 0) * 100)}%</span>
+          </div>
+        )}
         <div className="wpf-message-footer">
           {message.pinScope && (
             <Glyph

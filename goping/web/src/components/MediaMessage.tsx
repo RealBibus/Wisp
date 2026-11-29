@@ -1,6 +1,7 @@
 import type { ApiClient } from '../api';
 import type { MessageDto } from '../types';
 import { parseMedia } from '../utils';
+import { FileBadge } from './FileBadge';
 import { Icon } from './Icon';
 
 interface Props {
@@ -23,21 +24,34 @@ export function MediaMessage({ api, message, onOpen }: Props) {
   const size = sizeBytes >= 1024 * 1024
     ? ` · ${(sizeBytes / 1024 / 1024).toFixed(1)} MB`
     : sizeBytes > 0 ? ` · ${Math.max(1, Math.round(sizeBytes / 1024))} KB` : '';
+  const fileName = media.fileName || 'attachment';
 
   return (
-    <button className={`media-card media-${kind}`} onClick={() => onOpen(url, media.fileName || 'attachment', kind)}>
-      {kind === 'photo' && <img src={url} alt={media.fileName || 'Photo'} loading="lazy" />}
+    <button className={`media-card media-${kind}`} onClick={() => onOpen(url, fileName, kind)}>
+      {kind === 'photo' && (
+        <img src={url} alt={fileName} loading={message.pending ? 'eager' : 'lazy'} />
+      )}
       {kind === 'video' && (
-        <span className="media-icon" aria-hidden="true">
-          <video src={url} muted preload="metadata" />
-          <b><Icon name="play" size={18} /></b>
+        <span className="media-video-stage">
+          <video src={url} muted autoPlay loop playsInline preload="metadata" />
+          <span className="media-play-overlay"><Icon name="play" size={18} /></span>
         </span>
       )}
-      {kind === 'file' && <span className="media-icon"><Icon name="file" size={30} /></span>}
-      <span className="media-info">
-        <b>{media.fileName || 'attachment'}</b>
-        <small>{kind.toUpperCase()}{size}</small>
-      </span>
+      {kind === 'file' && (
+        <span className="media-file-row">
+          <FileBadge fileName={fileName} />
+          <span className="media-file-copy">
+            <b>{fileName}</b>
+            <small>FILE{size}</small>
+          </span>
+        </span>
+      )}
+      {(kind === 'photo' || kind === 'video') && (
+        <span className="media-info">
+          <b>{fileName}</b>
+          <small>{kind.toUpperCase()}{size}</small>
+        </span>
+      )}
     </button>
   );
 }

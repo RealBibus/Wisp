@@ -1123,18 +1123,22 @@ class ApiIntegrationTest {
         assertThat(served.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(served.getBody()).isEqualTo(PNG);
 
-        MultiValueMap<String, Object> unsupported = new LinkedMultiValueMap<>();
-        unsupported.add("file", new ByteArrayResource("bad".getBytes()) {
+        MultiValueMap<String, Object> anyFile = new LinkedMultiValueMap<>();
+        anyFile.add("file", new ByteArrayResource("installer".getBytes()) {
             @Override
             public String getFilename() {
-                return "virus.exe";
+                return "setup.exe";
             }
         });
-        unsupported.add("kind", "file");
-        ResponseEntity<JsonNode> rejected = rest.exchange(
+        anyFile.add("kind", "file");
+        ResponseEntity<JsonNode> accepted = rest.exchange(
                 "/api/v1/chats/" + favorites + "/messages/media", HttpMethod.POST,
-                new HttpEntity<>(unsupported, headers), JsonNode.class);
-        assertThat(rejected.getStatusCode()).isEqualTo(HttpStatus.UNSUPPORTED_MEDIA_TYPE);
+                new HttpEntity<>(anyFile, headers), JsonNode.class);
+        assertThat(accepted.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        JsonNode anyPayload = new ObjectMapper().readTree(accepted.getBody().get("text").asText());
+        assertThat(anyPayload.get("fileName").asText()).isEqualTo("setup.exe");
+        assertThat(anyPayload.get("mime").asText()).isEqualTo("application/octet-stream");
+        assertThat(anyPayload.get("url").asText()).endsWith(".exe");
     }
 
     @Test
