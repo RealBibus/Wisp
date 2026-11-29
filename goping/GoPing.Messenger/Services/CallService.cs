@@ -106,6 +106,11 @@ public sealed class CallService
             if (_webView is not null) _webView.WebMessageReceived -= OnWebMessage;
             _webView = webView;
             _webView.WebMessageReceived += OnWebMessage;
+
+            // The WebView is created on the first call to keep startup light. If the
+            // first initialization was deferred, run the engine setup again now.
+            if (_initTask is not null && _initTask.IsCompleted && !_coreReady)
+                _initTask = null;
         }
         return _initTask ??= InitializeCoreAsync();
     }

@@ -1,4 +1,7 @@
 using System.IO;
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
+using System.Text;
 using System.Text.Json;
 using Avalonia.Controls;
 using Avalonia.Input;
@@ -17,6 +20,8 @@ public partial class MainWindow : Window
     private readonly RealtimeClient _realtime;
     private readonly CallService _calls;
     private readonly DispatcherTimer _refreshTimer;
+    private NativeWebView? _mediaWebView;
+    private NativeWebView? _callWebView;
     private bool _mediaPlayerReady;
     private string? _pendingPlayerUrl;
 
@@ -31,7 +36,8 @@ public partial class MainWindow : Window
         InitializeComponent();
 
         DataContext = new MainViewModel(this, _api, user);
-        MediaWebView.WebMessageReceived += (_, e) => OnMediaWebViewMessage(e.Body ?? string.Empty);
+        ViewModel.CallWebViewFactory = CreateCallWebView;
+        ViewModel.ScreenSourceProvider = EnumerateScreenSources;
 
         // The window owns both realtime and call services, exactly like the Avalonia shell.
         _realtime = new RealtimeClient(_api, OnRealtimeEventAsync, OnRealtimeStatus);
@@ -56,7 +62,7 @@ public partial class MainWindow : Window
         Loaded -= MainWindow_Loaded;
         try
         {
-            await ViewModel.InitializeAsync(CallWebView);
+            await ViewModel.InitializeAsync();
         }
         finally
         {
@@ -69,6 +75,23 @@ public partial class MainWindow : Window
     {
         _refreshTimer.Stop();
         ViewModel.Dispose();
+        ReleaseWebView(CallWebViewHost);
+        ReleaseWebView(MediaWebViewHost);
+        _callWebView = null;
+        _mediaWebView = null;
+    }
+
+    private static void ReleaseWebView(ContentControl host)
+    {
+        if (host.Content is IDisposable disposable)
+        {
+            try { disposable.Dispose(); }
+            catch
+            {
+                // The native control may already be gone during shutdown.
+            }
+        }
+        host.Content = null;
     }
 
     // ---------- Realtime bridge ----------
@@ -127,6 +150,18 @@ public partial class MainWindow : Window
         if (e.Key != Key.Escape) return;
 
         MainViewModel vm = ViewModel;
+        if (vm.IsPermissionPromptVisible)
+        {
+            vm.DenyPermissionCommand.Execute(null);
+            e.Handled = true;
+            return;
+        }
+        if (vm.IsScreenPickerVisible)
+        {
+            vm.CancelScreenPickerCommand.Execute(null);
+            e.Handled = true;
+            return;
+        }
         if (vm.IsProfileOpen)
         {
             vm.CloseProfileCommand.Execute(null);
@@ -251,6 +286,142 @@ public partial class MainWindow : Window
             await clipboard.SetTextAsync(text);
     }
 
+    // ---------- Screen share source picker ----------
+
+    private IReadOnlyList<ScreenShareSource> EnumerateScreenSources()
+    {
+        if (OperatingSystem.IsWindows())
+            return EnumerateWindowsScreenSources();
+
+        var list = new List<ScreenShareSource>();
+        int index = 0;
+        foreach (global::Avalonia.Platform.Screen screen in Screens.All)
+        {
+            index++;
+            global::Avalonia.PixelRect bounds = screen.Bounds;
+            list.Add(new ScreenShareSource(
+                ScreenShareKind.Monitor,
+                $"Screen {index} ({bounds.Width}x{bounds.Height})",
+                0,
+                bounds.X,
+                bounds.Y,
+                bounds.Width,
+                bounds.Height));
+        }
+        return list;
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static IReadOnlyList<ScreenShareSource> EnumerateWindowsScreenSources()
+    {
+        var list = new List<ScreenShareSource>();
+        int monitorIndex = 0;
+        EnumDisplayMonitors(0, 0, (nint monitor, nint hdc, ref Rect rect, nint data) =>
+        {
+            monitorIndex++;
+            int width = Math.Max(1, rect.Right - rect.Left);
+            int height = Math.Max(1, rect.Bottom - rect.Top);
+            list.Add(new ScreenShareSource(
+                ScreenShareKind.Monitor,
+                $"Screen {monitorIndex} ({width}x{height})",
+                monitor,
+                rect.Left,
+                rect.Top,
+                width,
+                height));
+            return true;
+        }, 0);
+
+        EnumWindows((window, _) =>
+        {
+            if (!IsWindowVisible(window)) return true;
+            if (GetWindow(window, GW_OWNER) != 0) return true;
+            GetWindowThreadProcessId(window, out uint processId);
+            if (processId == Environment.ProcessId) return true;
+
+            int length = GetWindowTextLength(window);
+            if (length <= 0) return true;
+            var title = new StringBuilder(length + 1);
+            GetWindowText(window, title, title.Capacity);
+            string name = title.ToString().Trim();
+            if (string.IsNullOrWhiteSpace(name) || !GetWindowRect(window, out Rect rect)) return true;
+
+            int width = rect.Right - rect.Left;
+            int height = rect.Bottom - rect.Top;
+            if (width < 120 || height < 80) return true;
+            list.Add(new ScreenShareSource(ScreenShareKind.Window, name, window, rect.Left, rect.Top, width, height));
+            return true;
+        }, 0);
+
+        return list.Take(40).ToList();
+    }
+
+    private delegate bool EnumWindowsProc(nint hWnd, nint lParam);
+    private delegate bool MonitorEnumProc(nint hMonitor, nint hdcMonitor, ref Rect lprcMonitor, nint dwData);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Rect
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool EnumWindows(EnumWindowsProc callback, nint parameter);
+
+    [DllImport("user32.dll")]
+    private static extern bool EnumDisplayMonitors(nint hdc, nint clip, MonitorEnumProc callback, nint parameter);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(nint window);
+
+    [DllImport("user32.dll")]
+    private static extern nint GetWindow(nint window, uint command);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(nint window, out uint processId);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetWindowText(nint window, StringBuilder text, int maxCount);
+
+    [DllImport("user32.dll")]
+    private static extern int GetWindowTextLength(nint window);
+
+    [DllImport("user32.dll")]
+    private static extern bool GetWindowRect(nint window, out Rect rect);
+
+    private const uint GW_OWNER = 4;
+
+    // ---------- Lazy native WebView hosts ----------
+
+    private NativeWebView CreateCallWebView()
+    {
+        if (_callWebView is not null) return _callWebView;
+
+        _callWebView = new NativeWebView
+        {
+            Width = 1,
+            Height = 1,
+            Opacity = 0,
+            IsHitTestVisible = false
+        };
+        CallWebViewHost.Content = _callWebView;
+        return _callWebView;
+    }
+
+    private NativeWebView EnsureMediaWebView()
+    {
+        if (_mediaWebView is not null) return _mediaWebView;
+
+        _mediaWebView = new NativeWebView();
+        _mediaWebView.WebMessageReceived += (_, e) => OnMediaWebViewMessage(e.Body ?? string.Empty);
+        MediaWebViewHost.Content = _mediaWebView;
+        _mediaPlayerReady = false;
+        return _mediaWebView;
+    }
+
     // ---------- Media preview player bridge ----------
 
     public void ShowMediaPlayer(string url)
@@ -268,7 +439,7 @@ public partial class MainWindow : Window
             ViewModel.StatusText = "Media player asset is missing.";
             return;
         }
-        MediaWebView.Navigate(new Uri(player));
+        EnsureMediaWebView().Navigate(new Uri(player));
     }
 
     public void HideMediaPlayer()
@@ -279,10 +450,10 @@ public partial class MainWindow : Window
 
     public void RunMediaPlayerScript(string script)
     {
-        if (!_mediaPlayerReady) return;
+        if (!_mediaPlayerReady || _mediaWebView is null) return;
         try
         {
-            _ = MediaWebView.InvokeScript(script);
+            _ = _mediaWebView.InvokeScript(script);
         }
         catch
         {

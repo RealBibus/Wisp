@@ -135,8 +135,24 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private bool _isDeafened;
     private bool _isScreenSharing;
     private bool _callEngineReady;
+    private bool _isPermissionPromptVisible;
+    private string _permissionTitle = "Microphone access";
+    private string _permissionBody = string.Empty;
+    private TaskCompletionSource<bool>? _permissionTcs;
+    private bool _isScreenPickerVisible;
+    private bool _isVolumePanelVisible;
+    private bool _isShareSettingsVisible;
+    private double _peerCallVolume = 1;
+    private ScreenShareSource? _selectedMonitor;
+    private ScreenShareSource? _selectedWindow;
     private DateTime? _callConnectedAt;
     private bool _allowDeleteOthers = true;
+
+    /// <summary>Creates the call WebView only when a call is actually started.</summary>
+    public Func<global::Avalonia.Controls.NativeWebView>? CallWebViewFactory { get; set; }
+
+    /// <summary>Provides monitors and windows for the custom share picker.</summary>
+    public Func<IReadOnlyList<ScreenShareSource>>? ScreenSourceProvider { get; set; }
 
     private readonly DispatcherTimer _callDurationTimer = new() { Interval = TimeSpan.FromSeconds(1) };
     private CancellationTokenSource? _typingResetCts;
@@ -197,6 +213,16 @@ public sealed class MainViewModel : INotifyPropertyChanged
         ToggleMuteCommand = new RelayCommand(_ => ToggleMuteAsync());
         ToggleDeafenCommand = new RelayCommand(_ => ToggleDeafenAsync());
         ToggleScreenShareCommand = new RelayCommand(_ => ToggleScreenShareAsync());
+        AllowPermissionCommand = new RelayCommand(_ => CompletePermission(true));
+        DenyPermissionCommand = new RelayCommand(_ => CompletePermission(false));
+        OpenScreenPickerCommand = new RelayCommand(_ => OpenScreenPicker());
+        CancelScreenPickerCommand = new RelayCommand(_ => CloseScreenPicker());
+        ShareScreenCommand = new RelayCommand(_ => ShareSelectedScreenAsync());
+        ToggleVolumePanelCommand = new RelayCommand(_ => IsVolumePanelVisible = !IsVolumePanelVisible);
+        CloseVolumePanelCommand = new RelayCommand(_ => IsVolumePanelVisible = false);
+        SetPeerCallVolumeCommand = new RelayCommand(p => SetPeerCallVolume(p));
+        ToggleShareSettingsCommand = new RelayCommand(_ => IsShareSettingsVisible = !IsShareSettingsVisible);
+        CloseShareSettingsCommand = new RelayCommand(_ => IsShareSettingsVisible = false);
         SignOutCommand = new RelayCommand(_ => SignOutAsync());
         ClearCacheCommand = new RelayCommand(_ => ClearCache());
         SaveLimitsCommand = new RelayCommand(_ => SaveLimits());
@@ -227,6 +253,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public ObservableCollection<string> ConsoleLines { get; } = new();
     public ObservableCollection<EmojiItem> Emojis { get; } = new();
     public ObservableCollection<string> EmojiCategories { get; } = new();
+    public ObservableCollection<ScreenShareSource> Monitors { get; } = new();
+    public ObservableCollection<ScreenShareSource> Windows { get; } = new();
 
     public IReadOnlyList<string> ScreenCaptureModes { get; }
     public IReadOnlyList<string> ScreenShareQualities { get; }
@@ -270,6 +298,16 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public ICommand ToggleMuteCommand { get; }
     public ICommand ToggleDeafenCommand { get; }
     public ICommand ToggleScreenShareCommand { get; }
+    public ICommand AllowPermissionCommand { get; }
+    public ICommand DenyPermissionCommand { get; }
+    public ICommand OpenScreenPickerCommand { get; }
+    public ICommand CancelScreenPickerCommand { get; }
+    public ICommand ShareScreenCommand { get; }
+    public ICommand ToggleVolumePanelCommand { get; }
+    public ICommand CloseVolumePanelCommand { get; }
+    public ICommand SetPeerCallVolumeCommand { get; }
+    public ICommand ToggleShareSettingsCommand { get; }
+    public ICommand CloseShareSettingsCommand { get; }
     public ICommand SignOutCommand { get; }
     public ICommand ClearCacheCommand { get; }
     public ICommand SaveLimitsCommand { get; }
@@ -392,6 +430,58 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public bool IsDeafened { get => _isDeafened; set => SetProperty(ref _isDeafened, value); }
     public bool IsScreenSharing { get => _isScreenSharing; set => SetProperty(ref _isScreenSharing, value); }
     public bool CallEngineReady { get => _callEngineReady; set => SetProperty(ref _callEngineReady, value); }
+    public bool IsPermissionPromptVisible { get => _isPermissionPromptVisible; set => SetProperty(ref _isPermissionPromptVisible, value); }
+    public string PermissionTitle { get => _permissionTitle; set => SetProperty(ref _permissionTitle, value); }
+    public string PermissionBody { get => _permissionBody; set => SetProperty(ref _permissionBody, value); }
+    public bool IsScreenPickerVisible { get => _isScreenPickerVisible; set => SetProperty(ref _isScreenPickerVisible, value); }
+    public bool IsVolumePanelVisible { get => _isVolumePanelVisible; set => SetProperty(ref _isVolumePanelVisible, value); }
+    public bool IsShareSettingsVisible { get => _isShareSettingsVisible; set => SetProperty(ref _isShareSettingsVisible, value); }
+    public double PeerCallVolume
+    {
+        get => _peerCallVolume;
+        set
+        {
+            if (!SetProperty(ref _peerCallVolume, Math.Clamp(value, 0, 4))) return;
+            _ = ApplyPeerCallVolumeAsync();
+        }
+    }
+    public string PeerCallVolumeText => Math.Round(_peerCallVolume * 100).ToString(CultureInfo.InvariantCulture) + "%";
+
+    public ScreenShareSource? SelectedMonitor
+    {
+        get => _selectedMonitor;
+        set
+        {
+            if (!SetProperty(ref _selectedMonitor, value)) return;
+            if (value is not null) SelectedWindow = null;
+            OnPropertyChanged(nameof(CanShareSelectedScreen));
+        }
+    }
+    public ScreenShareSource? SelectedWindow
+    {
+        get => _selectedWindow;
+        set
+        {
+            if (!SetProperty(ref _selectedWindow, value)) return;
+            if (value is not null) SelectedMonitor = null;
+            OnPropertyChanged(nameof(CanShareSelectedScreen));
+        }
+    }
+    public bool CanShareSelectedScreen => SelectedMonitor is not null || SelectedWindow is not null;
+    public bool HasScreenSources => Monitors.Count > 0 || Windows.Count > 0;
+    public int ScreenShareFps
+    {
+        get => _settings.ScreenShareFps;
+        set
+        {
+            int fps = Math.Clamp(value, 30, 60);
+            if (_settings.ScreenShareFps == fps) return;
+            _settings.ScreenShareFps = fps;
+            if (_calls is not null) _calls.ScreenShareFps = fps;
+            AppSettingsStore.Save(_settings);
+            OnPropertyChanged();
+        }
+    }
 
     public string PeerInitial { get => _peerInitial; set => SetProperty(ref _peerInitial, value); }
     public string PeerName { get => _peerName; set => SetProperty(ref _peerName, value); }
@@ -537,15 +627,16 @@ public sealed class MainViewModel : INotifyPropertyChanged
         _calls.Busy += OnCallBusy;
     }
 
-    public async Task InitializeAsync(NativeWebView callWebView)
+    public async Task InitializeAsync()
     {
         UpdateCacheSizeText();
         ApplyActiveServer();
 
+        // The call WebView is created on demand. This keeps the main window light
+        // instead of starting two native WebView children on every launch.
         try
         {
-            await _calls!.InitializeAsync(new AvaloniaCallWebView(callWebView));
-            CallEngineReady = true;
+            await _calls!.InitializeAsync();
         }
         catch (Exception ex)
         {
@@ -867,7 +958,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         PeerHandle = string.IsNullOrWhiteSpace(chat.Username) ? string.Empty : "@" + chat.Username;
         PeerBio = string.Empty;
         PeerPresence = chat.PeerTyping ? "typing…" : PresenceText(chat.PeerLastSeenAt);
-        CanStartCall = CallEngineReady && !chat.IsFavorites && !string.IsNullOrWhiteSpace(chat.PeerUserId);
+        UpdateCallButtonState();
 
         if (chat.UnreadCount > 0)
         {
@@ -1833,6 +1924,60 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     // ---------- Calls ----------
 
+    private async Task<bool> EnsureCallEngineAsync()
+    {
+        if (CallEngineReady) return true;
+        if (CallWebViewFactory is null || _calls is null)
+        {
+            CallStatus = "Call engine is unavailable.";
+            return false;
+        }
+        try
+        {
+            global::Avalonia.Controls.NativeWebView view = CallWebViewFactory();
+            await _calls.InitializeAsync(new AvaloniaCallWebView(view));
+            CallEngineReady = true;
+            UpdateCallButtonState();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            CallEngineReady = false;
+            CallStatus = "Call engine unavailable: " + ex.Message;
+            AppLog.Error("Call engine init failed: " + ex.Message);
+            return false;
+        }
+    }
+
+    private Task<bool> RequestPermissionAsync(string title, string body)
+    {
+        _permissionTcs?.TrySetResult(false);
+        _permissionTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        PermissionTitle = title;
+        PermissionBody = body;
+        IsPermissionPromptVisible = true;
+        return _permissionTcs.Task;
+    }
+
+    private void CompletePermission(bool allowed)
+    {
+        IsPermissionPromptVisible = false;
+        _permissionTcs?.TrySetResult(allowed);
+        _permissionTcs = null;
+    }
+
+    private async Task<bool> EnsureMicrophonePermissionAsync(string reason)
+    {
+        if (_settings.MicrophonePermissionGranted) return true;
+        bool allowed = await RequestPermissionAsync("Microphone access", reason);
+        if (allowed)
+        {
+            _settings.MicrophonePermissionGranted = true;
+            AppSettingsStore.Save(_settings);
+        }
+        return allowed;
+    }
+
     private void OnCallIncoming(CallInfo call)
     {
         CallPeerName = call.PeerName;
@@ -1870,6 +2015,9 @@ public sealed class MainViewModel : INotifyPropertyChanged
                 IsIncomingCall = false;
                 IsActiveCall = false;
                 IsCallOverlayVisible = false;
+                IsVolumePanelVisible = false;
+                IsShareSettingsVisible = false;
+                CloseScreenPicker();
                 break;
         }
         UpdateCallButtonState();
@@ -1910,8 +2058,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     private void UpdateCallButtonState()
     {
-        CanStartCall = CallEngineReady
-                       && _calls?.Current is null
+        // The engine now starts on the first call, so the button must not depend on it.
+        CanStartCall = _calls?.Current is null
                        && SelectedChat is not null
                        && !SelectedChat.Model.IsFavorites
                        && !string.IsNullOrWhiteSpace(SelectedChat.Model.PeerUserId);
@@ -1923,6 +2071,12 @@ public sealed class MainViewModel : INotifyPropertyChanged
         if (_calls is null || SelectedChat is null) return;
         ChatSummary chat = SelectedChat.Model;
         if (chat.IsFavorites || string.IsNullOrWhiteSpace(chat.PeerUserId)) return;
+
+        bool allowed = await EnsureMicrophonePermissionAsync(
+            "GoPing needs access to your microphone to start a voice call. Your audio is sent peer-to-peer.");
+        if (!allowed) return;
+        if (!await EnsureCallEngineAsync()) return;
+
         try
         {
             IsCallOverlayVisible = true;
@@ -1942,6 +2096,10 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private async Task AcceptCallAsync()
     {
         if (_calls is null) return;
+        bool allowed = await EnsureMicrophonePermissionAsync(
+            "GoPing needs access to your microphone to accept this call. Your audio is sent peer-to-peer.");
+        if (!allowed) return;
+        if (!await EnsureCallEngineAsync()) return;
         try { await _calls.AcceptIncomingAsync(); }
         catch (Exception ex) { CallStatus = ex.Message; }
     }
@@ -1984,12 +2142,69 @@ public sealed class MainViewModel : INotifyPropertyChanged
             if (IsScreenSharing)
                 await _calls.StopScreenShareAsync();
             else
-                CallStatus = "Choose a screen or window source to start sharing.";
+                OpenScreenPicker();
         }
         catch (Exception ex)
         {
             CallStatus = ex.Message;
         }
+    }
+
+    private void OpenScreenPicker()
+    {
+        Monitors.Clear();
+        Windows.Clear();
+        SelectedMonitor = null;
+        SelectedWindow = null;
+
+        IReadOnlyList<ScreenShareSource> sources = ScreenSourceProvider?.Invoke()
+            ?? Array.Empty<ScreenShareSource>();
+        foreach (ScreenShareSource source in sources)
+        {
+            if (source.Kind == ScreenShareKind.Monitor) Monitors.Add(source);
+            else Windows.Add(source);
+        }
+
+        IsShareSettingsVisible = false;
+        IsScreenPickerVisible = true;
+        OnPropertyChanged(nameof(HasScreenSources));
+    }
+
+    private void CloseScreenPicker()
+    {
+        IsScreenPickerVisible = false;
+    }
+
+    private async Task ShareSelectedScreenAsync()
+    {
+        ScreenShareSource? source = SelectedMonitor ?? SelectedWindow;
+        if (source is null || _calls is null) return;
+        CloseScreenPicker();
+        try
+        {
+            CallStatus = "Starting screen share…";
+            await _calls.StartScreenShareAsync(source);
+        }
+        catch (Exception ex)
+        {
+            CallStatus = ex.Message;
+        }
+    }
+
+    private async Task ApplyPeerCallVolumeAsync()
+    {
+        OnPropertyChanged(nameof(PeerCallVolumeText));
+        if (_calls is null) return;
+        try { await _calls.SetRemoteVolumeAsync(_peerCallVolume); }
+        catch (Exception ex) { CallStatus = ex.Message; }
+    }
+
+    private void SetPeerCallVolume(object? parameter)
+    {
+        if (parameter is null) return;
+        if (parameter is double d) PeerCallVolume = d;
+        else if (double.TryParse(parameter.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double value))
+            PeerCallVolume = value;
     }
 
     // ---------- My avatar ----------
