@@ -15,6 +15,7 @@ using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using GoPing.Models;
 using GoPing.Services;
+using Material.Icons;
 
 namespace GoPing.Avalonia;
 
@@ -48,6 +49,9 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private string? _activeMediaUrl;
 
     private string _chatSearch = string.Empty;
+    private string _emojiSearch = string.Empty;
+    private CancellationTokenSource? _userSearchCts;
+    private readonly ObservableCollection<UserSearchResultViewModel> _searchResults = new();
     private string _draftText = string.Empty;
     private string _chatsTitle = "Chats";
     private string _threadTitle = "GoPing";
@@ -85,7 +89,26 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private string? _realtimeRefreshChatId;
     private string _messageSignature = string.Empty;
     private string _readSignature = string.Empty;
+    private string _renderedMessageSignature = string.Empty;
     private int _pendingSequence;
+
+    private IVoiceRecorderWebView? _voiceRecorder;
+    private LoopbackAssetServer? _voiceAssetServer;
+    private LoopbackMediaServer? _mediaAssetServer;
+    private bool _voiceRecorderReady;
+    private bool _voiceRecorderInitializing;
+    private bool _voiceRecording;
+    private bool _voiceHoldActive;
+    private bool _voicePlaying;
+    private string? _activeVoiceMessageId;
+    private TaskCompletionSource<VoiceRecordingResult>? _voiceRecordTcs;
+    private readonly DispatcherTimer _voiceRecordTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
+    private DateTime _voiceRecordingStartedAt;
+    private DateTime _lastVoiceWaveAt;
+    private string _voiceRecordingText = "0:00";
+    private bool _isRecordingVoice;
+    private readonly ObservableCollection<double> _voiceLevels =
+        new(Enumerable.Repeat(4.0, 28));
 
     private string _peerInitial = "?";
     private string _peerName = string.Empty;
@@ -101,11 +124,6 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private bool _hasComposerContext;
 
     private string _selectedEmojiCategory = "Smileys";
-    private string _limitsHint = string.Empty;
-    private string _maxTextLengthText;
-    private string _maxVoiceSecondsText;
-    private string _maxCallMinutesText;
-    private string _maxFileBytesText;
     private string _cacheSizeText = "Cache: empty";
     private string _screenCaptureMode = "Auto";
     private string _screenShareQuality = "HD";
@@ -117,6 +135,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private string _previewCaption = string.Empty;
     private bool _previewIsImage = true;
     private bool _previewIsVideo;
+    private bool _previewLoadFailed;
     private string _previewPositionText = "0:00";
     private string _previewDurationText = "0:00";
     private double _previewSeekValue;
@@ -129,6 +148,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private string _callDuration = "0:00";
     private string _callStats = string.Empty;
     private bool _isCallOverlayVisible;
+    private bool _isCallVideoVisible;
     private bool _isIncomingCall;
     private bool _isActiveCall;
     private bool _isMuted;
@@ -151,6 +171,12 @@ public sealed class MainViewModel : INotifyPropertyChanged
     /// <summary>Creates the call WebView only when a call is actually started.</summary>
     public Func<global::Avalonia.Controls.NativeWebView>? CallWebViewFactory { get; set; }
 
+    /// <summary>Creates the hidden voice WebView only when recording or playback is used.</summary>
+    public Func<IVoiceRecorderWebView>? VoiceRecorderWebViewFactory { get; set; }
+
+    private sealed record VoiceRecordingResult(
+        bool Ok, byte[] Bytes, string Mime, int DurationSec, string? Error);
+
     /// <summary>Provides monitors and windows for the custom share picker.</summary>
     public Func<IReadOnlyList<ScreenShareSource>>? ScreenSourceProvider { get; set; }
 
@@ -168,16 +194,13 @@ public sealed class MainViewModel : INotifyPropertyChanged
         _themeIcon = _darkTheme ? "☀" : "☾";
         _screenCaptureMode = NormalizeCaptureMode(_settings.ScreenCaptureMode);
         _screenShareQuality = NormalizeQuality(_settings.ScreenShareQuality);
-        _maxTextLengthText = _settings.MaxTextLength.ToString(CultureInfo.InvariantCulture);
-        _maxVoiceSecondsText = _settings.MaxVoiceSeconds.ToString(CultureInfo.InvariantCulture);
-        _maxCallMinutesText = _settings.MaxCallMinutes.ToString(CultureInfo.InvariantCulture);
-        _maxFileBytesText = _settings.MaxFileBytes.ToString(CultureInfo.InvariantCulture);
         MineBubbleBrush = BubbleBrush(_darkTheme, true);
         OtherBubbleBrush = BubbleBrush(_darkTheme, false);
         TextBrush = ThemeBrush(_darkTheme, 0xF4, 0xF4, 0xF5, 0x1A, 0x1A, 0x1E);
         BorderAccentBrush = ThemeBrush(_darkTheme, 0x26, 0x26, 0x2B, 0xE6, 0xE6, 0xEA);
         PrimaryBrush = ThemeBrush(_darkTheme, 0xED, 0xED, 0xEF, 0x1A, 0x1A, 0x1E);
         PrimaryForegroundBrush = ThemeBrush(_darkTheme, 0x14, 0x14, 0x17, 0xFF, 0xFF, 0xFF);
+        DangerBrush = ThemeBrush(_darkTheme, 0xE8, 0x79, 0x79, 0xC4, 0x3C, 0x3C);
 
         ScreenCaptureModes = new[] { "Auto", "WGC", "GDI" };
         ScreenShareQualities = new[] { "HD", "FHD", "Native" };
@@ -186,6 +209,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
         SendCommand = new RelayCommand(_ => SendCurrentMessageAsync());
         AttachCommand = new RelayCommand(_ => AttachFileAsync());
         AttachVoiceCommand = new RelayCommand(_ => AttachVoiceAsync());
+        CancelVoiceRecordingCommand = new RelayCommand(_ => CancelVoiceRecordingAsync());
+        StopVoiceRecordingCommand = new RelayCommand(_ => StopAndSendVoiceAsync());
         ToggleEmojiCommand = new RelayCommand(_ => ToggleEmoji());
         TogglePollComposerCommand = new RelayCommand(_ => TogglePollComposer());
         CancelPollCommand = new RelayCommand(_ => CancelPoll());
@@ -204,6 +229,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         SaveProfileCommand = new RelayCommand(_ => SaveProfileAsync());
         RemoveAvatarCommand = new RelayCommand(_ => RemoveAvatarAsync());
         OpenFavoritesCommand = new RelayCommand(_ => OpenFavoritesAsync());
+        StartChatWithUserCommand = new RelayCommand(p => StartChatWithUserAsync(p as string));
         RetryConnectionCommand = new RelayCommand(_ => RetryConnection());
         DismissConnectionCommand = new RelayCommand(_ => IsConnectionFailed = false);
         StartCallCommand = new RelayCommand(_ => StartCallAsync());
@@ -225,7 +251,6 @@ public sealed class MainViewModel : INotifyPropertyChanged
         CloseShareSettingsCommand = new RelayCommand(_ => IsShareSettingsVisible = false);
         SignOutCommand = new RelayCommand(_ => SignOutAsync());
         ClearCacheCommand = new RelayCommand(_ => ClearCache());
-        SaveLimitsCommand = new RelayCommand(_ => SaveLimits());
         UploadAvatarCommand = new RelayCommand(_ => UploadAvatarAsync());
         CloseMediaPreviewCommand = new RelayCommand(_ => CloseMediaPreview());
         SaveMediaCommand = new RelayCommand(_ => SaveMediaAsync());
@@ -238,6 +263,11 @@ public sealed class MainViewModel : INotifyPropertyChanged
         CancelForwardCommand = new RelayCommand(_ => IsForwardOpen = false);
 
         _callDurationTimer.Tick += (_, _) => UpdateCallDuration();
+        _voiceRecordTimer.Tick += (_, _) =>
+        {
+            if (!_voiceRecording) return;
+            VoiceRecordingText = FormatVoiceDuration((int)(DateTime.UtcNow - _voiceRecordingStartedAt).TotalSeconds);
+        };
         AppLog.Added += OnAppLogAdded;
         foreach (AppLog.Entry entry in AppLog.Snapshot())
             ConsoleLines.Add(entry.Line);
@@ -253,6 +283,11 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public ObservableCollection<string> ConsoleLines { get; } = new();
     public ObservableCollection<EmojiItem> Emojis { get; } = new();
     public ObservableCollection<string> EmojiCategories { get; } = new();
+    public string EmojiSearch
+    {
+        get => _emojiSearch;
+        set { if (SetProperty(ref _emojiSearch, value)) RefreshEmojis(); }
+    }
     public ObservableCollection<ScreenShareSource> Monitors { get; } = new();
     public ObservableCollection<ScreenShareSource> Windows { get; } = new();
 
@@ -267,10 +302,13 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public Brush BorderAccentBrush { get; private set; }
     public Brush PrimaryBrush { get; private set; }
     public Brush PrimaryForegroundBrush { get; private set; }
+    public Brush DangerBrush { get; private set; }
 
     public ICommand SendCommand { get; }
     public ICommand AttachCommand { get; }
     public ICommand AttachVoiceCommand { get; }
+    public ICommand CancelVoiceRecordingCommand { get; }
+    public ICommand StopVoiceRecordingCommand { get; }
     public ICommand ToggleEmojiCommand { get; }
     public ICommand TogglePollComposerCommand { get; }
     public ICommand CancelPollCommand { get; }
@@ -289,6 +327,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public ICommand SaveProfileCommand { get; }
     public ICommand RemoveAvatarCommand { get; }
     public ICommand OpenFavoritesCommand { get; }
+    public ICommand StartChatWithUserCommand { get; }
     public ICommand RetryConnectionCommand { get; }
     public ICommand DismissConnectionCommand { get; }
     public ICommand StartCallCommand { get; }
@@ -310,7 +349,6 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public ICommand CloseShareSettingsCommand { get; }
     public ICommand SignOutCommand { get; }
     public ICommand ClearCacheCommand { get; }
-    public ICommand SaveLimitsCommand { get; }
     public ICommand UploadAvatarCommand { get; }
     public ICommand CloseMediaPreviewCommand { get; }
     public ICommand SaveMediaCommand { get; }
@@ -349,6 +387,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public bool IsEmojiOpen { get => _isEmojiOpen; set => SetProperty(ref _isEmojiOpen, value); }
     public bool IsPollComposerOpen { get => _isPollComposerOpen; set => SetProperty(ref _isPollComposerOpen, value); }
     public bool IsMediaPreviewOpen { get => _isMediaPreviewOpen; set => SetProperty(ref _isMediaPreviewOpen, value); }
+    public string MediaPlayerPageUri { get; private set; } = string.Empty;
     public bool IsConnectionFailed { get => _isConnectionFailed; set => SetProperty(ref _isConnectionFailed, value); }
     public bool IsUploading { get => _isUploading; set => SetProperty(ref _isUploading, value); }
     public double UploadProgress { get => _uploadProgress; set => SetProperty(ref _uploadProgress, value); }
@@ -357,12 +396,10 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public string ComposerContextTitle { get => _composerContextTitle; set => SetProperty(ref _composerContextTitle, value); }
     public string ComposerContextText { get => _composerContextText; set => SetProperty(ref _composerContextText, value); }
     public bool HasComposerContext { get => _hasComposerContext; set => SetProperty(ref _hasComposerContext, value); }
+    public bool IsRecordingVoice { get => _isRecordingVoice; set => SetProperty(ref _isRecordingVoice, value); }
+    public string VoiceRecordingText { get => _voiceRecordingText; set => SetProperty(ref _voiceRecordingText, value); }
+    public ObservableCollection<double> VoiceLevels => _voiceLevels;
     public string SelectedEmojiCategory { get => _selectedEmojiCategory; set { if (SetProperty(ref _selectedEmojiCategory, value)) RefreshEmojis(); } }
-    public string LimitsHint { get => _limitsHint; set => SetProperty(ref _limitsHint, value); }
-    public string MaxTextLengthText { get => _maxTextLengthText; set => SetProperty(ref _maxTextLengthText, value); }
-    public string MaxVoiceSecondsText { get => _maxVoiceSecondsText; set => SetProperty(ref _maxVoiceSecondsText, value); }
-    public string MaxCallMinutesText { get => _maxCallMinutesText; set => SetProperty(ref _maxCallMinutesText, value); }
-    public string MaxFileBytesText { get => _maxFileBytesText; set => SetProperty(ref _maxFileBytesText, value); }
     public string CacheSizeText { get => _cacheSizeText; set => SetProperty(ref _cacheSizeText, value); }
     public Bitmap? MyAvatarBitmap
     {
@@ -408,7 +445,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
                 OnPropertyChanged(nameof(PreviewIsFallback));
         }
     }
-    public bool PreviewIsFallback => !_previewIsImage && !_previewIsVideo;
+    public bool PreviewIsFallback => _previewLoadFailed || (!_previewIsImage && !_previewIsVideo);
     public string PreviewPositionText { get => _previewPositionText; set => SetProperty(ref _previewPositionText, value); }
     public string PreviewDurationText { get => _previewDurationText; set => SetProperty(ref _previewDurationText, value); }
     public double PreviewSeekValue { get => _previewSeekValue; set => SetProperty(ref _previewSeekValue, value); }
@@ -424,6 +461,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public string CallDuration { get => _callDuration; set => SetProperty(ref _callDuration, value); }
     public string CallStats { get => _callStats; set => SetProperty(ref _callStats, value); }
     public bool IsCallOverlayVisible { get => _isCallOverlayVisible; set => SetProperty(ref _isCallOverlayVisible, value); }
+    public bool IsCallVideoVisible { get => _isCallVideoVisible; set => SetProperty(ref _isCallVideoVisible, value); }
     public bool IsIncomingCall { get => _isIncomingCall; set => SetProperty(ref _isIncomingCall, value); }
     public bool IsActiveCall { get => _isActiveCall; set => SetProperty(ref _isActiveCall, value); }
     public bool IsMuted { get => _isMuted; set => SetProperty(ref _isMuted, value); }
@@ -507,6 +545,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
             BorderAccentBrush = ThemeBrush(value, 0x26, 0x26, 0x2B, 0xE6, 0xE6, 0xEA);
             PrimaryBrush = ThemeBrush(value, 0xED, 0xED, 0xEF, 0x1A, 0x1A, 0x1E);
             PrimaryForegroundBrush = ThemeBrush(value, 0x14, 0x14, 0x17, 0xFF, 0xFF, 0xFF);
+            DangerBrush = ThemeBrush(value, 0xE8, 0x79, 0x79, 0xC4, 0x3C, 0x3C);
             global::GoPing.App.ApplyTheme(value);
             RefreshBubbleBrushes();
             foreach (ChatViewModel chat in Chats) chat.RefreshTheme();
@@ -568,8 +607,13 @@ public sealed class MainViewModel : INotifyPropertyChanged
         {
             if (!SetProperty(ref _chatSearch, value)) return;
             ApplyChatFilter();
+            _ = SearchUsersAsync(value);
         }
     }
+
+    public ObservableCollection<UserSearchResultViewModel> SearchResults => _searchResults;
+
+    public bool IsUserSearchVisible => _searchResults.Count > 0;
 
     public string DraftText
     {
@@ -688,6 +732,13 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public void Dispose()
     {
         StopRealtime();
+        _voiceRecordTimer.Stop();
+        try { _ = RunVoiceScriptAsync("window.voicePlayer && window.voicePlayer.stop();"); }
+        catch { }
+        _voiceAssetServer?.Dispose();
+        _voiceAssetServer = null;
+        _mediaAssetServer?.Dispose();
+        _mediaAssetServer = null;
         AppLog.Added -= OnAppLogAdded;
         CacheService.InMemoryCleanup = null;
     }
@@ -742,6 +793,65 @@ public sealed class MainViewModel : INotifyPropertyChanged
         => Chats.FirstOrDefault(c => c.Model.Id == id)
            ?? Chats.FirstOrDefault(c => c.Model.Id == id);
 
+    private async Task SearchUsersAsync(string query)
+    {
+        _userSearchCts?.Cancel();
+        var cts = new CancellationTokenSource();
+        _userSearchCts = cts;
+        string trimmed = query.Trim();
+
+        if (trimmed.Length < 2)
+        {
+            _searchResults.Clear();
+            OnPropertyChanged(nameof(IsUserSearchVisible));
+            return;
+        }
+
+        try
+        {
+            await Task.Delay(250, cts.Token);
+            IReadOnlyList<UserProfile> users = await _api.SearchUsersAsync(trimmed, cts.Token);
+            if (cts.IsCancellationRequested) return;
+            _searchResults.Clear();
+            foreach (UserProfile user in users
+                .Where(u => !string.Equals(u.Id, _user.Id, StringComparison.OrdinalIgnoreCase))
+                .Take(8))
+            {
+                _searchResults.Add(new UserSearchResultViewModel(this, user));
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            AppLog.Warn("User search failed: " + ex.Message);
+        }
+        finally
+        {
+            OnPropertyChanged(nameof(IsUserSearchVisible));
+        }
+    }
+
+    private async Task StartChatWithUserAsync(string? username)
+    {
+        if (string.IsNullOrWhiteSpace(username)) return;
+        try
+        {
+            ChatSummary chat = await _api.CreateChatAsync(username);
+            ChatSearch = string.Empty;
+            _searchResults.Clear();
+            OnPropertyChanged(nameof(IsUserSearchVisible));
+            await RefreshChatsAsync(selectFirst: false, selectChatId: chat.Id);
+            ChatViewModel? opened = Chats.FirstOrDefault(c => c.Model.Id == chat.Id);
+            if (opened is not null && !ReferenceEquals(SelectedChat, opened))
+                SelectedChat = opened;
+            StatusText = "Chat with @" + username + " is ready.";
+        }
+        catch (Exception ex)
+        {
+            StatusText = ex.Message;
+        }
+    }
+
     private void ApplyChatFilter()
     {
         string query = ChatSearch.Trim();
@@ -774,7 +884,13 @@ public sealed class MainViewModel : INotifyPropertyChanged
             }
             else
             {
+                string? previousAvatar = vm.Model.AvatarUrl;
                 vm.Update(chat);
+                if (!string.Equals(previousAvatar, chat.AvatarUrl, StringComparison.Ordinal)
+                    && !string.IsNullOrWhiteSpace(chat.AvatarUrl))
+                {
+                    _ = LoadChatAvatarAsync(vm);
+                }
             }
 
             int unread = chat.UnreadCount;
@@ -816,8 +932,21 @@ public sealed class MainViewModel : INotifyPropertyChanged
         try
         {
             Bitmap? bitmap = await _images.LoadAsync(ResolveMediaUrl(url), 80);
-            if (bitmap is not null && ReferenceEquals(SelectedChat, target))
+            if (bitmap is not null)
                 target.SetAvatar(bitmap);
+        }
+        catch
+        {
+            // Initial letter remains visible.
+        }
+    }
+
+    private async Task LoadSenderAvatarAsync(MessageViewModel target, string url)
+    {
+        try
+        {
+            Bitmap? bitmap = await _images.LoadAsync(url, 48);
+            if (bitmap is not null) target.SetSenderAvatar(bitmap);
         }
         catch
         {
@@ -875,6 +1004,12 @@ public sealed class MainViewModel : INotifyPropertyChanged
     {
         List<ChatMessage> ordered = _messages.Concat(_pendingMessages)
             .OrderBy(m => m.CreatedAt).ToList();
+        string signature = (SelectedChat?.Model.Id ?? string.Empty) + "|" + BuildMessageSignature(ordered);
+        if (signature == _renderedMessageSignature && Messages.Count == ordered.Count) return;
+        _renderedMessageSignature = signature;
+
+        double previousOffset = _window.GetMessagesOffset();
+        bool wasNearEnd = Messages.Count == 0 || _window.IsNearMessagesEnd();
         DateTime[] days = ordered.Select(m => m.CreatedAt.ToLocalTime().Date).ToArray();
         bool[] separators = new bool[ordered.Count];
         for (int i = 0; i < ordered.Count; i++)
@@ -898,23 +1033,33 @@ public sealed class MainViewModel : INotifyPropertyChanged
             Messages.Add(vm);
             if (message.IsVoice && _listenedVoices.Contains(message.Id))
                 vm.MarkListened();
-            if (message.ParseMedia() is MediaPayload media && IsMediaKind(media.Kind) && media.Kind == "photo")
+            if (!string.IsNullOrWhiteSpace(message.Sender.AvatarUrl))
+                _ = LoadSenderAvatarAsync(vm, ResolveMediaUrl(message.Sender.AvatarUrl));
+            if (message.ParseMedia() is MediaPayload media && IsMediaKind(media.Kind))
                 _ = LoadMessageThumbnailAsync(vm, ResolveMediaUrl(media.Url));
         }
-        _window.ScrollToMessagesEnd();
+        // Applied after layout, otherwise ScrollToEnd clamps against the old Extent.
+        if (wasNearEnd) _window.ScrollToMessagesEnd();
+        else _window.RestoreMessagesOffset(previousOffset);
+    }
+
+    private async Task<Bitmap?> LoadBitmapFromUrlAsync(string url, int maxDimension)
+    {
+        if (Uri.TryCreate(url, UriKind.Absolute, out Uri? parsed) && parsed.IsFile)
+            return await _images.LoadFromFileAsync(parsed.LocalPath, maxDimension);
+        return await _images.LoadAsync(url, maxDimension);
     }
 
     private async Task LoadMessageThumbnailAsync(MessageViewModel target, string url)
     {
         try
         {
-            Bitmap? bitmap;
-            if (Uri.TryCreate(url, UriKind.Absolute, out Uri? parsed) && parsed.IsFile)
-                bitmap = await _images.LoadFromFileAsync(parsed.LocalPath, 640);
-            else
-                bitmap = await _images.LoadAsync(url, 640);
+            Bitmap? bitmap = await LoadBitmapFromUrlAsync(url, 640);
             if (bitmap is not null)
+            {
                 target.SetThumbnail(bitmap);
+                _window.ScrollToMessagesEndIfNear();
+            }
         }
         catch
         {
@@ -924,6 +1069,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     private void ClearConversation()
     {
+        _renderedMessageSignature = string.Empty;
         Messages.Clear();
         PinnedMessages.Clear();
         HasPinned = false;
@@ -987,7 +1133,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     private static string BuildMessageSignature(IReadOnlyList<ChatMessage> messages)
         => string.Join("|", messages.Select(m =>
-            $"{m.Id};{m.Status};{m.PinScope};{m.ReplyTo?.Id};{m.Text.Length};{m.Text}"));
+            $"{m.Id};{m.Status};{m.PinScope};{m.ReplyTo?.Id};{m.CreatedAt.Ticks};" +
+            $"{m.EditedAt?.Ticks};{m.Kind};{m.Listened};{m.Text};{m.PollJson};{m.MediaJson}"));
 
     private static bool IsSystemMessage(ChatMessage message)
         => message.IsCall || string.Equals(message.Kind, "system", StringComparison.OrdinalIgnoreCase);
@@ -1068,9 +1215,11 @@ public sealed class MainViewModel : INotifyPropertyChanged
         StatusText = "Sending…";
         try
         {
-            await _api.SendMessageAsync(chatId, text, reply?.Id);
+            ChatMessage sent = await _api.SendMessageAsync(chatId, text, reply?.Id);
             _pendingMessages.Remove(pending);
-            await LoadMessagesAsync(chatId);
+            // Upsert only this message. Reloading the whole conversation made the
+            // list jump after every send, especially when it was already at the end.
+            UpsertMessage(sent);
             StatusText = "Sent.";
         }
         catch (Exception ex)
@@ -1238,6 +1387,343 @@ public sealed class MainViewModel : INotifyPropertyChanged
         }
     }
 
+    // ---------- In-app voice recorder / player ----------
+
+    public async Task BeginVoiceRecordingAsync()
+    {
+        if (_voiceRecording || SelectedChat is null) return;
+        _voiceHoldActive = true;
+        try
+        {
+            if (!await EnsureMicrophonePermissionAsync("GoPing needs microphone access to record a voice message."))
+            {
+                _voiceHoldActive = false;
+                StatusText = "Microphone access denied.";
+                return;
+            }
+
+            await EnsureVoiceRecorderReadyAsync();
+            if (!_voiceHoldActive) return;
+
+            _voiceRecordTcs = new TaskCompletionSource<VoiceRecordingResult>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            _voiceRecording = true;
+            _voiceRecordingStartedAt = DateTime.UtcNow;
+            VoiceRecordingText = "0:00";
+            ResetVoiceLevels();
+            IsRecordingVoice = true;
+            _voiceRecordTimer.Start();
+            AppLog.Info("Voice: starting recorder");
+            await RunVoiceScriptAsync("window.voiceRecorder && window.voiceRecorder.start();");
+            if (!_voiceHoldActive) _ = StopAndSendVoiceAsync();
+        }
+        catch (Exception ex)
+        {
+            _voiceHoldActive = false;
+            SetVoiceRecordingUi(false);
+            StatusText = "Voice recording failed: " + ex.Message;
+            AppLog.Error("Voice recording failed: " + ex.Message);
+        }
+    }
+
+    public async Task ReleaseVoiceRecordingAsync()
+    {
+        _voiceHoldActive = false;
+        if (_voiceRecording) await StopAndSendVoiceAsync();
+    }
+
+    private async Task EnsureVoiceRecorderReadyAsync()
+    {
+        if (_voiceRecorderReady || _voiceRecorderInitializing) return;
+        if (VoiceRecorderWebViewFactory is null)
+            throw new InvalidOperationException("Voice recorder is unavailable.");
+        _voiceRecorderInitializing = true;
+        try
+        {
+            if (_voiceRecorder is null)
+            {
+                _voiceRecorder = VoiceRecorderWebViewFactory();
+                _voiceRecorder.WebMessageReceived += OnVoiceRecorderMessage;
+            }
+
+            string assets = Path.Combine(AppContext.BaseDirectory, "Assets");
+            if (!File.Exists(Path.Combine(assets, "voice", "recorder.html")))
+                throw new FileNotFoundException("recorder.html is missing.", Path.Combine(assets, "voice", "recorder.html"));
+
+            _voiceAssetServer ??= new LoopbackAssetServer(assets);
+            await _voiceAssetServer.StartAsync();
+
+            var navigated = new TaskCompletionSource<bool>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            Action onNavigated = () => navigated.TrySetResult(true);
+            _voiceRecorder.NavigationCompleted += onNavigated;
+            try
+            {
+                _voiceRecorder.Navigate(new Uri(_voiceAssetServer.BaseUri, "voice/recorder.html"));
+                await navigated.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            }
+            finally
+            {
+                _voiceRecorder.NavigationCompleted -= onNavigated;
+            }
+
+            // NavigationCompleted can fire before the page's inline scripts finish.
+            // Poll quietly here instead of logging expected "no page loaded" errors.
+            for (int i = 0; i < 40; i++)
+            {
+                string? result = await RunVoiceScriptAsync(
+                    "!!(window.voiceRecorder && window.voiceRecorder.start)", logErrors: false);
+                if (result is not null && result.Contains("true", StringComparison.OrdinalIgnoreCase))
+                {
+                    _voiceRecorderReady = true;
+                    AppLog.Info("Voice: recorder ready on " + _voiceAssetServer.BaseUri);
+                    return;
+                }
+                await Task.Delay(50);
+            }
+            throw new InvalidOperationException("Voice recorder did not initialize.");
+        }
+        finally
+        {
+            _voiceRecorderInitializing = false;
+        }
+    }
+
+    private async Task<string?> RunVoiceScriptAsync(string script, bool logErrors = true)
+    {
+        if (_voiceRecorder is null) return null;
+        try
+        {
+            return await _voiceRecorder.InvokeScriptAsync(script);
+        }
+        catch (Exception ex)
+        {
+            if (logErrors) AppLog.Error("Voice script failed: " + ex.Message);
+            return null;
+        }
+    }
+
+    private async Task StopAndSendVoiceAsync()
+    {
+        if (!_voiceRecording) return;
+        try
+        {
+            await RunVoiceScriptAsync("window.voiceRecorder && window.voiceRecorder.stop();");
+            TaskCompletionSource<VoiceRecordingResult>? tcs = _voiceRecordTcs;
+            if (tcs is null)
+            {
+                SetVoiceRecordingUi(false);
+                return;
+            }
+
+            VoiceRecordingResult result = await tcs.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            _voiceRecordTcs = null;
+            SetVoiceRecordingUi(false);
+            if (!result.Ok)
+            {
+                if (!string.IsNullOrWhiteSpace(result.Error)) StatusText = result.Error;
+                return;
+            }
+            // A few seconds of quiet Opus audio can still be under 1 KB. Only reject
+            // empty recordings instead of throwing away valid short notes.
+            if (result.Bytes.Length < 200)
+            {
+                StatusText = "Too short — hold the mic button to record.";
+                return;
+            }
+
+            await SendVoiceMessageAsync(result.Bytes, result.Mime, result.DurationSec);
+            AppLog.Info($"Voice: sent {result.Bytes.Length} bytes, {result.DurationSec}s");
+        }
+        catch (Exception ex)
+        {
+            SetVoiceRecordingUi(false);
+            StatusText = "Voice send failed: " + ex.Message;
+            AppLog.Error("Voice send failed: " + ex.Message);
+        }
+    }
+
+    private async Task CancelVoiceRecordingAsync()
+    {
+        _voiceHoldActive = false;
+        TaskCompletionSource<VoiceRecordingResult>? tcs = _voiceRecordTcs;
+        _voiceRecordTcs = null;
+        tcs?.TrySetResult(new VoiceRecordingResult(false, Array.Empty<byte>(), "audio/webm", 0, null));
+        SetVoiceRecordingUi(false);
+        await RunVoiceScriptAsync("window.voiceRecorder && window.voiceRecorder.cancel();");
+        StatusText = "Voice recording cancelled.";
+    }
+
+    private void SetVoiceRecordingUi(bool active)
+    {
+        _voiceRecording = active;
+        IsRecordingVoice = active;
+        _voiceRecordTimer.Stop();
+        if (!active) ResetVoiceLevels();
+    }
+
+    private void ResetVoiceLevels()
+    {
+        for (int i = 0; i < _voiceLevels.Count; i++) _voiceLevels[i] = 4;
+    }
+
+    private static string FormatVoiceDuration(int seconds)
+        => $"{seconds / 60}:{seconds % 60:00}";
+
+    private async Task SendVoiceMessageAsync(byte[] bytes, string mime, int durationSec)
+    {
+        ChatViewModel? chat = SelectedChat;
+        if (chat is null) return;
+        string chatId = chat.Model.Id;
+        string extension = mime.Contains("ogg", StringComparison.OrdinalIgnoreCase) ? ".ogg"
+            : mime.Contains("mp4", StringComparison.OrdinalIgnoreCase) ? ".m4a"
+            : mime.Contains("wav", StringComparison.OrdinalIgnoreCase) ? ".wav"
+            : mime.Contains("mpeg", StringComparison.OrdinalIgnoreCase) ? ".mp3"
+            : ".webm";
+
+        var pending = new ChatMessage(
+            "local:voice-" + (++_pendingSequence),
+            chatId,
+            new ChatMessageSender(_user.Id, _user.Username, _user.Nickname, _user.AvatarUrl),
+            "{\"path\":\"\",\"durationSec\":" + Math.Max(1, durationSec).ToString(CultureInfo.InvariantCulture) + "}",
+            string.Empty,
+            DateTimeOffset.UtcNow,
+            _replyingTo is null ? null : new ReplyPreview(
+                _replyingTo.Id, Shorten(MessageDisplayText(_replyingTo), 120), SenderName(_replyingTo)),
+            "sending",
+            null,
+            "voice");
+
+        _pendingMessages.Add(pending);
+        RenderMessages();
+        try
+        {
+            ChatMessage sent = await _api.SendVoiceAsync(
+                chatId, bytes, "voice" + extension, mime, Math.Max(1, durationSec), _replyingTo?.Id);
+            _pendingMessages.Remove(pending);
+            UpsertMessage(sent);
+            ClearComposer();
+            StatusText = "Voice message sent.";
+        }
+        catch
+        {
+            _pendingMessages.Remove(pending);
+            RenderMessages();
+            throw;
+        }
+    }
+
+    /// <summary>Handles messages posted by Assets/voice/recorder.js.</summary>
+    private void OnVoiceRecorderMessage(string body)
+    {
+        try
+        {
+            using JsonDocument document = JsonDocument.Parse(body);
+            JsonElement root = document.RootElement;
+            JsonDocument? inner = null;
+            try
+            {
+                if (root.ValueKind == JsonValueKind.String)
+                {
+                    inner = JsonDocument.Parse(root.GetString() ?? string.Empty);
+                    root = inner.RootElement;
+                }
+
+                string type = ReadString(root, "type") ?? string.Empty;
+                if (type.StartsWith("voice:", StringComparison.OrdinalIgnoreCase))
+                {
+                    HandleVoicePlaybackMessage(root, type);
+                    return;
+                }
+
+                switch (type.ToLowerInvariant())
+                {
+                    case "recorded":
+                    {
+                        string base64 = ReadString(root, "base64") ?? string.Empty;
+                        string mime = ReadString(root, "mime") ?? "audio/webm";
+                        int duration = root.TryGetProperty("durationSec", out JsonElement d)
+                            && d.TryGetInt32(out int parsed) ? parsed : 0;
+                        byte[] bytes = string.IsNullOrWhiteSpace(base64) ? Array.Empty<byte>() : Convert.FromBase64String(base64);
+                        TaskCompletionSource<VoiceRecordingResult>? tcs = _voiceRecordTcs;
+                        _voiceRecordTcs = null;
+                        tcs?.TrySetResult(new VoiceRecordingResult(
+                            bytes.Length > 0, bytes, mime, duration,
+                            bytes.Length > 0 ? null : "Empty recording."));
+                        break;
+                    }
+                    case "error":
+                    {
+                        string error = ReadString(root, "error") ?? "Recording failed.";
+                        TaskCompletionSource<VoiceRecordingResult>? tcs = _voiceRecordTcs;
+                        _voiceRecordTcs = null;
+                        tcs?.TrySetResult(new VoiceRecordingResult(false, Array.Empty<byte>(), "audio/webm", 0, error));
+                        if (tcs is null) AppLog.Error("Voice: " + error);
+                        break;
+                    }
+                    case "cancelled":
+                    {
+                        TaskCompletionSource<VoiceRecordingResult>? tcs = _voiceRecordTcs;
+                        _voiceRecordTcs = null;
+                        tcs?.TrySetResult(new VoiceRecordingResult(false, Array.Empty<byte>(), "audio/webm", 0, null));
+                        break;
+                    }
+                    case "level":
+                    {
+                        if (DateTime.UtcNow - _lastVoiceWaveAt < TimeSpan.FromMilliseconds(100)) break;
+                        _lastVoiceWaveAt = DateTime.UtcNow;
+                        if (!root.TryGetProperty("bands", out JsonElement bands)
+                            || bands.ValueKind != JsonValueKind.Array) break;
+                        int index = 0;
+                        foreach (JsonElement band in bands.EnumerateArray())
+                        {
+                            if (index >= _voiceLevels.Count) break;
+                            double value = band.ValueKind == JsonValueKind.Number && band.TryGetDouble(out double v)
+                                ? Math.Clamp(v, 0, 1) : 0;
+                            _voiceLevels[index] = 4 + value * 22;
+                            index++;
+                        }
+                        break;
+                    }
+                    case "started":
+                        AppLog.Info("Voice: recording started");
+                        break;
+                }
+            }
+            finally
+            {
+                inner?.Dispose();
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Voice message parse failed: " + ex.Message);
+        }
+    }
+
+    private void HandleVoicePlaybackMessage(JsonElement root, string type)
+    {
+        string id = ReadString(root, "id") ?? string.Empty;
+        if (string.Equals(type, "voice:error", StringComparison.OrdinalIgnoreCase))
+        {
+            string error = ReadString(root, "error") ?? "Voice playback failed.";
+            AppLog.Error("Voice playback: " + error);
+            StatusText = "Voice playback failed: " + error;
+        }
+        else if (string.Equals(type, "voice:ended", StringComparison.OrdinalIgnoreCase))
+        {
+            _voicePlaying = false;
+            if (!string.IsNullOrWhiteSpace(id)) MarkVoiceListened(id);
+        }
+    }
+
+    private void MarkVoiceListened(string messageId)
+    {
+        _listenedVoices.Add(messageId);
+        MessageViewModel? target = Messages.FirstOrDefault(m => m.Id == messageId);
+        target?.MarkListened();
+    }
+
     private async Task UploadFileAsync(string path, string kind)
     {
         ChatViewModel? chat = SelectedChat;
@@ -1362,23 +1848,45 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
         try
         {
-            byte[] bytes = await _voiceCache.GetAsync(ResolveMediaUrl(voice.Url));
-            string extension = Path.GetExtension(voice.Url.Split('?')[0]);
-            if (string.IsNullOrWhiteSpace(extension)) extension = ".webm";
-            string tempPath = Path.Combine(Path.GetTempPath(), "goping-voice-" + target.Id + extension);
-            await File.WriteAllBytesAsync(tempPath, bytes);
-            Process.Start(new ProcessStartInfo(tempPath) { UseShellExecute = true });
+            if (_voicePlaying && _activeVoiceMessageId == target.Id)
+            {
+                await RunVoiceScriptAsync("window.voicePlayer && window.voicePlayer.pause();");
+                _voicePlaying = false;
+                StatusText = "Voice note paused.";
+                return;
+            }
+
+            string url = ResolveMediaUrl(voice.Url);
+            byte[] bytes = await _voiceCache.GetAsync(url);
+            await EnsureVoiceRecorderReadyAsync();
+
+            _activeVoiceMessageId = target.Id;
+            _voicePlaying = true;
+            var payload = new
+            {
+                id = target.Id,
+                base64 = Convert.ToBase64String(bytes),
+                mime = VoiceAudioCache.MimeForUrl(url),
+                rate = target.Model.PlaybackSpeed > 0 ? target.Model.PlaybackSpeed : 1,
+                from = 0
+            };
+            string script = "window.voicePlayer && window.voicePlayer.play(" +
+                JsonSerializer.Serialize(payload) + ");";
+            await RunVoiceScriptAsync(script);
+
             _listenedVoices.Add(target.Model.Id);
             target.MarkListened();
-            StatusText = "Voice note opened in the default audio player.";
+            StatusText = "Playing voice note…";
         }
         catch (Exception ex)
         {
+            _voicePlaying = false;
             StatusText = "Voice playback failed: " + ex.Message;
+            AppLog.Error("Voice playback failed: " + ex.Message);
         }
     }
 
-    private void OpenMedia(MessageViewModel target)
+    private async void OpenMedia(MessageViewModel target)
     {
         MediaPayload? media = target.Model.ParseMedia();
         if (media is null || !IsMediaKind(media.Kind)) return;
@@ -1387,24 +1895,45 @@ public sealed class MainViewModel : INotifyPropertyChanged
         _activeMediaUrl = ResolveMediaUrl(media.Url);
         PreviewCaption = media.FileName + " · " + FormatSize(media.SizeBytes);
         PreviewBitmap = null;
+        _previewLoadFailed = false;
+        OnPropertyChanged(nameof(PreviewIsFallback));
         bool video = target.IsVideo;
         PreviewIsVideo = video;
         PreviewIsImage = !video;
         IsMediaPreviewOpen = true;
 
-        if (video)
+        try
         {
-            PreviewPositionText = "0:00";
-            PreviewDurationText = "0:00";
-            PreviewSeekValue = 0;
-            PreviewVolume = 1;
-            PreviewSpeedText = "1×";
-            _previewDurationSeconds = 0;
-            _window.ShowMediaPlayer(_activeMediaUrl);
+            // Play and decode from a local cached file. Remote URLs can be CORS-blocked
+            // inside the WebView and file:// URLs cannot be fetched by HttpClient.
+            string localPath = await EnsureActiveMediaFileAsync();
+            string localUrl = new Uri(localPath).AbsoluteUri;
+            if (!IsMediaPreviewOpen) return;
+
+            if (video)
+            {
+                PreviewPositionText = "0:00";
+                PreviewDurationText = "0:00";
+                PreviewSeekValue = 0;
+                PreviewVolume = 1;
+                PreviewSpeedText = "1×";
+                _previewDurationSeconds = 0;
+                // WebView2 uses the system proxy, which may not reach the chat server's
+                // public address, and blocks file:// media from a file:// page. Serve the
+                // cached file from loopback instead (also in the proxy bypass list).
+                _window.ShowMediaPlayer((await GetMediaLoopbackUrlAsync(localPath)).ToString());
+            }
+            else
+            {
+                await LoadPreviewAsync(localUrl);
+            }
         }
-        else
+        catch (Exception ex)
         {
-            _ = LoadPreviewAsync(_activeMediaUrl);
+            _previewLoadFailed = true;
+            OnPropertyChanged(nameof(PreviewIsFallback));
+            StatusText = "Could not open media: " + ex.Message;
+            AppLog.Error("Media preview failed: " + ex.Message);
         }
     }
 
@@ -1412,12 +1941,17 @@ public sealed class MainViewModel : INotifyPropertyChanged
     {
         try
         {
-            Bitmap? bitmap = await _images.LoadAsync(url, 1920);
-            if (IsMediaPreviewOpen && PreviewIsImage)
-                PreviewBitmap = bitmap;
+            Bitmap? bitmap = await LoadBitmapFromUrlAsync(url, 1920);
+            if (!IsMediaPreviewOpen || !PreviewIsImage) return;
+            PreviewBitmap = bitmap;
+            _previewLoadFailed = bitmap is null;
+            OnPropertyChanged(nameof(PreviewIsFallback));
+            if (bitmap is null) StatusText = "Preview could not decode this image.";
         }
         catch (Exception ex)
         {
+            _previewLoadFailed = true;
+            OnPropertyChanged(nameof(PreviewIsFallback));
             StatusText = "Preview failed: " + ex.Message;
         }
     }
@@ -1427,6 +1961,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
         if (PreviewIsVideo) _window.HideMediaPlayer();
         IsMediaPreviewOpen = false;
         PreviewBitmap = null;
+        _previewLoadFailed = false;
+        OnPropertyChanged(nameof(PreviewIsFallback));
         _activeMedia = null;
         _activeMediaUrl = null;
     }
@@ -1483,6 +2019,9 @@ public sealed class MainViewModel : INotifyPropertyChanged
     {
         string url = _activeMediaUrl!;
         string fileName = _activeMedia!.FileName;
+        if (Uri.TryCreate(url, UriKind.Absolute, out Uri? parsed) && parsed.IsFile)
+            return parsed.LocalPath;
+
         string? cached = _images.TryGetCachedFilePath(url, fileName);
         if (cached is not null) return cached;
 
@@ -1495,6 +2034,14 @@ public sealed class MainViewModel : INotifyPropertyChanged
         {
             UploadProgress = 0;
         }
+    }
+
+    private async Task<Uri> GetMediaLoopbackUrlAsync(string localPath)
+    {
+        _mediaAssetServer ??= new LoopbackMediaServer();
+        await _mediaAssetServer.StartAsync();
+        MediaPlayerPageUri = _mediaAssetServer.PlayerUri.ToString();
+        return _mediaAssetServer.Serve(localPath);
     }
 
     private void MediaScript(string script)
@@ -2017,10 +2564,32 @@ public sealed class MainViewModel : INotifyPropertyChanged
                 IsCallOverlayVisible = false;
                 IsVolumePanelVisible = false;
                 IsShareSettingsVisible = false;
+                if (IsCallVideoVisible) SetCallVideoVisible(false);
                 CloseScreenPicker();
                 break;
         }
         UpdateCallButtonState();
+    }
+
+    /// <summary>Receives call WebView channels that the call engine does not consume.</summary>
+    public void HandleCallBridgeMessage(string body)
+    {
+        try
+        {
+            using JsonDocument document = JsonDocument.Parse(body);
+            JsonElement root = document.RootElement;
+            if (!string.Equals(ReadString(root, "channel"), "video", StringComparison.Ordinal)) return;
+            JsonElement value = root.TryGetProperty("value", out JsonElement found) ? found : default;
+            bool active = value.ValueKind == JsonValueKind.True;
+            if (IsCallVideoVisible != active) SetCallVideoVisible(active);
+        }
+        catch (JsonException) { }
+    }
+
+    private void SetCallVideoVisible(bool visible)
+    {
+        IsCallVideoVisible = visible;
+        _window.ShowCallVideo(visible);
     }
 
     private void OnCallSpeakingChanged(bool local, bool remote)
@@ -2355,27 +2924,13 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private void ApplyLimits(LimitsConfig limits)
     {
         _settings.ApplyLimits(limits);
-        MaxTextLengthText = limits.MaxTextLength.ToString(CultureInfo.InvariantCulture);
-        MaxVoiceSecondsText = limits.MaxVoiceSeconds.ToString(CultureInfo.InvariantCulture);
-        MaxCallMinutesText = limits.MaxCallMinutes.ToString(CultureInfo.InvariantCulture);
-        MaxFileBytesText = limits.MaxFileBytes.ToString(CultureInfo.InvariantCulture);
-        LimitsHint = "Limits are synced from the server.";
     }
 
     private async Task LoadLimitsFromServerAsync()
     {
+        // Limits are enforced silently; the old Settings editor was removed.
         try { ApplyLimits(await _api.GetLimitsAsync()); }
-        catch { LimitsHint = "Server limits are unavailable. Local values are used."; }
-    }
-
-    private void SaveLimits()
-    {
-        if (int.TryParse(MaxTextLengthText, out int text)) _settings.MaxTextLength = Math.Clamp(text, 100, 100000);
-        if (int.TryParse(MaxVoiceSecondsText, out int voice)) _settings.MaxVoiceSeconds = Math.Clamp(voice, 1, 3600);
-        if (int.TryParse(MaxCallMinutesText, out int call)) _settings.MaxCallMinutes = Math.Max(0, call);
-        if (long.TryParse(MaxFileBytesText, out long file)) _settings.MaxFileBytes = Math.Clamp(file, 1024, 1024L * 1024 * 1024);
-        AppSettingsStore.Save(_settings);
-        LimitsHint = "Limits saved locally. Server values may override them on reconnect.";
+        catch { /* local limits stay in effect */ }
     }
 
     private void ApplyActiveServer()
@@ -2436,10 +2991,13 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private void RefreshEmojis()
     {
         Emojis.Clear();
+        string query = EmojiSearch.Trim();
         UnicodeEmojiCategory? category = UnicodeEmojiCatalog.Categories
             .FirstOrDefault(c => c.Name == SelectedEmojiCategory);
-        IEnumerable<UnicodeEmoji> source = category?.Items
-                                           ?? UnicodeEmojiCatalog.Categories.SelectMany(c => c.Items);
+        IEnumerable<UnicodeEmoji> source = query.Length > 0
+            ? UnicodeEmojiCatalog.Categories.SelectMany(c => c.Items)
+              .Where(e => e.Name.Contains(query, StringComparison.OrdinalIgnoreCase))
+            : category?.Items ?? UnicodeEmojiCatalog.Categories.SelectMany(c => c.Items);
         foreach (UnicodeEmoji emoji in source.Take(160))
             Emojis.Add(new EmojiItem(this, emoji.Char, emoji.Name));
         OnPropertyChanged(nameof(SelectedEmojiCategory));
@@ -2463,9 +3021,32 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private string ResolveMediaUrl(string url)
     {
         if (string.IsNullOrWhiteSpace(url)) return url;
-        if (Uri.TryCreate(url, UriKind.Absolute, out _)) return url;
-        string baseUrl = _api.BaseUrl.TrimEnd('/');
-        return baseUrl + "/" + url.TrimStart('/');
+        string value = url.Trim();
+        if (value.StartsWith("//", StringComparison.Ordinal)) value = "https:" + value;
+
+        Uri baseUri = new(_api.BaseUrl);
+        if (Uri.TryCreate(value, UriKind.Absolute, out Uri? absolute))
+        {
+            if (absolute.IsFile) return absolute.ToString();
+            if (absolute.Scheme == Uri.UriSchemeHttp || absolute.Scheme == Uri.UriSchemeHttps)
+            {
+                // Server-generated /media URLs may contain a container-private host.
+                if (absolute.AbsolutePath.StartsWith("/media/", StringComparison.OrdinalIgnoreCase))
+                {
+                    var builder = new UriBuilder(absolute)
+                    {
+                        Scheme = baseUri.Scheme,
+                        Host = baseUri.Host,
+                        Port = baseUri.Port
+                    };
+                    return builder.Uri.ToString();
+                }
+                return absolute.ToString();
+            }
+        }
+
+        return baseUri.GetLeftPart(UriPartial.Authority)
+            + (value.StartsWith('/') ? value : "/" + value);
     }
 
     private string MessageDisplayText(ChatMessage message)
@@ -2475,13 +3056,60 @@ public sealed class MainViewModel : INotifyPropertyChanged
             VoicePayload? voice = message.ParseVoice();
             return voice is null ? "Voice message" : $"Voice note · {FormatDuration(voice.DurationSec)}";
         }
+        if (message.IsCall) return CallTextFor(ReadCallPayload(message.Text));
         ParsedPoll? poll = message.ParsePoll();
         if (poll is not null) return "Poll: " + poll.Question;
         MediaPayload? media = message.ParseMedia();
         if (media is not null) return media.FileName;
         if (message.IsForwarded && !string.IsNullOrWhiteSpace(message.ForwardedFromText))
-            return message.ForwardedFromText!;
-        return string.IsNullOrWhiteSpace(message.Text) ? message.IsCall ? "Call" : string.Empty : message.Text;
+            return FormatForwardedText(message.ForwardedFromText!);
+        return message.Text ?? string.Empty;
+    }
+
+    private static (string Status, int DurationSec) ReadCallPayload(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return ("ended", 0);
+        try
+        {
+            using JsonDocument document = JsonDocument.Parse(text);
+            JsonElement root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return ("ended", 0);
+            string status = root.TryGetProperty("status", out JsonElement statusNode)
+                && statusNode.ValueKind == JsonValueKind.String
+                    ? statusNode.GetString() ?? "ended"
+                    : "ended";
+            int duration = root.TryGetProperty("durationSec", out JsonElement durationNode)
+                && durationNode.TryGetInt32(out int parsed)
+                    ? Math.Max(0, parsed)
+                    : 0;
+            return (status, duration);
+        }
+        catch
+        {
+            return ("ended", 0);
+        }
+    }
+
+    private static string CallTextFor((string Status, int DurationSec) call)
+        => call.Status switch
+        {
+            "missed" => "Missed call",
+            "declined" => "Call declined",
+            "cancelled" => "Missed call",
+            _ => call.DurationSec > 0 ? "Call ended · " + FormatDuration(call.DurationSec) : "Call ended"
+        };
+
+    private static string FormatForwardedText(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return string.Empty;
+        string trimmed = text.Trim();
+        if (trimmed.StartsWith('{')
+            && trimmed.Contains("\"status\"", StringComparison.Ordinal)
+            && trimmed.Contains("durationSec", StringComparison.Ordinal))
+        {
+            return CallTextFor(ReadCallPayload(trimmed));
+        }
+        return trimmed;
     }
 
     private string SenderName(ChatMessage message)
@@ -2667,11 +3295,28 @@ public sealed class MainViewModel : INotifyPropertyChanged
             => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
     }
 
+    public sealed class UserSearchResultViewModel
+    {
+        public UserSearchResultViewModel(MainViewModel owner, UserProfile user)
+        {
+            Model = user;
+            StartCommand = new RelayCommand(_ => owner.StartChatWithUserAsync(user.Username));
+        }
+
+        public UserProfile Model { get; }
+        public ICommand StartCommand { get; }
+        public string Title => string.IsNullOrWhiteSpace(Model.Nickname) ? "@" + Model.Username : Model.Nickname;
+        public string Subtitle => "@" + Model.Username;
+        public string Initial => InitialFor(Title);
+    }
+
     public sealed class MessageViewModel : INotifyPropertyChanged
     {
         private readonly MainViewModel _owner;
         private readonly ParsedPoll? _poll;
         private readonly MediaPayload? _media;
+        private readonly (string Status, int DurationSec) _call;
+        private Bitmap? _senderAvatar;
         private static readonly Dictionary<string, SolidColorBrush> FileBadgeBrushes = new(StringComparer.OrdinalIgnoreCase)
         {
             ["apk"] = new(Color.FromRgb(0xE8, 0x89, 0x0C)),
@@ -2718,6 +3363,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
             Model = model;
             _poll = model.ParsePoll();
             _media = model.ParseMedia();
+            _call = model.IsCall ? ReadCallPayload(model.Text) : ("ended", 0);
 
             ReplyCommand = new RelayCommand(_ => owner.SetReplyTarget(model));
             EditCommand = new RelayCommand(_ => owner.BeginEdit(model));
@@ -2778,16 +3424,25 @@ public sealed class MainViewModel : INotifyPropertyChanged
         public string SenderLine => IsMine ? "You" : string.IsNullOrWhiteSpace(Model.Sender.Nickname) ? Model.Sender.Username : Model.Sender.Nickname;
         public string SenderName => string.IsNullOrWhiteSpace(Model.Sender.Nickname) ? Model.Sender.Username : Model.Sender.Nickname;
         public string SenderInitial => InitialFor(SenderName);
+        public Bitmap? SenderAvatar => _senderAvatar;
+        public bool HasSenderAvatar => _senderAvatar is not null;
+        public bool ShowSenderLine => IsNotMine && !IsCall;
         public string DisplayText => _owner.MessageDisplayText(Model);
-        public bool ShowText => _poll is null && _media is null && !Model.IsVoice && !string.IsNullOrWhiteSpace(Model.Text);
+        public bool IsCall => Model.IsCall;
+        public bool IsMissedCall => IsCall && _call.Status is "missed" or "declined" or "cancelled";
+        public string CallText => IsCall ? CallTextFor(_call) : string.Empty;
+        public MaterialIconKind CallIconKind => IsMissedCall ? MaterialIconKind.PhoneMissed : MaterialIconKind.Phone;
+        public Brush CallAccentBrush => IsMissedCall ? _owner.DangerBrush : _owner.AccentBrush;
+        public bool ShowText => _poll is null && _media is null && !Model.IsVoice
+            && !IsCall && !string.IsNullOrWhiteSpace(Model.Text);
 
         public bool IsForwarded => Model.IsForwarded;
         public string ForwardedHeader => "Forwarded from " + (Model.ForwardedFromSenderNickname ?? "unknown");
-        public string ForwardedText => Model.ForwardedFromText ?? string.Empty;
+        public string ForwardedText => FormatForwardedText(Model.ForwardedFromText);
 
         public bool HasReply => Model.ReplyTo is not null;
         public string ReplySender => Model.ReplyTo?.SenderNickname ?? string.Empty;
-        public string ReplyText => Model.ReplyTo?.Text ?? string.Empty;
+        public string ReplyText => FormatForwardedText(Model.ReplyTo?.Text);
 
         public bool HasPoll => _poll is not null;
         public string PollQuestion => _poll?.Question ?? string.Empty;
@@ -2888,6 +3543,13 @@ public sealed class MainViewModel : INotifyPropertyChanged
         public bool IsPinned => !string.IsNullOrWhiteSpace(Model.PinScope);
         public bool CanDelete => !Model.Id.StartsWith("local:", StringComparison.Ordinal);
 
+        public void SetSenderAvatar(Bitmap bitmap)
+        {
+            _senderAvatar = bitmap;
+            OnPropertyChanged(nameof(SenderAvatar));
+            OnPropertyChanged(nameof(HasSenderAvatar));
+        }
+
         public void SetThumbnail(Bitmap bitmap)
         {
             _thumbnail = bitmap;
@@ -2920,6 +3582,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
             OnPropertyChanged(nameof(BubbleAccentBrush));
             OnPropertyChanged(nameof(BubbleBorderBrush));
             OnPropertyChanged(nameof(FileBadgeBrush));
+            OnPropertyChanged(nameof(CallAccentBrush));
         }
 
         public event PropertyChangedEventHandler? PropertyChanged;

@@ -82,6 +82,7 @@
         <Style Selector="TextBox.field">
             <Setter Property="Height" Value="40" />
             <Setter Property="Padding" Value="10,0" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
             <Setter Property="Background" Value="{DynamicResource BgBrush}" />
             <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
             <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
@@ -123,8 +124,8 @@
                     <TextBlock Text="A local messenger for you and your friends." FontSize="14"
                                Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Margin="0,8,0,0" />
 
-                    <Button Name="GithubButton" Classes="primary" Margin="0,30,0,0" MinWidth="240"
-                            HorizontalContentAlignment="Center">
+                    <Button Name="GithubButton" Classes="primary" Margin="0,30,0,0" Width="240"
+                            HorizontalAlignment="Center" HorizontalContentAlignment="Center">
                         <StackPanel Orientation="Horizontal">
                             <Viewbox Width="16" Height="16" Margin="0,0,10,0">
                                 <Path Fill="White" Stretch="Uniform"
@@ -134,7 +135,7 @@
                         </StackPanel>
                     </Button>
 
-                    <Grid Margin="0,22,0,22" Height="1">
+                    <Grid Margin="0,22,0,22">
                         <Border Height="1" Background="{DynamicResource BorderBrush}" VerticalAlignment="Center" />
                         <TextBlock Text="or use a server token" Background="{DynamicResource BgBrush}"
                                    Foreground="{DynamicResource FaintBrush}" FontSize="12" Padding="10,0"
@@ -147,7 +148,8 @@
                              Watermark="GOPING-XXXXXXXXXXXX" FontFamily="Cascadia Mono, Consolas, monospace" />
 
                     <Button Name="SignInButton" Classes="secondary" Content="Sign in with token"
-                            Margin="0,12,0,0" MinWidth="240" HorizontalContentAlignment="Center" />
+                            Margin="0,12,0,0" Width="240" HorizontalAlignment="Center"
+                            HorizontalContentAlignment="Center" />
                     <TextBlock Name="StatusText" MinHeight="20" FontSize="13"
                                Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap"
                                Margin="0,12,0,0" />

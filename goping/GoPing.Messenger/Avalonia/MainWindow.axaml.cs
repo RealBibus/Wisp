@@ -3,10 +3,12 @@ using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
 using System.Text.Json;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
+using Avalonia.Platform;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using GoPing.Models;
@@ -22,8 +24,18 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _refreshTimer;
     private NativeWebView? _mediaWebView;
     private NativeWebView? _callWebView;
+    private NativeWebView? _voiceWebView;
+    private IVoiceRecorderWebView? _voiceRecorderBridge;
+    private object? _voiceCoreWebView2;
     private bool _mediaPlayerReady;
     private string? _pendingPlayerUrl;
+    private bool _scrollToEndPending;
+    private bool _applyingPendingScroll;
+    private object? _pendingScrollTarget;
+    private double? _pendingScrollOffset;
+    private bool _resizingSidebar;
+    private double _sidebarStartWidth;
+    private double _sidebarResizeStartX;
 
     public MainWindow(ApiClient api, UserProfile user)
     {
@@ -35,9 +47,18 @@ public partial class MainWindow : Window
 
         InitializeComponent();
 
+        // Button marks pointer events as handled, so attach on the tunnel route with
+        // handledEventsToo to keep hold-to-record reliable on every platform.
+        VoiceMic.AddHandler(PointerPressedEvent, VoiceMic_PointerPressed,
+            RoutingStrategies.Tunnel, handledEventsToo: true);
+        VoiceMic.AddHandler(PointerReleasedEvent, VoiceMic_PointerReleased,
+            RoutingStrategies.Tunnel, handledEventsToo: true);
+
         DataContext = new MainViewModel(this, _api, user);
         ViewModel.CallWebViewFactory = CreateCallWebView;
+        ViewModel.VoiceRecorderWebViewFactory = CreateVoiceRecorderWebView;
         ViewModel.ScreenSourceProvider = EnumerateScreenSources;
+        MessagesScroll.LayoutUpdated += MessagesScroll_LayoutUpdated;
 
         // The window owns both realtime and call services, exactly like the Avalonia shell.
         _realtime = new RealtimeClient(_api, OnRealtimeEventAsync, OnRealtimeStatus);
@@ -74,11 +95,16 @@ public partial class MainWindow : Window
     private void MainWindow_Closed(object? sender, EventArgs e)
     {
         _refreshTimer.Stop();
+        MessagesScroll.LayoutUpdated -= MessagesScroll_LayoutUpdated;
         ViewModel.Dispose();
         ReleaseWebView(CallWebViewHost);
+        ReleaseWebView(CallVideoHost);
         ReleaseWebView(MediaWebViewHost);
+        ReleaseWebView(VoiceRecorderWebViewHost);
         _callWebView = null;
         _mediaWebView = null;
+        _voiceWebView = null;
+        _voiceRecorderBridge = null;
     }
 
     private static void ReleaseWebView(ContentControl host)
@@ -407,8 +433,85 @@ public partial class MainWindow : Window
             Opacity = 0,
             IsHitTestVisible = false
         };
+        _callWebView.WebMessageReceived += (_, e) => ViewModel.HandleCallBridgeMessage(e.Body ?? string.Empty);
         CallWebViewHost.Content = _callWebView;
         return _callWebView;
+    }
+
+    public void ShowCallVideo(bool show)
+    {
+        if (_callWebView is null) return;
+
+        if (ReferenceEquals(CallVideoHost.Content, _callWebView)) CallVideoHost.Content = null;
+        if (ReferenceEquals(CallWebViewHost.Content, _callWebView)) CallWebViewHost.Content = null;
+
+        if (show)
+        {
+            _callWebView.Width = double.NaN;
+            _callWebView.Height = double.NaN;
+            _callWebView.Opacity = 1;
+            _callWebView.IsHitTestVisible = true;
+            CallVideoHost.Content = _callWebView;
+        }
+        else
+        {
+            _callWebView.Width = 1;
+            _callWebView.Height = 1;
+            _callWebView.Opacity = 0;
+            _callWebView.IsHitTestVisible = false;
+            CallWebViewHost.Content = _callWebView;
+        }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private void AttachVoiceWebView2Permissions(NativeWebView view)
+    {
+        view.AdapterCreated += (_, args) =>
+        {
+            try
+            {
+                IPlatformHandle? handle = args.TryGetPlatformHandle();
+                if (handle is not IWindowsWebView2PlatformHandle webview2
+                    || webview2.CoreWebView2 == IntPtr.Zero) return;
+
+                var core = Microsoft.Web.WebView2.Core.CoreWebView2
+                    .CreateFromComICoreWebView2(webview2.CoreWebView2);
+                core.PermissionRequested += (_, permission) =>
+                {
+                    // The recorder lives in a hidden WebView, so the native permission
+                    // bubble is never clickable. The app already asked the user in its own
+                    // custom prompt; mirror that decision to the browser engine.
+                    permission.State = permission.PermissionKind
+                        == Microsoft.Web.WebView2.Core.CoreWebView2PermissionKind.Microphone
+                            ? Microsoft.Web.WebView2.Core.CoreWebView2PermissionState.Allow
+                            : Microsoft.Web.WebView2.Core.CoreWebView2PermissionState.Deny;
+                };
+                _voiceCoreWebView2 = core;
+                AppLog.Info("Voice: WebView2 microphone permission handler attached");
+            }
+            catch (Exception ex)
+            {
+                AppLog.Warn("Voice: could not attach WebView2 permission handler: " + ex.Message);
+            }
+        };
+    }
+
+    private IVoiceRecorderWebView CreateVoiceRecorderWebView()
+    {
+        if (_voiceRecorderBridge is null)
+        {
+            _voiceWebView = new NativeWebView
+            {
+                Width = 1,
+                Height = 1,
+                Opacity = 0,
+                IsHitTestVisible = false
+            };
+            if (OperatingSystem.IsWindows()) AttachVoiceWebView2Permissions(_voiceWebView);
+            VoiceRecorderWebViewHost.Content = _voiceWebView;
+            _voiceRecorderBridge = new AvaloniaVoiceRecorderWebView(_voiceWebView);
+        }
+        return _voiceRecorderBridge;
     }
 
     private NativeWebView EnsureMediaWebView()
@@ -417,6 +520,7 @@ public partial class MainWindow : Window
 
         _mediaWebView = new NativeWebView();
         _mediaWebView.WebMessageReceived += (_, e) => OnMediaWebViewMessage(e.Body ?? string.Empty);
+        _mediaWebView.NavigationCompleted += (_, _) => Dispatcher.UIThread.Post(ArmMediaPlayer);
         MediaWebViewHost.Content = _mediaWebView;
         _mediaPlayerReady = false;
         return _mediaWebView;
@@ -433,19 +537,30 @@ public partial class MainWindow : Window
             return;
         }
 
-        string player = Path.Combine(AppContext.BaseDirectory, "Assets", "media", "player.html");
-        if (!File.Exists(player))
+        string page = ViewModel.MediaPlayerPageUri;
+        if (string.IsNullOrWhiteSpace(page))
         {
-            ViewModel.StatusText = "Media player asset is missing.";
-            return;
+            string player = Path.Combine(AppContext.BaseDirectory, "Assets", "media", "player.html");
+            if (!File.Exists(player))
+            {
+                ViewModel.StatusText = "Media player asset is missing.";
+                return;
+            }
+            page = new Uri(player).ToString();
         }
-        EnsureMediaWebView().Navigate(new Uri(player));
+        EnsureMediaWebView().Navigate(new Uri(page));
     }
 
     public void HideMediaPlayer()
     {
         _pendingPlayerUrl = null;
+        if (_mediaWebView is null) return;
         RunMediaPlayerScript("window.gopingPlayer.pause();");
+        // The native WebView is a real child window. Leaving it attached while the
+        // preview overlay is hidden can swallow clicks in the chat below.
+        ReleaseWebView(MediaWebViewHost);
+        _mediaWebView = null;
+        _mediaPlayerReady = false;
     }
 
     public void RunMediaPlayerScript(string script)
@@ -464,18 +579,21 @@ public partial class MainWindow : Window
     private void InvokeMediaLoad(string url)
         => RunMediaPlayerScript("window.gopingPlayer.load(" + JsonSerializer.Serialize(url) + ");");
 
+    private void ArmMediaPlayer()
+    {
+        if (_mediaPlayerReady) return;
+        _mediaPlayerReady = true;
+        if (_pendingPlayerUrl is not null)
+        {
+            string url = _pendingPlayerUrl;
+            _pendingPlayerUrl = null;
+            InvokeMediaLoad(url);
+        }
+    }
+
     private void OnMediaWebViewMessage(string body)
     {
-        if (GetMediaChannel(body) == "ready")
-        {
-            _mediaPlayerReady = true;
-            if (_pendingPlayerUrl is not null)
-            {
-                string url = _pendingPlayerUrl;
-                _pendingPlayerUrl = null;
-                InvokeMediaLoad(url);
-            }
-        }
+        if (GetMediaChannel(body) == "ready") ArmMediaPlayer();
         ViewModel.HandleMediaPlayerMessage(body);
     }
 
@@ -510,11 +628,142 @@ public partial class MainWindow : Window
     public void SetPeerPanelWidth(double width)
         => ShellGrid.ColumnDefinitions[3].Width = new GridLength(width);
 
+    private void SidebarSplitter_PointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (sender is not Control control) return;
+        if (!e.GetCurrentPoint(control).Properties.IsLeftButtonPressed) return;
+        _resizingSidebar = true;
+        _sidebarStartWidth = ShellGrid.ColumnDefinitions[0].Width.Value;
+        _sidebarResizeStartX = e.GetPosition(this).X;
+        e.Pointer.Capture(control);
+    }
+
+    private void SidebarSplitter_PointerMoved(object? sender, PointerEventArgs e)
+    {
+        if (!_resizingSidebar) return;
+        double delta = e.GetPosition(this).X - _sidebarResizeStartX;
+        double width = Math.Clamp(_sidebarStartWidth + delta, 170, 340);
+        ShellGrid.ColumnDefinitions[0].Width = new GridLength(width);
+    }
+
+    private void SidebarSplitter_PointerReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        _resizingSidebar = false;
+        e.Pointer.Capture(null);
+    }
+
     public void ScrollToMessagesEnd()
-        => MessagesScroll?.ScrollToEnd();
+    {
+        _scrollToEndPending = true;
+        _pendingScrollTarget = null;
+        _pendingScrollOffset = null;
+        TryApplyPendingScroll();
+        Dispatcher.UIThread.Post(TryApplyPendingScroll, DispatcherPriority.Loaded);
+    }
+
+    public void ScrollToMessagesEndIfNear()
+    {
+        if (IsNearMessagesEnd()) ScrollToMessagesEnd();
+    }
+
+    public double GetMessagesOffset()
+        => MessagesScroll?.Offset.Y ?? 0;
+
+    public void RestoreMessagesOffset(double y)
+    {
+        _scrollToEndPending = false;
+        _pendingScrollTarget = null;
+        _pendingScrollOffset = y;
+        TryApplyPendingScroll();
+        Dispatcher.UIThread.Post(TryApplyPendingScroll, DispatcherPriority.Loaded);
+    }
 
     public void ScrollToMessage(object message)
-        => MessagesItemsControl?.ScrollIntoView(message);
+    {
+        _scrollToEndPending = false;
+        _pendingScrollOffset = null;
+        _pendingScrollTarget = message;
+        TryApplyPendingScroll();
+        Dispatcher.UIThread.Post(TryApplyPendingScroll, DispatcherPriority.Loaded);
+    }
+
+    private void MessagesScroll_LayoutUpdated(object? sender, EventArgs e)
+        => TryApplyPendingScroll();
+
+    private void TryApplyPendingScroll()
+    {
+        if (_applyingPendingScroll) return;
+
+        if (_pendingScrollTarget is not null && MessagesItemsControl is { } items)
+        {
+            object target = _pendingScrollTarget;
+            _applyingPendingScroll = true;
+            try { items.ScrollIntoView(target); }
+            finally { _applyingPendingScroll = false; }
+            _pendingScrollTarget = null;
+            return;
+        }
+
+        if (MessagesScroll is not { } scroll) return;
+        if (scroll.Extent.Height <= 0 || scroll.Viewport.Height <= 0) return;
+
+        if (_pendingScrollOffset is double offset)
+        {
+            double clamped = Math.Clamp(offset, 0, Math.Max(0, scroll.Extent.Height - scroll.Viewport.Height));
+            if (Math.Abs(scroll.Offset.Y - clamped) > 1)
+            {
+                _applyingPendingScroll = true;
+                try { scroll.Offset = new Vector(scroll.Offset.X, clamped); }
+                finally { _applyingPendingScroll = false; }
+            }
+            _pendingScrollOffset = null;
+            return;
+        }
+
+        if (!_scrollToEndPending) return;
+
+        double maxY = Math.Max(0, scroll.Extent.Height - scroll.Viewport.Height);
+        if (maxY <= 1)
+        {
+            // The new messages may not be measured yet. Keep the request alive so the
+            // following LayoutUpdated can pin the conversation to the real bottom.
+            return;
+        }
+        if (Math.Abs(scroll.Offset.Y - maxY) <= 1)
+        {
+            _scrollToEndPending = false;
+            return;
+        }
+
+        _applyingPendingScroll = true;
+        try { scroll.Offset = new Vector(scroll.Offset.X, maxY); }
+        finally { _applyingPendingScroll = false; }
+        _scrollToEndPending = false;
+    }
+
+    public bool IsNearMessagesEnd()
+    {
+        if (MessagesScroll is not { } scroll || scroll.Viewport.Height <= 0) return true;
+        // A bubble can be taller than a tiny threshold. Treat the last screenful as "near
+        // the end" so the first message and normal sends keep the conversation pinned down.
+        double distance = scroll.Extent.Height - scroll.Viewport.Height - scroll.Offset.Y;
+        return distance <= Math.Max(96, scroll.Viewport.Height * 0.2);
+    }
+
+    private async void VoiceMic_PointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (sender is not Control control) return;
+        if (!e.GetCurrentPoint(control).Properties.IsLeftButtonPressed) return;
+        e.Pointer.Capture(control);
+        await ViewModel.BeginVoiceRecordingAsync();
+    }
+
+    private async void VoiceMic_PointerReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        e.Pointer.Capture(null);
+        if (!ViewModel.IsRecordingVoice) return;
+        await ViewModel.ReleaseVoiceRecordingAsync();
+    }
 
     public void FocusMessageBox()
         => MessageBox?.Focus();

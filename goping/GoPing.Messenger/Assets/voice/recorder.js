@@ -14,11 +14,18 @@
   const BAND_COUNT = 28;
 
   function post(type, payload) {
+    const message = { type, ...(payload || {}) };
     try {
-      // Важно: передавать объект, а не строку JSON. WebMessageAsJson тогда будет объектом;
-      // строка оборачивается WebView2 в кавычки и C# не может прочитать type/bands.
-      if (window.chrome && window.chrome.webview)
-        window.chrome.webview.postMessage({ type, ...(payload || {}) });
+      // WebView2 on Windows passes objects directly. Avalonia's other native
+      // WebViews expose invokeCSharpAction and expect a JSON string instead.
+      if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
+        window.chrome.webview.postMessage(message);
+        return;
+      }
+    } catch (_) {}
+    try {
+      if (typeof window.invokeCSharpAction === 'function')
+        window.invokeCSharpAction(JSON.stringify(message));
     } catch (_) {}
   }
 
@@ -104,7 +111,6 @@
     }
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      post('debug', { message: 'getUserMedia ok' });
     } catch (e) {
       post('error', { error: 'Microphone access denied or unavailable: ' + errText(e) });
       return;
@@ -118,8 +124,6 @@
       await cleanup();
       return;
     }
-    post('debug', { message: 'MediaRecorder ok, mime=' + (mime || 'default') });
-
     chunks = [];
     mediaRecorder.ondataavailable = (ev) => { if (ev.data && ev.data.size > 0) chunks.push(ev.data); };
     mediaRecorder.onerror = () => post('error', { error: 'Recording failed.' });

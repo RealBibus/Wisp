@@ -157,8 +157,10 @@ public partial class LoginWindow : Window
     private void SetStatus(string message, bool isError)
     {
         StatusText.Text = message;
-        StatusText.Foreground = isError
-            ? (IBrush?)this.FindResource("DangerBrush")
-            : (IBrush?)this.FindResource("MutedBrush");
+        bool dark = Application.Current?.RequestedThemeVariant
+                    == global::Avalonia.Styling.ThemeVariant.Dark;
+        StatusText.Foreground = new SolidColorBrush(isError
+            ? Color.Parse(dark ? "#E87979" : "#C43C3C")
+            : Color.Parse(dark ? "#9B9BA3" : "#6B6B74"));
     }
 }

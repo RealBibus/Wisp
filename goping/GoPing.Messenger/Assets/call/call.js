@@ -338,6 +338,7 @@
         }
         if (wrap) wrap.style.display = 'flex';
         showVideoControls(true);
+        fire('video', true);
         fire('status', 'Screen sharing');
         const clearRemoteVideo = () => {
           if (remoteVideoTrack !== track) return;
@@ -345,6 +346,7 @@
           if (video) { try { video.pause(); video.srcObject = null; video.load(); } catch (_) {} }
           if (wrap) wrap.style.display = 'none';
           showVideoControls(false);
+          fire('video', false);
           fire('status', 'Connected');
         };
         track.onended = clearRemoteVideo;
@@ -454,6 +456,7 @@
       const video = document.getElementById('remoteVideo');
       if (video) { try { video.pause(); video.srcObject = null; video.load(); } catch (_) {} }
       if (wrap) wrap.style.display = 'none';
+      fire('video', false);
       fire('status', 'Connected');
       return;
     }
@@ -748,6 +751,7 @@
         }
         if (wrap) wrap.style.display = 'flex';
         showVideoControls(true);
+        fire('video', true);
 
         fire('screenState', JSON.stringify({ sharing: true }));
         if (remoteVideoTrack) status('Screen sharing');
@@ -804,6 +808,7 @@
       if (rv) try { rv.srcObject = null; } catch (_) {}
       if (wrap) wrap.style.display = 'none';
       showVideoControls(false);
+      fire('video', false);
       if (localStream) {
         localStream.getTracks().forEach(track => track.stop());
       }
