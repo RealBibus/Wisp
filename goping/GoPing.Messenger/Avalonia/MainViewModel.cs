@@ -61,6 +61,12 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private bool _hasPinned;
     private bool _hasFavorites;
     private bool _isPeerPanelVisible;
+    private bool _isProfileOpen;
+    private string _profileNickname = string.Empty;
+    private string _profileUsername = string.Empty;
+    private string _profileBio = string.Empty;
+    private string _profileStatus = string.Empty;
+    private bool _profileBusy;
     private bool _isSettingsOpen;
     private bool _isConsoleOpen;
     private bool _isForwardOpen;
@@ -152,6 +158,10 @@ public sealed class MainViewModel : INotifyPropertyChanged
         _maxFileBytesText = _settings.MaxFileBytes.ToString(CultureInfo.InvariantCulture);
         MineBubbleBrush = BubbleBrush(_darkTheme, true);
         OtherBubbleBrush = BubbleBrush(_darkTheme, false);
+        TextBrush = ThemeBrush(_darkTheme, 0xF4, 0xF4, 0xF5, 0x1A, 0x1A, 0x1E);
+        BorderAccentBrush = ThemeBrush(_darkTheme, 0x26, 0x26, 0x2B, 0xE6, 0xE6, 0xEA);
+        PrimaryBrush = ThemeBrush(_darkTheme, 0xED, 0xED, 0xEF, 0x1A, 0x1A, 0x1E);
+        PrimaryForegroundBrush = ThemeBrush(_darkTheme, 0x14, 0x14, 0x17, 0xFF, 0xFF, 0xFF);
 
         ScreenCaptureModes = new[] { "Auto", "WGC", "GDI" };
         ScreenShareQualities = new[] { "HD", "FHD", "Native" };
@@ -173,6 +183,10 @@ public sealed class MainViewModel : INotifyPropertyChanged
         CloseSettingsCommand = new RelayCommand(_ => IsSettingsOpen = false);
         TogglePeerPanelCommand = new RelayCommand(_ => TogglePeerPanel());
         ClosePeerPanelCommand = new RelayCommand(_ => IsPeerPanelVisible = false);
+        OpenProfileCommand = new RelayCommand(_ => OpenProfile());
+        CloseProfileCommand = new RelayCommand(_ => CloseProfile());
+        SaveProfileCommand = new RelayCommand(_ => SaveProfileAsync());
+        RemoveAvatarCommand = new RelayCommand(_ => RemoveAvatarAsync());
         OpenFavoritesCommand = new RelayCommand(_ => OpenFavoritesAsync());
         RetryConnectionCommand = new RelayCommand(_ => RetryConnection());
         DismissConnectionCommand = new RelayCommand(_ => IsConnectionFailed = false);
@@ -219,8 +233,12 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     public Brush MineBubbleBrush { get; private set; }
     public Brush OtherBubbleBrush { get; private set; }
-    public Brush AccentBrush { get; private set; } = new SolidColorBrush(Color.FromRgb(0x3B, 0x82, 0xF6));
-    public Brush MutedBrush { get; private set; } = new SolidColorBrush(Color.FromRgb(0x7A, 0x80, 0x8B));
+    public Brush AccentBrush { get; private set; } = new SolidColorBrush(Color.FromRgb(0x3F, 0x7A, 0x5C));
+    public Brush MutedBrush { get; private set; } = new SolidColorBrush(Color.FromRgb(0x6B, 0x6B, 0x74));
+    public Brush TextBrush { get; private set; }
+    public Brush BorderAccentBrush { get; private set; }
+    public Brush PrimaryBrush { get; private set; }
+    public Brush PrimaryForegroundBrush { get; private set; }
 
     public ICommand SendCommand { get; }
     public ICommand AttachCommand { get; }
@@ -238,6 +256,10 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public ICommand CloseSettingsCommand { get; }
     public ICommand TogglePeerPanelCommand { get; }
     public ICommand ClosePeerPanelCommand { get; }
+    public ICommand OpenProfileCommand { get; }
+    public ICommand CloseProfileCommand { get; }
+    public ICommand SaveProfileCommand { get; }
+    public ICommand RemoveAvatarCommand { get; }
     public ICommand OpenFavoritesCommand { get; }
     public ICommand RetryConnectionCommand { get; }
     public ICommand DismissConnectionCommand { get; }
@@ -277,6 +299,12 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public bool HasPinned { get => _hasPinned; set => SetProperty(ref _hasPinned, value); }
     public bool HasFavorites { get => _hasFavorites; set => SetProperty(ref _hasFavorites, value); }
     public bool IsPeerPanelVisible { get => _isPeerPanelVisible; set => SetProperty(ref _isPeerPanelVisible, value); }
+    public bool IsProfileOpen { get => _isProfileOpen; set => SetProperty(ref _isProfileOpen, value); }
+    public string ProfileNickname { get => _profileNickname; set => SetProperty(ref _profileNickname, value); }
+    public string ProfileUsername { get => _profileUsername; set => SetProperty(ref _profileUsername, value); }
+    public string ProfileBio { get => _profileBio; set => SetProperty(ref _profileBio, value); }
+    public string ProfileStatus { get => _profileStatus; set => SetProperty(ref _profileStatus, value); }
+    public bool ProfileBusy { get => _profileBusy; set => SetProperty(ref _profileBusy, value); }
     public bool IsSettingsOpen { get => _isSettingsOpen; set => SetProperty(ref _isSettingsOpen, value); }
     public bool IsConsoleOpen { get => _isConsoleOpen; set => SetProperty(ref _isConsoleOpen, value); }
     public bool IsForwardOpen { get => _isForwardOpen; set => SetProperty(ref _isForwardOpen, value); }
@@ -383,8 +411,12 @@ public sealed class MainViewModel : INotifyPropertyChanged
             ThemeIcon = value ? "☀" : "☾";
             MineBubbleBrush = BubbleBrush(value, true);
             OtherBubbleBrush = BubbleBrush(value, false);
-            AccentBrush = new SolidColorBrush(value ? Color.FromRgb(0x5C, 0x9C, 0xFF) : Color.FromRgb(0x3B, 0x82, 0xF6));
-            MutedBrush = new SolidColorBrush(value ? Color.FromRgb(0x9A, 0xA1, 0xAD) : Color.FromRgb(0x7A, 0x80, 0x8B));
+            AccentBrush = ThemeBrush(value, 0x5B, 0x9A, 0x74, 0x3F, 0x7A, 0x5C);
+            MutedBrush = ThemeBrush(value, 0x9B, 0x9B, 0xA3, 0x6B, 0x6B, 0x74);
+            TextBrush = ThemeBrush(value, 0xF4, 0xF4, 0xF5, 0x1A, 0x1A, 0x1E);
+            BorderAccentBrush = ThemeBrush(value, 0x26, 0x26, 0x2B, 0xE6, 0xE6, 0xEA);
+            PrimaryBrush = ThemeBrush(value, 0xED, 0xED, 0xEF, 0x1A, 0x1A, 0x1E);
+            PrimaryForegroundBrush = ThemeBrush(value, 0x14, 0x14, 0x17, 0xFF, 0xFF, 0xFF);
             global::GoPing.App.ApplyTheme(value);
             RefreshBubbleBrushes();
             foreach (ChatViewModel chat in Chats) chat.RefreshTheme();
@@ -633,22 +665,56 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
         List<ChatSummary> items = source.ToList();
         string? selectedId = SelectedChat?.Model.Id;
-        Chats.Clear();
+
+        // Reuse view models instead of rebuilding the collection. Clearing Chats on every
+        // refresh made the ListBox drop its selection, so chats looked like they never opened.
+        var existing = new Dictionary<string, ChatViewModel>(StringComparer.Ordinal);
+        foreach (ChatViewModel chat in Chats)
+            existing[chat.Model.Id] = chat;
+
+        var desired = new List<ChatViewModel>(items.Count);
         foreach (ChatSummary chat in items)
         {
-            var vm = new ChatViewModel(this, chat);
-            if (_unreadCounts.TryGetValue(chat.Id, out int unread) && unread > chat.UnreadCount)
-                vm.SetUnread(unread);
-            Chats.Add(vm);
+            if (!existing.TryGetValue(chat.Id, out ChatViewModel? vm))
+            {
+                vm = new ChatViewModel(this, chat);
+                if (!string.IsNullOrWhiteSpace(chat.AvatarUrl))
+                    _ = LoadChatAvatarAsync(vm);
+            }
+            else
+            {
+                vm.Update(chat);
+            }
+
+            int unread = chat.UnreadCount;
+            if (_unreadCounts.TryGetValue(chat.Id, out int pending) && pending > unread)
+                unread = pending;
+            vm.SetUnread(unread);
+            desired.Add(vm);
         }
+
+        for (int i = Chats.Count - 1; i >= 0; i--)
+        {
+            if (!desired.Contains(Chats[i]))
+                Chats.RemoveAt(i);
+        }
+
+        for (int i = 0; i < desired.Count; i++)
+        {
+            if (i < Chats.Count && ReferenceEquals(Chats[i], desired[i]))
+                continue;
+            if (Chats.Contains(desired[i]))
+                Chats.Remove(desired[i]);
+            Chats.Insert(Math.Min(i, Chats.Count), desired[i]);
+        }
+
         if (selectedId is not null)
         {
             ChatViewModel? restored = Chats.FirstOrDefault(c => c.Model.Id == selectedId);
             if (restored is not null && !ReferenceEquals(SelectedChat, restored))
-            {
-                _selectedChat = restored;
-                OnPropertyChanged(nameof(SelectedChat));
-            }
+                SelectedChat = restored;
+            else if (restored is null)
+                SelectedChat = null;
         }
     }
 
@@ -1957,23 +2023,23 @@ public sealed class MainViewModel : INotifyPropertyChanged
         string? path = await _window.PickFileAsync(audioOnly: false);
         if (path is null) return;
         StatusText = "Uploading avatar…";
+        if (IsProfileOpen) ProfileStatus = "Uploading avatar…";
         try
         {
             UserProfile updated = await _api.UploadAvatarAsync(path);
-            _user = _user with
-            {
-                AvatarUrl = updated.AvatarUrl,
-                Nickname = updated.Nickname,
-                Username = updated.Username,
-                Bio = updated.Bio
-            };
+            _user = updated;
             OnPropertyChanged(nameof(User));
             await LoadMyAvatarAsync(refresh: true);
+            ProfileNickname = _user.Nickname ?? ProfileNickname;
+            ProfileUsername = _user.Username ?? ProfileUsername;
+            ProfileBio = _user.Bio ?? ProfileBio;
             StatusText = "Avatar updated.";
+            if (IsProfileOpen) ProfileStatus = "Avatar updated.";
         }
         catch (Exception ex)
         {
             StatusText = "Avatar upload failed: " + ex.Message;
+            if (IsProfileOpen) ProfileStatus = ex.Message;
             AppLog.Error("Avatar upload failed: " + ex.Message);
         }
     }
@@ -1987,6 +2053,88 @@ public sealed class MainViewModel : INotifyPropertyChanged
         IsPeerPanelVisible = !IsPeerPanelVisible;
         if (_window is not null)
             _window.SetPeerPanelWidth(IsPeerPanelVisible ? 300 : 0);
+    }
+
+    // ---------- Own profile (same layout as the original WPF client) ----------
+
+    private void OpenProfile()
+    {
+        IsPeerPanelVisible = false;
+        if (_window is not null) _window.SetPeerPanelWidth(0);
+        IsSettingsOpen = false;
+        IsConsoleOpen = false;
+        ProfileNickname = _user.Nickname ?? string.Empty;
+        ProfileUsername = _user.Username ?? string.Empty;
+        ProfileBio = _user.Bio ?? string.Empty;
+        ProfileStatus = string.Empty;
+        IsProfileOpen = true;
+    }
+
+    private void CloseProfile() => IsProfileOpen = false;
+
+    private async Task SaveProfileAsync()
+    {
+        if (ProfileBusy) return;
+        string nickname = ProfileNickname.Trim();
+        string username = ProfileUsername.Trim();
+        string bio = ProfileBio.Trim();
+
+        if (nickname.Length == 0)
+        {
+            ProfileStatus = "Enter a nickname.";
+            return;
+        }
+        if (username.Length < 3)
+        {
+            ProfileStatus = "Username must be at least 3 characters.";
+            return;
+        }
+
+        ProfileBusy = true;
+        ProfileStatus = "Saving…";
+        try
+        {
+            UserProfile updated = await _api.UpdateProfileAsync(nickname, username, bio);
+            _user = updated;
+            OnPropertyChanged(nameof(User));
+            await LoadMyAvatarAsync();
+            ProfileStatus = "Saved.";
+            MyAvatarInitial = InitialFor(string.IsNullOrWhiteSpace(_user.Nickname) ? _user.Username : _user.Nickname);
+            IsProfileOpen = false;
+        }
+        catch (Exception ex)
+        {
+            ProfileStatus = ex.Message;
+            AppLog.Error("Profile update failed: " + ex.Message);
+        }
+        finally
+        {
+            ProfileBusy = false;
+        }
+    }
+
+    private async Task RemoveAvatarAsync()
+    {
+        if (ProfileBusy) return;
+        ProfileBusy = true;
+        ProfileStatus = "Removing avatar…";
+        try
+        {
+            UserProfile updated = await _api.DeleteAvatarAsync();
+            _user = updated;
+            OnPropertyChanged(nameof(User));
+            MyAvatarBitmap = null;
+            ProfileStatus = "Avatar removed.";
+        }
+        catch (Exception ex)
+        {
+            ProfileStatus = ex.Message;
+            AppLog.Error("Avatar removal failed: " + ex.Message);
+        }
+        finally
+        {
+            ProfileBusy = false;
+        }
     }
 
     private void ApplyLimits(LimitsConfig limits)
@@ -2180,10 +2328,15 @@ public sealed class MainViewModel : INotifyPropertyChanged
             ? quality!.ToUpperInvariant() : "HD";
 
     private static SolidColorBrush BubbleBrush(bool dark, bool mine)
+        => mine
+            ? ThemeBrush(dark, 0xED, 0xED, 0xEF, 0x1A, 0x1A, 0x1E)
+            : ThemeBrush(dark, 0x14, 0x14, 0x17, 0xFF, 0xFF, 0xFF);
+
+    private static SolidColorBrush ThemeBrush(bool dark, byte dr, byte dg, byte db, byte lr, byte lg, byte lb)
         => new(Color.FromRgb(
-            dark ? (byte)(mine ? 0x26 : 0x1D) : (byte)(mine ? 0xE7 : 0xFF),
-            dark ? (byte)(mine ? 0x35 : 0x20) : (byte)(mine ? 0xF0 : 0xFF),
-            dark ? (byte)(mine ? 0x50 : 0x26) : (byte)(mine ? 0xFF : 0xFF)));
+            dark ? dr : lr,
+            dark ? dg : lg,
+            dark ? db : lb));
 
     private void RefreshBubbleBrushes()
     {
@@ -2238,16 +2391,18 @@ public sealed class MainViewModel : INotifyPropertyChanged
         }
 
         public ChatSummary Model => _model;
-        public string Title => _model.IsFavorites ? "★ Favorites" : _model.Title;
+        public string Title => _model.IsFavorites ? "Favorites" : _model.Title;
         public string Initial => _model.IsFavorites ? "★" : InitialFor(_model.Title);
         public string PreviewLine => _typing ? "typing…" : _model.PreviewLine;
         public string TimeText => _model.LastMessageAt?.LocalDateTime.ToString("HH:mm") ?? string.Empty;
+        public bool IsFavorites => _model.IsFavorites;
         public bool IsOnline => _model.PeerOnline;
         public bool IsTyping => _typing;
         public bool HasUnread => _unread > 0;
         public string UnreadText => _unread > 99 ? "99+" : _unread.ToString(CultureInfo.InvariantCulture);
         public Brush PreviewBrush => _typing || _unread > 0 ? _owner.AccentBrush : _owner.MutedBrush;
         public Bitmap? Avatar => _avatar;
+        public bool HasAvatar => _avatar is not null;
 
         public void Update(ChatSummary model)
         {
@@ -2257,6 +2412,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
             OnPropertyChanged(nameof(Initial));
             OnPropertyChanged(nameof(PreviewLine));
             OnPropertyChanged(nameof(TimeText));
+            OnPropertyChanged(nameof(IsFavorites));
             OnPropertyChanged(nameof(IsOnline));
             OnPropertyChanged(nameof(IsTyping));
             OnPropertyChanged(nameof(HasUnread));
@@ -2285,6 +2441,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         {
             _avatar = bitmap;
             OnPropertyChanged(nameof(Avatar));
+            OnPropertyChanged(nameof(HasAvatar));
         }
 
         public void RefreshTheme() => OnPropertyChanged(nameof(PreviewBrush));
@@ -2387,16 +2544,25 @@ public sealed class MainViewModel : INotifyPropertyChanged
         public bool IsGroupStart { get => _isGroupStart; set => SetProperty(ref _isGroupStart, value, nameof(IsGroupStart)); }
         public bool IsGroupEnd { get => _isGroupEnd; set => SetProperty(ref _isGroupEnd, value, nameof(IsGroupEnd)); }
 
-        public Thickness GroupMargin => new(0, IsGroupStart && !ShowDaySeparator ? 1 : 8, 0, IsGroupEnd ? 3 : 1);
+        public Thickness GroupMargin => new(0, IsGroupStart && !ShowDaySeparator ? 2 : 10, 0, IsGroupEnd ? 2 : 0);
         public CornerRadius BubbleCornerRadius => IsMine
-            ? new CornerRadius(14, IsGroupStart ? 4 : 14, IsGroupEnd ? 14 : 4, 14)
-            : new CornerRadius(IsGroupStart ? 4 : 14, 14, 14, IsGroupEnd ? 14 : 4);
+            ? new CornerRadius(14, 4, 14, 14)
+            : new CornerRadius(4, 14, 14, 14);
 
         public bool IsMine => string.Equals(Model.Sender.Id, _owner.User.Id, StringComparison.Ordinal);
+        public bool IsNotMine => !IsMine;
         public HorizontalAlignment BubbleAlignment => IsMine ? HorizontalAlignment.Right : HorizontalAlignment.Left;
         public Brush BubbleBrush => IsMine ? _owner.MineBubbleBrush : _owner.OtherBubbleBrush;
+        public Brush BubbleForegroundBrush => IsMine ? _owner.PrimaryForegroundBrush : _owner.TextBrush;
+        public Brush BubbleMutedBrush => IsMine ? _owner.PrimaryForegroundBrush : _owner.MutedBrush;
+        public Brush BubbleAccentBrush => IsMine ? _owner.PrimaryForegroundBrush : _owner.AccentBrush;
+        public Brush BubbleBorderBrush => !string.IsNullOrWhiteSpace(Model.PinScope)
+            ? _owner.AccentBrush
+            : IsMine ? _owner.PrimaryBrush : _owner.BorderAccentBrush;
         public string TimeText => Model.CreatedAt.LocalDateTime.ToString("HH:mm", CultureInfo.InvariantCulture);
         public string SenderLine => IsMine ? "You" : string.IsNullOrWhiteSpace(Model.Sender.Nickname) ? Model.Sender.Username : Model.Sender.Nickname;
+        public string SenderName => string.IsNullOrWhiteSpace(Model.Sender.Nickname) ? Model.Sender.Username : Model.Sender.Nickname;
+        public string SenderInitial => InitialFor(SenderName);
         public string DisplayText => _owner.MessageDisplayText(Model);
         public bool ShowText => _poll is null && _media is null && !Model.IsVoice && !string.IsNullOrWhiteSpace(Model.Text);
 
@@ -2534,6 +2700,10 @@ public sealed class MainViewModel : INotifyPropertyChanged
         public void RefreshTheme()
         {
             OnPropertyChanged(nameof(BubbleBrush));
+            OnPropertyChanged(nameof(BubbleForegroundBrush));
+            OnPropertyChanged(nameof(BubbleMutedBrush));
+            OnPropertyChanged(nameof(BubbleAccentBrush));
+            OnPropertyChanged(nameof(BubbleBorderBrush));
             OnPropertyChanged(nameof(FileBadgeBrush));
         }
 

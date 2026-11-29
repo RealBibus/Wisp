@@ -80,6 +80,46 @@ public partial class MainWindow : Window
     private void OnRealtimeStatus(RealtimeStatus status, int attempt)
         => Dispatcher.UIThread.Post(() => ViewModel.SetRealtimeStatus(status, attempt));
 
+    // ---------- Custom title bar ----------
+
+    private void TitleBar_PointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        Control? source = e.Source as Control;
+        while (source is not null && source != this)
+        {
+            if (source is Button) return;
+            source = source.Parent as Control;
+        }
+        if (e.ClickCount == 2)
+        {
+            ToggleWindowState();
+            e.Handled = true;
+            return;
+        }
+        BeginMoveDrag(e);
+    }
+
+    private void MinimizeButton_Click(object? sender, RoutedEventArgs e)
+    {
+        WindowState = WindowState.Minimized;
+        e.Handled = true;
+    }
+
+    private void MaximizeButton_Click(object? sender, RoutedEventArgs e)
+    {
+        ToggleWindowState();
+        e.Handled = true;
+    }
+
+    private void CloseButton_Click(object? sender, RoutedEventArgs e)
+    {
+        Close();
+        e.Handled = true;
+    }
+
+    private void ToggleWindowState()
+        => WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+
     // ---------- Input ----------
 
     private void Window_KeyDown(object? sender, KeyEventArgs e)
@@ -87,6 +127,12 @@ public partial class MainWindow : Window
         if (e.Key != Key.Escape) return;
 
         MainViewModel vm = ViewModel;
+        if (vm.IsProfileOpen)
+        {
+            vm.CloseProfileCommand.Execute(null);
+            e.Handled = true;
+            return;
+        }
         if (vm.IsMediaPreviewOpen)
         {
             vm.CloseMediaPreviewCommand.Execute(null);

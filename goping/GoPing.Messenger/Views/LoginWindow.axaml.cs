@@ -3,6 +3,7 @@ using System.Text.RegularExpressions;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Media;
 using GoPing.Models;
 using GoPing.Services;
@@ -42,6 +43,29 @@ public partial class LoginWindow : Window
         };
         SignInButton.Click += async (_, _) => await SignInWithTokenAsync();
         GithubButton.Click += async (_, _) => await SignInWithGithubAsync();
+    }
+
+    private void TitleBar_PointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        Control? source = e.Source as Control;
+        while (source is not null && source != this)
+        {
+            if (source is Button) return;
+            source = source.Parent as Control;
+        }
+        BeginMoveDrag(e);
+    }
+
+    private void MinimizeButton_Click(object? sender, RoutedEventArgs e)
+    {
+        WindowState = WindowState.Minimized;
+        e.Handled = true;
+    }
+
+    private void CloseButton_Click(object? sender, RoutedEventArgs e)
+    {
+        Close();
+        e.Handled = true;
     }
 
     private async Task SignInWithTokenAsync()
