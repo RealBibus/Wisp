@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { ApiClient } from '../api';
 import type { PollDto } from '../types';
-import { Icon } from './Icon';
+import { Glyph } from './Icon';
 
 interface Props {
   api: ApiClient;
@@ -39,45 +39,23 @@ export function PollComposer({ api, chatId, onCreated, onError }: Props) {
 
   return (
     <>
-      <button className="composer-tool" title="Create poll" disabled={!chatId} onClick={() => setOpen(true)}>
-        <Icon name="poll" size={18} />
+      <button className={`wpf-composer-icon ${open ? 'selected' : ''}`} title="Create poll" disabled={!chatId} onClick={() => setOpen((value) => !value)}>
+        <Glyph code="\uE90A" size={16} />
       </button>
       {open && (
-        <div className="modal-backdrop" onMouseDown={() => setOpen(false)}>
-          <div className="poll-composer" onMouseDown={(e) => e.stopPropagation()}>
-            <header>
-              <b>New poll</b>
-              <button onClick={() => setOpen(false)} aria-label="Close"><Icon name="close" size={16} /></button>
-            </header>
-            <label className="field">
-              <span>Question</span>
-              <input value={question} onChange={(e) => setQuestion(e.target.value)} maxLength={500} />
-            </label>
-            <div className="field">
-              <span>Options</span>
-              {options.map((option, index) => (
-                <div className="row" key={index}>
-                  <input
-                    value={option}
-                    placeholder={`Option ${index + 1}`}
-                    maxLength={200}
-                    onChange={(e) => setOptions((items) => items.map((item, i) => i === index ? e.target.value : item))}
-                  />
-                  {options.length > 2 && (
-                    <button onClick={() => setOptions((items) => items.filter((_, i) => i !== index))}>✕</button>
-                  )}
-                </div>
-              ))}
-            </div>
-            <div className="row spaced">
-              <button
-                disabled={options.length >= 10}
-                onClick={() => setOptions((items) => [...items, ''])}
-              >
-                <Icon name="plus" size={15} /> Option
-              </button>
-              <button className="primary" disabled={busy} onClick={() => void create()}>Create poll</button>
-            </div>
+        <div className="wpf-poll-composer">
+          <div className="wpf-poll-label">Question</div>
+          <input className="wpf-field" value={question} onChange={(e) => setQuestion(e.target.value)} maxLength={500} />
+          <div className="wpf-poll-label">Options</div>
+          <textarea
+            className="wpf-field wpf-poll-options"
+            value={options.join('\n')}
+            onChange={(e) => setOptions(e.target.value.split('\n'))}
+            title="One option per line"
+          />
+          <div className="wpf-poll-actions">
+            <button className="wpf-primary" disabled={busy} onClick={() => void create()}>Create poll</button>
+            <button className="wpf-secondary" onClick={() => setOpen(false)}>Cancel</button>
           </div>
         </div>
       )}

@@ -1,7 +1,8 @@
+import { useEffect, useState } from 'react';
 import type { ApiClient } from '../api';
-import type { MessageDto, PollDto } from '../types';
+import type { ChatDto, MessageDto, PollDto } from '../types';
 import { formatClock, formatDuration, parseCallLog } from '../utils';
-import { Icon } from './Icon';
+import { Glyph } from './Icon';
 import { MediaMessage } from './MediaMessage';
 import { PollMessage } from './PollMessage';
 import { RichText } from './RichText';
@@ -11,6 +12,7 @@ interface Props {
   api: ApiClient;
   message: MessageDto;
   meId: string;
+  chats: ChatDto[];
   allowDeleteOthers: boolean;
   pollOverride?: PollDto;
   onOpenMedia: (url: string, fileName: string, kind: string) => void;
@@ -19,27 +21,86 @@ interface Props {
   onDelete: (message: MessageDto, forEveryone: boolean) => void;
   onPin: (message: MessageDto, scope: 'me' | 'chat', pinned: boolean) => void;
   onForward: (message: MessageDto) => void;
+  onForwardTo: (chatId: string) => void;
   onVoted: (poll: PollDto) => void;
+}
+
+type MenuView = 'main' | 'delete' | 'pin' | 'forward';
+
+function shorten(value: string | null | undefined, max: number): string {
+  const oneLine = (value || '').replace(/[\r\n]/g, ' ').trim();
+  return oneLine.length <= max ? oneLine : `${oneLine.slice(0, max - 1)}…`;
+}
+
+function replyPreview(text: string | null | undefined): string {
+  const value = (text || '').trimStart();
+  if (!value.startsWith('{')) return text || '';
+  if (value.includes('durationSec') && (value.includes('path') || value.includes('url'))) return 'Voice message';
+  if (value.includes('status') && value.includes('durationSec')) return 'Call';
+  if (value.includes('pollId') || value.includes('question')) return 'Poll';
+  if (value.includes('sizeBytes') && value.includes('fileName')) return 'Attachment';
+  return text || '';
 }
 
 export function MessageView(props: Props) {
   const { api, message, meId } = props;
   const own = message.sender?.id === meId;
   const special = message.kind !== 'text';
+  const [menu, setMenu] = useState<{ x: number; y: number; view: MenuView } | null>(null);
+
+  useEffect(() => {
+    if (!menu) return;
+    const close = () => setMenu(null);
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') close(); };
+    window.addEventListener('mousedown', close);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', close);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [menu]);
+
+  const senderName = message.sender?.nickname || message.sender?.username || '?';
+  const status = message.status === 'sending' ? 'Sending…'
+    : message.status === 'read' ? 'Read'
+      : message.status === 'sent' ? 'Sent' : '';
 
   return (
-    <div className={`message-row ${own ? 'own' : ''}`}>
-      <div className="message-bubble">
+    <div
+      className={`wpf-message-row ${own ? 'own' : ''}`}
+      title="Right-click for actions"
+      onContextMenu={(event) => {
+        event.preventDefault();
+        setMenu({ x: Math.min(event.clientX, window.innerWidth - 248), y: Math.min(event.clientY, window.innerHeight - 200), view: 'main' });
+      }}
+    >
+      {!own && (
+        <div className="wpf-message-sender">
+          <span className="message-avatar">
+            {message.sender?.avatarUrl
+              ? <img src={api.mediaUrl(message.sender.avatarUrl)} alt="" />
+              : (senderName[0] || '?').toUpperCase()}
+          </span>
+          <span>{senderName}</span>
+        </div>
+      )}
+      <div className={`wpf-message-bubble ${message.pinScope ? 'pinned' : ''}`}>
         {message.forwardedFromSenderNickname && (
-          <div className="forwarded-label">Forwarded from {message.forwardedFromSenderNickname}</div>
-        )}
-        {message.replyTo && (
-          <div className="reply-preview">
-            <b>{message.replyTo.senderNickname || 'Reply'}</b>
-            <RichText text={message.replyTo.text || 'Attachment'} />
+          <div className="wpf-forward-card">
+            <div className="wpf-forward-header">
+              <Glyph code="\uE8C2" size={11} />
+              <b>Forwarded from {message.forwardedFromSenderNickname}</b>
+            </div>
+            <div className="wpf-forward-text">{shorten(replyPreview(message.forwardedFromText), 140)}</div>
           </div>
         )}
-        <div className="message-content">
+        {message.replyTo && (
+          <div className="wpf-reply-quote">
+            <b>{message.replyTo.senderNickname || 'Reply'}</b>
+            <div>{shorten(replyPreview(message.replyTo.text), 120)}</div>
+          </div>
+        )}
+        <div className="wpf-message-content">
           {message.kind === 'voice' && <VoiceMessage api={api} message={message} />}
           {(message.kind === 'photo' || message.kind === 'video' || message.kind === 'file')
             && <MediaMessage api={api} message={message} onOpen={props.onOpenMedia} />}
@@ -48,41 +109,99 @@ export function MessageView(props: Props) {
           {message.kind === 'call' && <CallLog message={message} />}
           {!special && <RichText text={message.text || ''} />}
         </div>
-        <div className="message-meta">
-          <span>{formatClock(message.createdAt)}</span>
-          {message.editedAt && <span>· edited</span>}
-          {own && <span>· {message.status === 'read' ? 'read' : 'sent'}</span>}
-          {message.pinScope && <span>· pinned</span>}
+        <div className="wpf-message-footer">
+          {message.pinScope && (
+            <Glyph
+              code="\uE718"
+              size={10}
+              className="pin-glyph"
+              title={message.pinScope === 'chat' ? 'Pinned for both of you' : 'Pinned for you'}
+            />
+          )}
+          <span className="wpf-message-time">
+            {formatClock(message.createdAt)}{message.editedAt ? ' edited' : ''}
+          </span>
+          {own && status && <span className="wpf-message-status">  {status}</span>}
         </div>
       </div>
 
-      <div className="message-actions">
-        <button title="Reply" onClick={() => props.onReply(message)}><Icon name="reply" size={15} /></button>
-        <button title="Copy text" onClick={() => void navigator.clipboard?.writeText(message.text)}><Icon name="copy" size={15} /></button>
-        {!special && own && <button title="Edit" onClick={() => props.onEdit(message)}><Icon name="edit" size={15} /></button>}
-        <button title="Forward" onClick={() => props.onForward(message)}><Icon name="forward" size={15} /></button>
-        <button
-          title={message.pinScope ? 'Unpin' : 'Pin'}
-          onClick={() => props.onPin(message, message.pinScope || 'chat', !message.pinScope)}
+      {menu && (
+        <div
+          className="wpf-message-actions"
+          style={{ left: menu.x, top: menu.y }}
+          onMouseDown={(event) => event.stopPropagation()}
         >
-          <Icon name="pin" size={15} />
-        </button>
-        {(own || props.allowDeleteOthers) && (
-          <button title="Delete for everyone" onClick={() => props.onDelete(message, true)}><Icon name="trash" size={15} /></button>
-        )}
-        <button title="Delete for me" onClick={() => props.onDelete(message, false)}><Icon name="close" size={15} /></button>
-      </div>
+          <div className="wpf-message-actions-head">
+            <span>{menu.view === 'main' ? 'MESSAGE ACTIONS' : menu.view === 'delete' ? 'DELETE MESSAGE' : menu.view === 'pin' ? 'PIN MESSAGE' : 'FORWARD MESSAGE'}</span>
+            <button className="wpf-popup-icon" onClick={() => setMenu(null)}><Glyph code="\uE8BB" size={12} /></button>
+          </div>
+          <div className="wpf-message-actions-separator" />
+          {menu.view === 'main' && (
+            <>
+              <Action code="\uE8CA" label="Reply" onClick={() => { props.onReply(message); setMenu(null); }} />
+              {own && !special && <Action code="\uE70F" label="Edit" onClick={() => { props.onEdit(message); setMenu(null); }} />}
+              <Action code="\uE72A" label="Forward" onClick={() => setMenu({ ...menu, view: 'forward' })} />
+              <Action code="\uE718" label="Pin" onClick={() => setMenu({ ...menu, view: 'pin' })} />
+              <Action code="\uE74D" label="Delete" danger onClick={() => setMenu({ ...menu, view: 'delete' })} />
+            </>
+          )}
+          {menu.view === 'delete' && (
+            <>
+              <Action code="\uE74D" label="Delete for me" onClick={() => { props.onDelete(message, false); setMenu(null); }} />
+              {(own || props.allowDeleteOthers) && (
+                <Action code="\uE74D" label="Delete for everyone" danger onClick={() => { props.onDelete(message, true); setMenu(null); }} />
+              )}
+              <Action code="\uE72B" label="Back" onClick={() => setMenu({ ...menu, view: 'main' })} />
+            </>
+          )}
+          {menu.view === 'pin' && (
+            <>
+              <Action code="\uE718" label="Pin for me" onClick={() => { props.onPin(message, 'me', true); setMenu(null); }} />
+              <Action code="\uE718" label="Pin for me and peer" onClick={() => { props.onPin(message, 'chat', true); setMenu(null); }} />
+              <Action code="\uE77A" label={message.pinScope === 'chat' ? 'Remove shared pin' : 'Remove my pin'} onClick={() => { props.onPin(message, message.pinScope || 'me', false); setMenu(null); }} />
+              <Action code="\uE72B" label="Back" onClick={() => setMenu({ ...menu, view: 'main' })} />
+            </>
+          )}
+          {menu.view === 'forward' && (
+            <>
+              <div className="wpf-forward-hint">Select chat</div>
+              <div className="wpf-forward-list">
+                {props.chats.map((chat) => (
+                  <button key={chat.id} onClick={() => { props.onForwardTo(chat.id); setMenu(null); }}>
+                    {chat.title || chat.username || 'Chat'}
+                  </button>
+                ))}
+              </div>
+              <Action code="\uE72B" label="Back" onClick={() => setMenu({ ...menu, view: 'main' })} />
+            </>
+          )}
+        </div>
+      )}
     </div>
+  );
+}
+
+function Action({ code, label, onClick, danger }: { code: string; label: string; onClick: () => void; danger?: boolean }) {
+  return (
+    <button className={`wpf-message-action ${danger ? 'danger' : ''}`} onClick={onClick}>
+      <Glyph code={code} size={14} />
+      <span>{label}</span>
+    </button>
   );
 }
 
 function CallLog({ message }: { message: MessageDto }) {
   const call = parseCallLog(message);
-  const duration = call.durationSec ? ` · ${formatDuration(call.durationSec)}` : '';
-  const text = call.status === 'missed' || call.status === 'cancelled'
-    ? `Missed call${duration}`
-    : call.status === 'declined'
-      ? 'Call declined'
-      : `Call ended${duration}`;
-  return <span className="call-log"><Icon name="phone" size={14} /> {text}</span>;
+  const who = message.sender?.nickname || message.sender?.username || 'Someone';
+  const missed = call.status === 'missed' || call.status === 'cancelled';
+  const title = missed ? 'Missed call' : call.status === 'declined' ? 'Call declined' : 'Call ended';
+  const subtitle = missed ? `From ${who}`
+    : call.status === 'declined' ? `By ${who}`
+      : call.durationSec ? `Duration ${formatDuration(call.durationSec)}` : `With ${who}`;
+  return (
+    <div className={`wpf-call-log ${missed ? 'missed' : ''}`}>
+      <span className="call-log-icon"><Glyph code="\uE717" size={16} /></span>
+      <span className="call-log-copy"><b>{title}</b><small>{subtitle}</small></span>
+    </div>
+  );
 }

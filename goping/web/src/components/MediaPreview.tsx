@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
-import { downloadFile } from '../utils';
-import { Icon } from './Icon';
+import { useEffect, useRef, useState } from 'react';
+import { downloadFile, formatDuration } from '../utils';
+import { Glyph } from './Icon';
 
 interface Props {
   url: string;
@@ -10,29 +10,110 @@ interface Props {
 }
 
 export function MediaPreview({ url, fileName, kind, onClose }: Props) {
+  const videoRef = useRef<HTMLVideoElement>(null);
   const [error, setError] = useState('');
+  const [status, setStatus] = useState('');
+  const [playing, setPlaying] = useState(false);
+  const [position, setPosition] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [volume, setVolume] = useState(1);
+
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose(); };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
 
+  const save = async () => {
+    setStatus(`Downloading ${fileName}`);
+    try {
+      await downloadFile(url, fileName);
+      setStatus(`Saved to ${fileName}`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      setStatus('');
+    }
+  };
+
+  const toggle = () => {
+    const video = videoRef.current;
+    if (!video) return;
+    if (video.paused) void video.play();
+    else video.pause();
+  };
+
+  const seek = (value: number) => {
+    const video = videoRef.current;
+    if (!video || !Number.isFinite(video.duration)) return;
+    video.currentTime = (value / 1000) * video.duration;
+    setPosition(video.currentTime);
+  };
+
   return (
-    <div className="modal-backdrop preview-backdrop" onMouseDown={onClose}>
+    <div className="preview-backdrop" onMouseDown={onClose}>
       <div className="media-preview" onMouseDown={(e) => e.stopPropagation()}>
-        <header>
-          <span>{fileName}</span>
-          <div className="row">
-            <button className="secondary" onClick={() => void downloadFile(url, fileName).catch((e) => setError(String(e)))}>
-              Save as
-            </button>
-            <button onClick={onClose} aria-label="Close"><Icon name="close" size={17} /></button>
+        <div className="preview-top">
+          <div className="preview-copy">
+            <div className="preview-name">{fileName}</div>
+            <div className="preview-status">{status || `Preview · ${kind}`}</div>
           </div>
-        </header>
-        {kind === 'video'
-          ? <video src={url} controls autoPlay />
-          : <img src={url} alt={fileName} />}
-        {error && <div className="error-box">{error}</div>}
+          <div className="preview-top-actions">
+            <button className="wpf-secondary" title="Save as" onClick={() => void save()}>Open folder</button>
+            <button className="wpf-ghost" onClick={onClose}>Close</button>
+          </div>
+        </div>
+
+        <div className="preview-stage" onMouseDown={onClose}>
+          {kind === 'video' ? (
+            <video
+              ref={videoRef}
+              src={url}
+              autoPlay
+              onPlay={() => setPlaying(true)}
+              onPause={() => setPlaying(false)}
+              onLoadedMetadata={(e) => setDuration(e.currentTarget.duration || 0)}
+              onTimeUpdate={(e) => setPosition(e.currentTarget.currentTime || 0)}
+            />
+          ) : (
+            <img src={url} alt={fileName} />
+          )}
+          {error && <div className="preview-error">{error}</div>}
+        </div>
+
+        {kind === 'video' && (
+          <div className="preview-video-controls" onMouseDown={(e) => e.stopPropagation()}>
+            <button className="preview-play" title={playing ? 'Pause' : 'Play'} onClick={toggle}>
+              <Glyph code={playing ? '\u2759\u2759' : '\u25B6'} size={12} />
+            </button>
+            <span className="preview-position">
+              {formatDuration(position)} / {formatDuration(duration)}
+            </span>
+            <input
+              className="preview-seek"
+              type="range"
+              min={0}
+              max={1000}
+              value={duration > 0 ? Math.round(position / duration * 1000) : 0}
+              onChange={(e) => seek(Number(e.target.value))}
+            />
+            <span className="preview-volume-label">Volume</span>
+            <input
+              className="preview-volume"
+              type="range"
+              min={0}
+              max={1}
+              step={0.01}
+              value={volume}
+              onChange={(e) => {
+                const value = Number(e.target.value);
+                setVolume(value);
+                if (videoRef.current) videoRef.current.volume = value;
+              }}
+            />
+          </div>
+        )}
+
+        {kind !== 'video' && <div className="preview-hint">Esc or click outside to close</div>}
       </div>
     </div>
   );

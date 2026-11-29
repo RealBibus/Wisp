@@ -2,6 +2,19 @@ import type { WsEvent } from './types';
 
 export type CallPhase = 'idle' | 'incoming' | 'outgoing' | 'connecting' | 'active';
 
+export interface CallStats {
+  rttMs?: number;
+  jitterMs?: number;
+  packetsLost?: number;
+  packetsReceived?: number;
+  history: Array<{ jitter: number; rtt?: number }>;
+}
+
+export interface ScreenShareOptions {
+  quality: string;
+  fps: number;
+}
+
 export interface CallState {
   phase: CallPhase;
   callId?: string;
@@ -43,8 +56,11 @@ export class CallManager {
   private onLocal: (stream: MediaStream | null) => void;
   private onRemote: (stream: MediaStream | null) => void;
   private log: (message: string) => void;
+  private onStats?: (stats: CallStats) => void;
 
   private pc: RTCPeerConnection | null = null;
+  private statsTimer: number | null = null;
+  private statsHistory: Array<{ jitter: number; rtt?: number }> = [];
   private pcPromise: Promise<RTCPeerConnection> | null = null;
   private localStream: MediaStream | null = null;
   private displayStream: MediaStream | null = null;
@@ -63,6 +79,7 @@ export class CallManager {
     onLocal: (stream: MediaStream | null) => void,
     onRemote: (stream: MediaStream | null) => void,
     log: (message: string) => void = () => {},
+    onStats?: (stats: CallStats) => void,
   ) {
     this.send = send;
     this.rtcConfig = rtcConfig;
@@ -70,6 +87,7 @@ export class CallManager {
     this.onLocal = onLocal;
     this.onRemote = onRemote;
     this.log = log;
+    this.onStats = onStats;
   }
 
   snapshot(): CallState {
@@ -124,9 +142,13 @@ export class CallManager {
     };
     pc.onconnectionstatechange = () => {
       this.log('call connection: ' + pc.connectionState);
-      if (pc.connectionState === 'connected') this.publish({ phase: 'active', error: undefined });
+      if (pc.connectionState === 'connected') {
+        this.publish({ phase: 'active', error: undefined });
+        this.startStats(pc);
+      }
       if (pc.connectionState === 'failed') {
         this.publish({ error: 'Connection failed.' });
+        this.stopStats();
       }
     };
     this.pc = pc;
@@ -135,6 +157,59 @@ export class CallManager {
     }
     this.pendingIce = [];
     return pc;
+  }
+
+  private startStats(pc: RTCPeerConnection): void {
+    if (this.statsTimer !== null || !this.onStats) return;
+    void this.pollStats(pc);
+    this.statsTimer = window.setInterval(() => void this.pollStats(pc), 2000);
+  }
+
+  private stopStats(): void {
+    if (this.statsTimer !== null) window.clearInterval(this.statsTimer);
+    this.statsTimer = null;
+    this.statsHistory = [];
+  }
+
+  private async pollStats(pc: RTCPeerConnection): Promise<void> {
+    if (!this.onStats || pc.connectionState !== 'connected') return;
+    try {
+      const report = await pc.getStats();
+      let rttMs: number | undefined;
+      let jitterMs: number | undefined;
+      let packetsLost: number | undefined;
+      let packetsReceived: number | undefined;
+      report.forEach((raw) => {
+        const stat = raw as unknown as Record<string, unknown>;
+        const type = String(stat.type || '');
+        if (type === 'candidate-pair' && (stat.selected || stat.nominated)) {
+          const value = Number(stat.currentRoundTripTime ?? stat.roundTripTime);
+          if (Number.isFinite(value)) rttMs = Math.round(value * 1000);
+        }
+        if (type === 'remote-inbound-rtp' && String(stat.kind || '') === 'audio') {
+          const value = Number(stat.roundTripTime);
+          if (Number.isFinite(value)) rttMs = Math.round(value * 1000);
+        }
+        if (type === 'inbound-rtp' && String(stat.kind || '') === 'audio') {
+          const jitter = Number(stat.jitter);
+          if (Number.isFinite(jitter)) jitterMs = jitter * 1000;
+          const lost = Number(stat.packetsLost);
+          if (Number.isFinite(lost)) packetsLost = lost;
+          const received = Number(stat.packetsReceived);
+          if (Number.isFinite(received)) packetsReceived = received;
+        }
+      });
+      this.statsHistory = [...this.statsHistory, { jitter: jitterMs ?? 0, rtt: rttMs }].slice(-15);
+      this.onStats({
+        rttMs,
+        jitterMs,
+        packetsLost,
+        packetsReceived,
+        history: [...this.statsHistory],
+      });
+    } catch {
+      // Stats are best-effort; a failed poll must not affect the call.
+    }
   }
 
   private signal(kind: string, data: unknown): void {
@@ -234,7 +309,7 @@ export class CallManager {
     this.publish({ deafened });
   }
 
-  async toggleScreenShare(): Promise<void> {
+  async toggleScreenShare(options?: ScreenShareOptions): Promise<void> {
     if (this.state.screenSharing) {
       this.stopScreenShare();
       return;
@@ -245,7 +320,23 @@ export class CallManager {
       return;
     }
     try {
-      const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+      let constraints: DisplayMediaStreamOptions = { video: true, audio: false };
+      if (options) {
+        const width = options.quality === 'Standard' ? 960
+          : options.quality === 'High' ? 1280
+            : options.quality === 'FullHD' ? 1920 : 1600;
+        const height = Math.round(width * 9 / 16);
+        const fps = Math.max(30, Math.min(60, options.fps || 30));
+        constraints = {
+          video: {
+            frameRate: { ideal: fps },
+            width: { ideal: width },
+            height: { ideal: height },
+          },
+          audio: false,
+        };
+      }
+      const stream = await navigator.mediaDevices.getDisplayMedia(constraints);
       const track = stream.getVideoTracks()[0];
       const sender = this.pc.getSenders().find((item) => item.track?.kind === 'video');
       if (sender && track) await sender.replaceTrack(track);
@@ -369,6 +460,7 @@ export class CallManager {
   }
 
   cleanup(): void {
+    this.stopStats();
     this.acceptSent = false;
     this.pendingIce = [];
     this.pendingRemote = null;

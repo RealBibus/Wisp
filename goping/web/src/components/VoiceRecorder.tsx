@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Icon } from './Icon';
+import { Glyph } from './Icon';
 
 interface Props {
   maxSeconds: number;
@@ -113,8 +113,7 @@ export function VoiceRecorder({ maxSeconds, disabled, onSend }: Props) {
       startedAt.current = Date.now();
       setRecording(true);
       tickTimer.current = window.setInterval(() => {
-        const value = (Date.now() - startedAt.current) / 1000;
-        setSeconds(value);
+        setSeconds((Date.now() - startedAt.current) / 1000);
       }, 100);
       maxTimer.current = window.setTimeout(() => stop(), Math.max(1, maxSeconds) * 1000);
       startLevels();
@@ -133,28 +132,40 @@ export function VoiceRecorder({ maxSeconds, disabled, onSend }: Props) {
     stop();
   };
 
-  return (
-    <div className="voice-recorder">
-      {recording && (
-        <div className="record-wave" aria-hidden="true">
-          {bands.map((value, index) => (
-            <span key={index} style={{ height: `${4 + value * 24}px` }} />
-          ))}
-        </div>
-      )}
-      {recording && <span className="record-time">{Math.floor(seconds / 60)}:{String(Math.floor(seconds % 60)).padStart(2, '0')}</span>}
-      {recording ? (
-        <>
-          <button className="record-stop" onClick={stop} title="Send voice message">
-            <Icon name="send" size={14} /> Send
-          </button>
-          <button className="record-cancel" onClick={cancel} title="Cancel recording"><Icon name="close" size={16} /></button>
-        </>
-      ) : (
-        <button className="record-start" disabled={disabled} onClick={() => void start()} title="Record voice message">
-          <Icon name="mic" size={19} />
+  if (!recording) {
+    return (
+      <div className="wpf-voice-recorder">
+        <button
+          className="wpf-composer-icon voice-record-button"
+          disabled={disabled}
+          onClick={() => void start()}
+          title="Hold to record a voice message"
+        >
+          <Glyph code="\uE720" size={16} />
         </button>
-      )}
+        {error && <span className="voice-error">{error}</span>}
+      </div>
+    );
+  }
+
+  return (
+    <div className="wpf-voice-recorder recording">
+      <div className="voice-recording-panel">
+        <span className="recording-dot" />
+        <span className="recording-time">{Math.floor(seconds / 60)}:{String(Math.floor(seconds % 60)).padStart(2, '0')}</span>
+        <span className="recording-wave">
+          {bands.map((value, index) => (
+            <span key={index} style={{ height: `${4 + value * 18}px` }} />
+          ))}
+        </span>
+        <span className="recording-hint">Release to send</span>
+      </div>
+      <button className="wpf-composer-icon voice-cancel-button" onClick={cancel} title="Cancel recording">
+        <Glyph code="\uE711" size={16} />
+      </button>
+      <button className="wpf-composer-icon voice-stop-button" onClick={stop} title="Stop and send">
+        <Glyph code="\uE73E" size={16} />
+      </button>
       {error && <span className="voice-error">{error}</span>}
     </div>
   );
