@@ -1,6 +1,6 @@
 # GoPing
 
-GoPing is a local messenger with a Windows WPF client and a Spring Boot REST server. You run the server yourself and connect over LAN or VPN. Messages are stored encrypted with GOST R 34.12-2015 (Kuznyechik) in CTR mode plus HMAC-SHA256.
+GoPing is a local messenger with a cross-platform Avalonia desktop client and a Spring Boot REST server. You run the server yourself and connect over LAN or VPN. Messages are stored encrypted with GOST R 34.12-2015 (Kuznyechik) in CTR mode plus HMAC-SHA256.
 
 ## 1.0.2
 
@@ -15,7 +15,7 @@ Adds polls, media uploads, live limits, server-side unread counts, an admin pane
 
 ```
 server/            Java 21, Spring Boot, SQLite, REST and WebSocket
-GoPing.Messenger/  Windows WPF client
+GoPing.Messenger/  cross-platform Avalonia client (Windows, macOS, Linux)
 installer/         Inno Setup installer and release scripts
 ```
 

@@ -1,0 +1,81 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="GoPing.LoginWindow"
+        Title="GoPing — Sign in"
+        Width="480" Height="560"
+        MinWidth="420" MinHeight="500"
+        WindowStartupLocation="CenterScreen"
+        Background="{DynamicResource BgBrush}"
+        Foreground="{DynamicResource TextBrush}">
+    <Window.Styles>
+        <Style Selector="TextBlock.heading">
+            <Setter Property="FontSize" Value="26" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
+        <Style Selector="TextBlock.sub">
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="Foreground" Value="{DynamicResource MutedBrush}" />
+        </Style>
+        <Style Selector="Button.primary">
+            <Setter Property="Background" Value="{DynamicResource AccentBrush}" />
+            <Setter Property="Foreground" Value="White" />
+            <Setter Property="CornerRadius" Value="10" />
+            <Setter Property="Height" Value="42" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="Cursor" Value="Hand" />
+        </Style>
+        <Style Selector="Button.secondary">
+            <Setter Property="Background" Value="{DynamicResource SurfaceBrush}" />
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="10" />
+            <Setter Property="Height" Value="42" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="Cursor" Value="Hand" />
+        </Style>
+        <Style Selector="TextBox.field">
+            <Setter Property="Background" Value="{DynamicResource SurfaceBrush}" />
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="10" />
+            <Setter Property="Height" Value="42" />
+            <Setter Property="Padding" Value="12,9" />
+            <Setter Property="FontSize" Value="14" />
+        </Style>
+    </Window.Styles>
+
+    <Border Padding="36,30">
+        <StackPanel Spacing="18">
+            <StackPanel Spacing="4">
+                <TextBlock Classes="heading" Text="GoPing" />
+                <TextBlock Classes="sub" Text="A local messenger for you and your friends." />
+            </StackPanel>
+
+            <Button Name="GithubButton" Classes="primary" Content="Continue with GitHub" />
+
+            <Grid Height="1" Background="{DynamicResource BorderBrush}" Margin="0,4">
+                <TextBlock Text="or use a server token" FontSize="12"
+                           Foreground="{DynamicResource MutedBrush}"
+                           Background="{DynamicResource BgBrush}"
+                           HorizontalAlignment="Center" Padding="10,0" />
+            </Grid>
+
+            <StackPanel Spacing="8">
+                <TextBlock Text="Server token" FontSize="12" Foreground="{DynamicResource MutedBrush}" />
+                <TextBox Name="TokenBox" Classes="field" MaxLength="19"
+                         Watermark="GOPING-XXXXXXXXXXXX" FontFamily="Consolas,monospace" />
+            </StackPanel>
+
+            <Button Name="SignInButton" Classes="secondary" Content="Sign in with token" />
+            <TextBlock Name="StatusText" MinHeight="38" TextWrapping="Wrap"
+                       FontSize="13" Foreground="{DynamicResource MutedBrush}" />
+
+            <TextBlock Classes="sub" TextWrapping="Wrap" Margin="0,18,0,0"
+                       Text="Sign in with GitHub or ask the server owner for a personal access token." />
+        </StackPanel>
+    </Border>
+</Window>

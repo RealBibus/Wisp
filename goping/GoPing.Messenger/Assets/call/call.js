@@ -6,12 +6,19 @@
 
   function fire(name, arg) {
     const b = bridge();
-    if (!b || typeof b[name] !== 'function') return;
-    try {
-      const result = b[name](arg);
-      if (result && typeof result.catch === 'function') result.catch(() => {});
-    } catch (_) {
-      // Мост может быть ещё не готов во время навигации.
+    if (b && typeof b[name] === 'function') {
+      try {
+        const result = b[name](arg);
+        if (result && typeof result.catch === 'function') result.catch(() => {});
+        return;
+      } catch (_) {
+        // Мост может быть ещё не готов во время навигации.
+      }
+    }
+    if (typeof window.invokeCSharpAction === 'function') {
+      try {
+        window.invokeCSharpAction(JSON.stringify({ channel: name, value: arg }));
+      } catch (_) { }
     }
   }
 
@@ -552,18 +559,21 @@
     });
   });
 
-  if (window.chrome && window.chrome.webview) {
-    window.chrome.webview.addEventListener('message', (ev) => {
-      try {
-        let msg = ev.data;
-        if (typeof msg === 'string') { try { msg = JSON.parse(msg); } catch (_) { return; } }
-        if (!msg) return;
-        if (msg.type === 'screenFrame' && msg.dataUrl) {
-          window.gopingCall.pushScreenFrame(msg.dataUrl);
-        }
-      } catch (_) {}
-    });
+  function receiveHostMessage(data) {
+    try {
+      let msg = data;
+      if (typeof msg === 'string') { try { msg = JSON.parse(msg); } catch (_) { return; } }
+      if (!msg) return;
+      if (msg.type === 'screenFrame' && msg.dataUrl && window.gopingCall) {
+        window.gopingCall.pushScreenFrame(msg.dataUrl);
+      }
+    } catch (_) {}
   }
+
+  if (window.chrome && window.chrome.webview) {
+    window.chrome.webview.addEventListener('message', (ev) => receiveHostMessage(ev.data));
+  }
+  window.addEventListener('message', (ev) => receiveHostMessage(ev.data));
 
   window.gopingCall = {
     prepare(politeFlag, iceConfigJson) {

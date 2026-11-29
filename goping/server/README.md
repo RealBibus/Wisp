@@ -109,7 +109,7 @@ Invoke-RestMethod -Method Delete `
 ## GitHub OAuth
 
 1. Create an OAuth App in GitHub developer settings.
-2. Set the callback URL to `http://localhost:8080/api/v1/auth/github/callback`.
+2. In GitHub, register the **exact** value of `GITHUB_CALLBACK_URL` from `.env` (no trailing slash). For local development it is `http://localhost:8080/api/v1/auth/github/callback`; for the currently configured server it is `http://26.68.224.240:8080/api/v1/auth/github/callback`. This must be the server callback, not the web SPA origin.
 3. Set `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` in `.env`.
 4. The client calls `/auth/github/start`, opens the returned URL, then polls `/auth/github/poll` until the login is ready.
 

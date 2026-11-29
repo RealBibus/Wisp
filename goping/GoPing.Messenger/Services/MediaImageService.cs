@@ -3,24 +3,20 @@ using System.IO;
 using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
-using System.Windows.Media;
-using System.Windows.Media.Imaging;
+using Avalonia.Media.Imaging;
 
 namespace GoPing.Services;
 
 /// <summary>
-/// Downloads chat media and turns it into a WPF-friendly bitmap. Loading bytes
-/// through a stream (instead of binding Image.Source directly to a remote Uri)
-/// works for WebP, JPEG and PNG on every supported Windows build.
+/// Downloads chat media, caches the bytes and decodes images into Avalonia bitmaps.
+/// Files already saved by the user are reused instead of being downloaded again.
 /// </summary>
 public sealed class MediaImageService
 {
     private const int MaxCachedImages = 96;
 
-    // Large uploads are now allowed up to 500 MB, so downloads need room to finish.
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromMinutes(15) };
 
-    /// <summary>All media saved by the user ends up in Downloads\GoPing Desktop.</summary>
     public static string DownloadsDirectory
     {
         get
@@ -34,20 +30,18 @@ public sealed class MediaImageService
     }
 
     private readonly ConcurrentDictionary<string, byte[]> _bytes = new();
-    private readonly ConcurrentDictionary<string, BitmapImage> _images = new();
+    private readonly ConcurrentDictionary<string, Bitmap> _images = new();
 
-    /// <summary>Returns a frozen bitmap that is safe to use from any UI element.</summary>
-    public async Task<BitmapImage?> LoadAsync(string url, int maxDimension = 1920, CancellationToken ct = default)
+    public async Task<Bitmap?> LoadAsync(string url, int maxDimension = 1920, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(url)) return null;
-
         string key = $"{url}|{Math.Max(1, maxDimension)}";
-        if (_images.TryGetValue(key, out BitmapImage? cached)) return cached;
+        if (_images.TryGetValue(key, out Bitmap? cached)) return cached;
 
         byte[]? bytes = await DownloadAsync(url, ct).ConfigureAwait(true);
         if (bytes is null || bytes.Length == 0) return null;
 
-        BitmapImage? image = Decode(bytes, Math.Max(1, maxDimension));
+        Bitmap? image = Decode(bytes);
         if (image is not null)
         {
             TrimCacheIfNeeded();
@@ -56,7 +50,6 @@ public sealed class MediaImageService
         return image;
     }
 
-    /// <summary>Returns the original bytes, used by thumbnails and voice playback.</summary>
     public Task<byte[]> DownloadAsync(string url, CancellationToken ct = default)
         => DownloadAsync(url, null, ct);
 
@@ -105,10 +98,6 @@ public sealed class MediaImageService
         }
     }
 
-    /// <summary>
-    /// Returns a previously saved local copy for this URL, so opening the same
-    /// media twice never downloads it again.
-    /// </summary>
     public string? TryGetCachedFilePath(string url, string fileName)
     {
         if (string.IsNullOrWhiteSpace(url)) return null;
@@ -132,11 +121,6 @@ public sealed class MediaImageService
         }
     }
 
-    /// <summary>
-    /// Streams a media file straight into Downloads\GoPing Desktop and reports
-    /// progress. A temporary .part file is used so a failed transfer never leaves
-    /// a truncated media file behind.
-    /// </summary>
     public async Task<string> DownloadToFileAsync(
         string url, string fileName, IProgress<double>? progress = null, CancellationToken ct = default)
     {
@@ -183,26 +167,12 @@ public sealed class MediaImageService
         return target;
     }
 
-    private static string SafeSavedName(string fileName)
-    {
-        string safe = MediaCompressionService.SafeFileName(
-            string.IsNullOrWhiteSpace(fileName) ? "media" : fileName);
-        return string.IsNullOrWhiteSpace(Path.GetExtension(safe)) ? safe + ".bin" : safe;
-    }
-
-    private static string CacheKey(string url)
-    {
-        byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(url));
-        return Convert.ToHexString(hash)[..32];
-    }
-
-    /// <summary>Decodes a media file that was already saved into Downloads\GoPing Desktop.</summary>
-    public async Task<BitmapImage?> LoadFromFileAsync(string path, int maxDimension = 1920, CancellationToken ct = default)
+    public async Task<Bitmap?> LoadFromFileAsync(string path, int maxDimension = 1920, CancellationToken ct = default)
     {
         try
         {
             byte[] bytes = await File.ReadAllBytesAsync(path, ct).ConfigureAwait(false);
-            return Decode(bytes, Math.Max(1, maxDimension));
+            return Decode(bytes);
         }
         catch
         {
@@ -216,57 +186,21 @@ public sealed class MediaImageService
         _images.Clear();
     }
 
-    private void TrimCacheIfNeeded()
+    private static string SafeSavedName(string fileName)
     {
-        if (_images.Count < MaxCachedImages && _bytes.Count < MaxCachedImages) return;
-        _images.Clear();
-        _bytes.Clear();
+        string safe = MediaCompressionService.SafeFileName(
+            string.IsNullOrWhiteSpace(fileName) ? "media" : fileName);
+        return string.IsNullOrWhiteSpace(Path.GetExtension(safe)) ? safe + ".bin" : safe;
     }
 
-    private static BitmapImage? Decode(byte[] bytes, int maxDimension)
+    private static string CacheKey(string url)
+        => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(url)))[..32];
+
+    private static Bitmap? Decode(byte[] bytes)
     {
         try
         {
-            byte[] displayBytes = bytes;
-            bool isGif = bytes.Length > 3 && bytes[0] == (byte)'G' && bytes[1] == (byte)'I' && bytes[2] == (byte)'F';
-
-            if (!isGif)
-            {
-                bool isPng = bytes.Length > 4 && bytes[0] == 0x89 && bytes[1] == (byte)'P'
-                    && bytes[2] == (byte)'N' && bytes[3] == (byte)'G';
-
-                using var source = new MemoryStream(bytes, writable: false);
-                BitmapFrame frame = BitmapFrame.Create(
-                    source, BitmapCreateOptions.IgnoreColorProfile, BitmapCacheOption.OnLoad);
-
-                int orientation = ReadOrientation(frame.Metadata as BitmapMetadata);
-                double scale = Math.Min(1.0,
-                    (double)maxDimension / Math.Max(frame.PixelWidth, frame.PixelHeight));
-
-                if (orientation > 1 || scale < 1.0)
-                {
-                    var group = new TransformGroup();
-                    AddOrientation(group, orientation);
-                    if (scale < 1.0) group.Children.Add(new ScaleTransform(scale, scale));
-
-                    var transformed = new TransformedBitmap(frame, group);
-                    BitmapEncoder encoder = isPng
-                        ? new PngBitmapEncoder()
-                        : new JpegBitmapEncoder { QualityLevel = 88 };
-                    encoder.Frames.Add(BitmapFrame.Create(transformed));
-                    using var output = new MemoryStream();
-                    encoder.Save(output);
-                    displayBytes = output.ToArray();
-                }
-            }
-
-            var bitmap = new BitmapImage();
-            bitmap.BeginInit();
-            bitmap.CacheOption = BitmapCacheOption.OnLoad;
-            bitmap.StreamSource = new MemoryStream(displayBytes, writable: false);
-            bitmap.EndInit();
-            bitmap.Freeze();
-            return bitmap;
+            return new Bitmap(new MemoryStream(bytes, writable: false));
         }
         catch
         {
@@ -274,46 +208,10 @@ public sealed class MediaImageService
         }
     }
 
-    private static int ReadOrientation(BitmapMetadata? metadata)
+    private void TrimCacheIfNeeded()
     {
-        try
-        {
-            object? value = metadata?.GetQuery("System.Orientation");
-            return value is null ? 1 : Convert.ToInt32(value);
-        }
-        catch
-        {
-            return 1;
-        }
-    }
-
-    private static void AddOrientation(TransformGroup group, int orientation)
-    {
-        switch (orientation)
-        {
-            case 2:
-                group.Children.Add(new ScaleTransform(-1, 1));
-                break;
-            case 3:
-                group.Children.Add(new RotateTransform(180));
-                break;
-            case 4:
-                group.Children.Add(new ScaleTransform(1, -1));
-                break;
-            case 5:
-                group.Children.Add(new RotateTransform(90));
-                group.Children.Add(new ScaleTransform(-1, 1));
-                break;
-            case 6:
-                group.Children.Add(new RotateTransform(90));
-                break;
-            case 7:
-                group.Children.Add(new RotateTransform(270));
-                group.Children.Add(new ScaleTransform(-1, 1));
-                break;
-            case 8:
-                group.Children.Add(new RotateTransform(270));
-                break;
-        }
+        if (_images.Count < MaxCachedImages && _bytes.Count < MaxCachedImages) return;
+        _images.Clear();
+        _bytes.Clear();
     }
 }

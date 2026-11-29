@@ -85,7 +85,7 @@ Type: filesandordirs; Name: "{app}\*"
 [Code]
 function InitializeSetup(): Boolean;
 begin
-  // GoPing uses WebView2 for calls and voice messages. Most Windows 10/11
-  // systems already ship the runtime; keep the install simple.
+  // GoPing uses Avalonia's native WebView for calls and voice messages.
+  // On Windows it needs the WebView2 runtime; keep the install simple.
   Result := True;
 end;

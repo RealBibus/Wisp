@@ -1,0 +1,51 @@
+<Application xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="GoPing.App"
+             RequestedThemeVariant="Light">
+    <Application.Styles>
+        <FluentTheme />
+    </Application.Styles>
+
+    <Application.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.ThemeDictionaries>
+                <ResourceDictionary x:Key="Light">
+                    <SolidColorBrush x:Key="BgBrush" Color="#F4F5F7" />
+                    <SolidColorBrush x:Key="SurfaceBrush" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="SurfaceHoverBrush" Color="#F0F2F5" />
+                    <SolidColorBrush x:Key="BorderBrush" Color="#DFE3E9" />
+                    <SolidColorBrush x:Key="TextBrush" Color="#17191C" />
+                    <SolidColorBrush x:Key="MutedBrush" Color="#7A808B" />
+                    <SolidColorBrush x:Key="AccentBrush" Color="#3B82F6" />
+                    <SolidColorBrush x:Key="AccentSoftBrush" Color="#E6F0FF" />
+                    <SolidColorBrush x:Key="DangerBrush" Color="#E5484D" />
+                    <SolidColorBrush x:Key="DangerSoftBrush" Color="#FDECEC" />
+                    <SolidColorBrush x:Key="OnlineBrush" Color="#35C46B" />
+                    <SolidColorBrush x:Key="FavoritesBrush" Color="#F4B942" />
+                    <SolidColorBrush x:Key="HeaderBrush" Color="#20242B" />
+                    <SolidColorBrush x:Key="HeaderTextBrush" Color="#F5F6F7" />
+                    <SolidColorBrush x:Key="FaintBrush" Color="#9AA0AA" />
+                    <SolidColorBrush x:Key="SplitterBrush" Color="#E2E5EA" />
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="Dark">
+                    <SolidColorBrush x:Key="BgBrush" Color="#13151A" />
+                    <SolidColorBrush x:Key="SurfaceBrush" Color="#1D2026" />
+                    <SolidColorBrush x:Key="SurfaceHoverBrush" Color="#282C34" />
+                    <SolidColorBrush x:Key="BorderBrush" Color="#343943" />
+                    <SolidColorBrush x:Key="TextBrush" Color="#EDEEF0" />
+                    <SolidColorBrush x:Key="MutedBrush" Color="#9AA1AD" />
+                    <SolidColorBrush x:Key="AccentBrush" Color="#5C9CFF" />
+                    <SolidColorBrush x:Key="AccentSoftBrush" Color="#263650" />
+                    <SolidColorBrush x:Key="DangerBrush" Color="#FF6B6F" />
+                    <SolidColorBrush x:Key="DangerSoftBrush" Color="#4A2426" />
+                    <SolidColorBrush x:Key="OnlineBrush" Color="#35C46B" />
+                    <SolidColorBrush x:Key="FavoritesBrush" Color="#F4B942" />
+                    <SolidColorBrush x:Key="HeaderBrush" Color="#0F1115" />
+                    <SolidColorBrush x:Key="HeaderTextBrush" Color="#F5F6F7" />
+                    <SolidColorBrush x:Key="FaintBrush" Color="#727986" />
+                    <SolidColorBrush x:Key="SplitterBrush" Color="#30353E" />
+                </ResourceDictionary>
+            </ResourceDictionary.ThemeDictionaries>
+        </ResourceDictionary>
+    </Application.Resources>
+</Application>

@@ -1,0 +1,2641 @@
+using System.Collections.ObjectModel;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using Avalonia;
+using System.Runtime.CompilerServices;
+using System.Text;
+using System.Text.Json;
+using System.Windows.Input;
+using Avalonia.Controls;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Avalonia.Threading;
+using GoPing.Models;
+using GoPing.Services;
+
+namespace GoPing.Avalonia;
+
+/// <summary>
+/// Observable state and commands for the native Avalonia main window.
+/// All service calls stay here; the window only owns native dialogs and the web view.
+/// </summary>
+public sealed class MainViewModel : INotifyPropertyChanged
+{
+    private readonly MainWindow _window;
+    private readonly ApiClient _api;
+    private UserProfile _user;
+    private readonly AppSettings _settings;
+    private readonly MediaImageService _images = new();
+    private readonly VoiceAudioCache _voiceCache = new();
+
+    private RealtimeClient? _realtime;
+    private CallService? _calls;
+
+    private IReadOnlyList<ChatSummary> _allChats = Array.Empty<ChatSummary>();
+    private IReadOnlyList<ChatMessage> _messages = Array.Empty<ChatMessage>();
+    private readonly List<ChatMessage> _pendingMessages = new();
+    private readonly Dictionary<string, int> _unreadCounts = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _listenedVoices = new(StringComparer.OrdinalIgnoreCase);
+
+    private ChatViewModel? _selectedChat;
+    private ChatMessage? _replyingTo;
+    private ChatMessage? _editingMessage;
+    private ChatMessage? _forwardingMessage;
+    private MediaPayload? _activeMedia;
+    private string? _activeMediaUrl;
+
+    private string _chatSearch = string.Empty;
+    private string _draftText = string.Empty;
+    private string _chatsTitle = "Chats";
+    private string _threadTitle = "GoPing";
+    private string _threadStatus = string.Empty;
+    private string _statusText = string.Empty;
+    private string _typingText = string.Empty;
+    private string _themeIcon = "☾";
+    private bool _darkTheme;
+    private bool _hasChat;
+    private bool _showEmptyState = true;
+    private bool _hasPinned;
+    private bool _hasFavorites;
+    private bool _isPeerPanelVisible;
+    private bool _isSettingsOpen;
+    private bool _isConsoleOpen;
+    private bool _isForwardOpen;
+    private bool _isEmojiOpen;
+    private bool _isPollComposerOpen;
+    private bool _isMediaPreviewOpen;
+    private bool _isConnectionFailed;
+    private bool _isUploading;
+    private double _uploadProgress;
+    private bool _sendingMessage;
+    private bool _refreshing;
+    private bool _handlingRealtime;
+    private bool _realtimeRefreshChats;
+    private bool _realtimeRefreshMessages;
+    private bool _realtimeWasDisconnected;
+    private string? _realtimeRefreshChatId;
+    private string _messageSignature = string.Empty;
+    private string _readSignature = string.Empty;
+    private int _pendingSequence;
+
+    private string _peerInitial = "?";
+    private string _peerName = string.Empty;
+    private string _peerHandle = string.Empty;
+    private string _peerBio = string.Empty;
+    private string _peerPresence = string.Empty;
+    private bool _canStartCall;
+
+    private string _pollQuestion = string.Empty;
+    private string _pollOptionsText = string.Empty;
+    private string _composerContextTitle = string.Empty;
+    private string _composerContextText = string.Empty;
+    private bool _hasComposerContext;
+
+    private string _selectedEmojiCategory = "Smileys";
+    private string _limitsHint = string.Empty;
+    private string _maxTextLengthText;
+    private string _maxVoiceSecondsText;
+    private string _maxCallMinutesText;
+    private string _maxFileBytesText;
+    private string _cacheSizeText = "Cache: empty";
+    private string _screenCaptureMode = "Auto";
+    private string _screenShareQuality = "HD";
+
+    private Bitmap? _myAvatarBitmap;
+    private string _myAvatarInitial = "?";
+
+    private Bitmap? _previewBitmap;
+    private string _previewCaption = string.Empty;
+    private bool _previewIsImage = true;
+    private bool _previewIsVideo;
+    private string _previewPositionText = "0:00";
+    private string _previewDurationText = "0:00";
+    private double _previewSeekValue;
+    private double _previewVolume = 1;
+    private string _previewSpeedText = "1×";
+    private double _previewDurationSeconds;
+
+    private string _callPeerName = string.Empty;
+    private string _callStatus = string.Empty;
+    private string _callDuration = "0:00";
+    private string _callStats = string.Empty;
+    private bool _isCallOverlayVisible;
+    private bool _isIncomingCall;
+    private bool _isActiveCall;
+    private bool _isMuted;
+    private bool _isDeafened;
+    private bool _isScreenSharing;
+    private bool _callEngineReady;
+    private DateTime? _callConnectedAt;
+    private bool _allowDeleteOthers = true;
+
+    private readonly DispatcherTimer _callDurationTimer = new() { Interval = TimeSpan.FromSeconds(1) };
+    private CancellationTokenSource? _typingResetCts;
+
+    public MainViewModel(MainWindow window, ApiClient api, UserProfile user)
+    {
+        _window = window;
+        _api = api;
+        _user = user;
+        _settings = AppSettingsStore.Load();
+
+        _darkTheme = _settings.DarkTheme;
+        _themeIcon = _darkTheme ? "☀" : "☾";
+        _screenCaptureMode = NormalizeCaptureMode(_settings.ScreenCaptureMode);
+        _screenShareQuality = NormalizeQuality(_settings.ScreenShareQuality);
+        _maxTextLengthText = _settings.MaxTextLength.ToString(CultureInfo.InvariantCulture);
+        _maxVoiceSecondsText = _settings.MaxVoiceSeconds.ToString(CultureInfo.InvariantCulture);
+        _maxCallMinutesText = _settings.MaxCallMinutes.ToString(CultureInfo.InvariantCulture);
+        _maxFileBytesText = _settings.MaxFileBytes.ToString(CultureInfo.InvariantCulture);
+        MineBubbleBrush = BubbleBrush(_darkTheme, true);
+        OtherBubbleBrush = BubbleBrush(_darkTheme, false);
+
+        ScreenCaptureModes = new[] { "Auto", "WGC", "GDI" };
+        ScreenShareQualities = new[] { "HD", "FHD", "Native" };
+        InitializeEmojis();
+
+        SendCommand = new RelayCommand(_ => SendCurrentMessageAsync());
+        AttachCommand = new RelayCommand(_ => AttachFileAsync());
+        AttachVoiceCommand = new RelayCommand(_ => AttachVoiceAsync());
+        ToggleEmojiCommand = new RelayCommand(_ => ToggleEmoji());
+        TogglePollComposerCommand = new RelayCommand(_ => TogglePollComposer());
+        CancelPollCommand = new RelayCommand(_ => CancelPoll());
+        CreatePollCommand = new RelayCommand(_ => CreatePollAsync());
+        ClearComposerCommand = new RelayCommand(_ => ClearComposer());
+        ToggleThemeCommand = new RelayCommand(_ => ToggleTheme());
+        ToggleConsoleCommand = new RelayCommand(_ => IsConsoleOpen = !IsConsoleOpen);
+        CloseConsoleCommand = new RelayCommand(_ => IsConsoleOpen = false);
+        ClearConsoleCommand = new RelayCommand(_ => { AppLog.Clear(); ConsoleLines.Clear(); });
+        OpenSettingsCommand = new RelayCommand(_ => IsSettingsOpen = true);
+        CloseSettingsCommand = new RelayCommand(_ => IsSettingsOpen = false);
+        TogglePeerPanelCommand = new RelayCommand(_ => TogglePeerPanel());
+        ClosePeerPanelCommand = new RelayCommand(_ => IsPeerPanelVisible = false);
+        OpenFavoritesCommand = new RelayCommand(_ => OpenFavoritesAsync());
+        RetryConnectionCommand = new RelayCommand(_ => RetryConnection());
+        DismissConnectionCommand = new RelayCommand(_ => IsConnectionFailed = false);
+        StartCallCommand = new RelayCommand(_ => StartCallAsync());
+        AcceptCallCommand = new RelayCommand(_ => AcceptCallAsync());
+        RejectCallCommand = new RelayCommand(_ => RejectCallAsync());
+        EndCallCommand = new RelayCommand(_ => EndCallAsync());
+        ToggleMuteCommand = new RelayCommand(_ => ToggleMuteAsync());
+        ToggleDeafenCommand = new RelayCommand(_ => ToggleDeafenAsync());
+        ToggleScreenShareCommand = new RelayCommand(_ => ToggleScreenShareAsync());
+        SignOutCommand = new RelayCommand(_ => SignOutAsync());
+        ClearCacheCommand = new RelayCommand(_ => ClearCache());
+        SaveLimitsCommand = new RelayCommand(_ => SaveLimits());
+        UploadAvatarCommand = new RelayCommand(_ => UploadAvatarAsync());
+        CloseMediaPreviewCommand = new RelayCommand(_ => CloseMediaPreview());
+        SaveMediaCommand = new RelayCommand(_ => SaveMediaAsync());
+        OpenMediaExternallyCommand = new RelayCommand(_ => OpenMediaExternallyAsync());
+        OpenFolderCommand = new RelayCommand(_ => OpenFolderAsync());
+        TogglePlayCommand = new RelayCommand(_ => MediaScript("toggle"));
+        SeekCommand = new RelayCommand(p => SeekMedia(p));
+        SetVolumeCommand = new RelayCommand(p => SetMediaVolume(p));
+        CycleSpeedCommand = new RelayCommand(_ => CycleMediaSpeed());
+        CancelForwardCommand = new RelayCommand(_ => IsForwardOpen = false);
+
+        _callDurationTimer.Tick += (_, _) => UpdateCallDuration();
+        AppLog.Added += OnAppLogAdded;
+        foreach (AppLog.Entry entry in AppLog.Snapshot())
+            ConsoleLines.Add(entry.Line);
+        _ = LoadMyAvatarAsync();
+    }
+
+    // ---------- Collections and commands ----------
+
+    public ObservableCollection<ChatViewModel> Chats { get; } = new();
+    public ObservableCollection<MessageViewModel> Messages { get; } = new();
+    public ObservableCollection<MessageViewModel> PinnedMessages { get; } = new();
+    public ObservableCollection<ForwardTargetViewModel> ForwardTargets { get; } = new();
+    public ObservableCollection<string> ConsoleLines { get; } = new();
+    public ObservableCollection<EmojiItem> Emojis { get; } = new();
+    public ObservableCollection<string> EmojiCategories { get; } = new();
+
+    public IReadOnlyList<string> ScreenCaptureModes { get; }
+    public IReadOnlyList<string> ScreenShareQualities { get; }
+
+    public Brush MineBubbleBrush { get; private set; }
+    public Brush OtherBubbleBrush { get; private set; }
+    public Brush AccentBrush { get; private set; } = new SolidColorBrush(Color.FromRgb(0x3B, 0x82, 0xF6));
+    public Brush MutedBrush { get; private set; } = new SolidColorBrush(Color.FromRgb(0x7A, 0x80, 0x8B));
+
+    public ICommand SendCommand { get; }
+    public ICommand AttachCommand { get; }
+    public ICommand AttachVoiceCommand { get; }
+    public ICommand ToggleEmojiCommand { get; }
+    public ICommand TogglePollComposerCommand { get; }
+    public ICommand CancelPollCommand { get; }
+    public ICommand CreatePollCommand { get; }
+    public ICommand ClearComposerCommand { get; }
+    public ICommand ToggleThemeCommand { get; }
+    public ICommand ToggleConsoleCommand { get; }
+    public ICommand CloseConsoleCommand { get; }
+    public ICommand ClearConsoleCommand { get; }
+    public ICommand OpenSettingsCommand { get; }
+    public ICommand CloseSettingsCommand { get; }
+    public ICommand TogglePeerPanelCommand { get; }
+    public ICommand ClosePeerPanelCommand { get; }
+    public ICommand OpenFavoritesCommand { get; }
+    public ICommand RetryConnectionCommand { get; }
+    public ICommand DismissConnectionCommand { get; }
+    public ICommand StartCallCommand { get; }
+    public ICommand AcceptCallCommand { get; }
+    public ICommand RejectCallCommand { get; }
+    public ICommand EndCallCommand { get; }
+    public ICommand ToggleMuteCommand { get; }
+    public ICommand ToggleDeafenCommand { get; }
+    public ICommand ToggleScreenShareCommand { get; }
+    public ICommand SignOutCommand { get; }
+    public ICommand ClearCacheCommand { get; }
+    public ICommand SaveLimitsCommand { get; }
+    public ICommand UploadAvatarCommand { get; }
+    public ICommand CloseMediaPreviewCommand { get; }
+    public ICommand SaveMediaCommand { get; }
+    public ICommand OpenMediaExternallyCommand { get; }
+    public ICommand OpenFolderCommand { get; }
+    public ICommand TogglePlayCommand { get; }
+    public ICommand SeekCommand { get; }
+    public ICommand SetVolumeCommand { get; }
+    public ICommand CycleSpeedCommand { get; }
+    public ICommand CancelForwardCommand { get; }
+
+    public UserProfile User => _user;
+
+    // ---------- Simple state ----------
+
+    public string ChatsTitle { get => _chatsTitle; set => SetProperty(ref _chatsTitle, value); }
+    public string ThreadTitle { get => _threadTitle; set => SetProperty(ref _threadTitle, value); }
+    public string ThreadStatus { get => _threadStatus; set => SetProperty(ref _threadStatus, value); }
+    public string StatusText { get => _statusText; set => SetProperty(ref _statusText, value); }
+    public string TypingText { get => _typingText; set => SetProperty(ref _typingText, value); }
+    public string ThemeIcon { get => _themeIcon; set => SetProperty(ref _themeIcon, value); }
+    public bool HasChat { get => _hasChat; set => SetProperty(ref _hasChat, value); }
+    public bool ShowEmptyState { get => _showEmptyState; set => SetProperty(ref _showEmptyState, value); }
+    public bool HasPinned { get => _hasPinned; set => SetProperty(ref _hasPinned, value); }
+    public bool HasFavorites { get => _hasFavorites; set => SetProperty(ref _hasFavorites, value); }
+    public bool IsPeerPanelVisible { get => _isPeerPanelVisible; set => SetProperty(ref _isPeerPanelVisible, value); }
+    public bool IsSettingsOpen { get => _isSettingsOpen; set => SetProperty(ref _isSettingsOpen, value); }
+    public bool IsConsoleOpen { get => _isConsoleOpen; set => SetProperty(ref _isConsoleOpen, value); }
+    public bool IsForwardOpen { get => _isForwardOpen; set => SetProperty(ref _isForwardOpen, value); }
+    public bool IsEmojiOpen { get => _isEmojiOpen; set => SetProperty(ref _isEmojiOpen, value); }
+    public bool IsPollComposerOpen { get => _isPollComposerOpen; set => SetProperty(ref _isPollComposerOpen, value); }
+    public bool IsMediaPreviewOpen { get => _isMediaPreviewOpen; set => SetProperty(ref _isMediaPreviewOpen, value); }
+    public bool IsConnectionFailed { get => _isConnectionFailed; set => SetProperty(ref _isConnectionFailed, value); }
+    public bool IsUploading { get => _isUploading; set => SetProperty(ref _isUploading, value); }
+    public double UploadProgress { get => _uploadProgress; set => SetProperty(ref _uploadProgress, value); }
+    public string PollQuestion { get => _pollQuestion; set => SetProperty(ref _pollQuestion, value); }
+    public string PollOptionsText { get => _pollOptionsText; set => SetProperty(ref _pollOptionsText, value); }
+    public string ComposerContextTitle { get => _composerContextTitle; set => SetProperty(ref _composerContextTitle, value); }
+    public string ComposerContextText { get => _composerContextText; set => SetProperty(ref _composerContextText, value); }
+    public bool HasComposerContext { get => _hasComposerContext; set => SetProperty(ref _hasComposerContext, value); }
+    public string SelectedEmojiCategory { get => _selectedEmojiCategory; set { if (SetProperty(ref _selectedEmojiCategory, value)) RefreshEmojis(); } }
+    public string LimitsHint { get => _limitsHint; set => SetProperty(ref _limitsHint, value); }
+    public string MaxTextLengthText { get => _maxTextLengthText; set => SetProperty(ref _maxTextLengthText, value); }
+    public string MaxVoiceSecondsText { get => _maxVoiceSecondsText; set => SetProperty(ref _maxVoiceSecondsText, value); }
+    public string MaxCallMinutesText { get => _maxCallMinutesText; set => SetProperty(ref _maxCallMinutesText, value); }
+    public string MaxFileBytesText { get => _maxFileBytesText; set => SetProperty(ref _maxFileBytesText, value); }
+    public string CacheSizeText { get => _cacheSizeText; set => SetProperty(ref _cacheSizeText, value); }
+    public Bitmap? MyAvatarBitmap
+    {
+        get => _myAvatarBitmap;
+        set
+        {
+            if (SetProperty(ref _myAvatarBitmap, value))
+            {
+                OnPropertyChanged(nameof(HasMyAvatar));
+                OnPropertyChanged(nameof(HasNoMyAvatar));
+            }
+        }
+    }
+    public string MyAvatarInitial { get => _myAvatarInitial; set => SetProperty(ref _myAvatarInitial, value); }
+    public bool HasMyAvatar => _myAvatarBitmap is not null;
+    public bool HasNoMyAvatar => _myAvatarBitmap is null;
+
+    public Bitmap? PreviewBitmap
+    {
+        get => _previewBitmap;
+        set => SetProperty(ref _previewBitmap, value);
+    }
+    public string PreviewCaption { get => _previewCaption; set => SetProperty(ref _previewCaption, value); }
+    public bool PreviewIsImage
+    {
+        get => _previewIsImage;
+        set
+        {
+            if (SetProperty(ref _previewIsImage, value))
+            {
+                OnPropertyChanged(nameof(PreviewIsNotImage));
+                OnPropertyChanged(nameof(PreviewIsFallback));
+            }
+        }
+    }
+    public bool PreviewIsNotImage => !_previewIsImage;
+    public bool PreviewIsVideo
+    {
+        get => _previewIsVideo;
+        set
+        {
+            if (SetProperty(ref _previewIsVideo, value))
+                OnPropertyChanged(nameof(PreviewIsFallback));
+        }
+    }
+    public bool PreviewIsFallback => !_previewIsImage && !_previewIsVideo;
+    public string PreviewPositionText { get => _previewPositionText; set => SetProperty(ref _previewPositionText, value); }
+    public string PreviewDurationText { get => _previewDurationText; set => SetProperty(ref _previewDurationText, value); }
+    public double PreviewSeekValue { get => _previewSeekValue; set => SetProperty(ref _previewSeekValue, value); }
+    public double PreviewVolume
+    {
+        get => _previewVolume;
+        set => SetProperty(ref _previewVolume, Math.Clamp(value, 0, 1));
+    }
+    public string PreviewSpeedText { get => _previewSpeedText; set => SetProperty(ref _previewSpeedText, value); }
+
+    public string CallPeerName { get => _callPeerName; set => SetProperty(ref _callPeerName, value); }
+    public string CallStatus { get => _callStatus; set => SetProperty(ref _callStatus, value); }
+    public string CallDuration { get => _callDuration; set => SetProperty(ref _callDuration, value); }
+    public string CallStats { get => _callStats; set => SetProperty(ref _callStats, value); }
+    public bool IsCallOverlayVisible { get => _isCallOverlayVisible; set => SetProperty(ref _isCallOverlayVisible, value); }
+    public bool IsIncomingCall { get => _isIncomingCall; set => SetProperty(ref _isIncomingCall, value); }
+    public bool IsActiveCall { get => _isActiveCall; set => SetProperty(ref _isActiveCall, value); }
+    public bool IsMuted { get => _isMuted; set => SetProperty(ref _isMuted, value); }
+    public bool IsDeafened { get => _isDeafened; set => SetProperty(ref _isDeafened, value); }
+    public bool IsScreenSharing { get => _isScreenSharing; set => SetProperty(ref _isScreenSharing, value); }
+    public bool CallEngineReady { get => _callEngineReady; set => SetProperty(ref _callEngineReady, value); }
+
+    public string PeerInitial { get => _peerInitial; set => SetProperty(ref _peerInitial, value); }
+    public string PeerName { get => _peerName; set => SetProperty(ref _peerName, value); }
+    public string PeerHandle { get => _peerHandle; set => SetProperty(ref _peerHandle, value); }
+    public string PeerBio { get => _peerBio; set => SetProperty(ref _peerBio, value); }
+    public string PeerPresence { get => _peerPresence; set => SetProperty(ref _peerPresence, value); }
+    public bool CanStartCall { get => _canStartCall; set => SetProperty(ref _canStartCall, value); }
+
+    public bool DarkTheme
+    {
+        get => _darkTheme;
+        set
+        {
+            if (!SetProperty(ref _darkTheme, value)) return;
+            _settings.DarkTheme = value;
+            AppSettingsStore.Save(_settings);
+            ThemeIcon = value ? "☀" : "☾";
+            MineBubbleBrush = BubbleBrush(value, true);
+            OtherBubbleBrush = BubbleBrush(value, false);
+            AccentBrush = new SolidColorBrush(value ? Color.FromRgb(0x5C, 0x9C, 0xFF) : Color.FromRgb(0x3B, 0x82, 0xF6));
+            MutedBrush = new SolidColorBrush(value ? Color.FromRgb(0x9A, 0xA1, 0xAD) : Color.FromRgb(0x7A, 0x80, 0x8B));
+            global::GoPing.App.ApplyTheme(value);
+            RefreshBubbleBrushes();
+            foreach (ChatViewModel chat in Chats) chat.RefreshTheme();
+        }
+    }
+
+    public bool RaiseOnIncomingCall
+    {
+        get => _settings.RaiseWindowOnIncomingCall;
+        set { _settings.RaiseWindowOnIncomingCall = value; AppSettingsStore.Save(_settings); OnPropertyChanged(); }
+    }
+
+    public bool ShowMessageNotifications
+    {
+        get => _settings.ShowMessageNotifications;
+        set { _settings.ShowMessageNotifications = value; AppSettingsStore.Save(_settings); OnPropertyChanged(); }
+    }
+
+    public bool NativeNotifications
+    {
+        get => _settings.NativeNotifications;
+        set { _settings.NativeNotifications = value; AppSettingsStore.Save(_settings); OnPropertyChanged(); }
+    }
+
+    public bool ExperimentalTyping
+    {
+        get => _settings.ExperimentalTyping;
+        set { _settings.ExperimentalTyping = value; AppSettingsStore.Save(_settings); OnPropertyChanged(); }
+    }
+
+    public string ScreenCaptureMode
+    {
+        get => _screenCaptureMode;
+        set
+        {
+            if (!SetProperty(ref _screenCaptureMode, NormalizeCaptureMode(value))) return;
+            _settings.ScreenCaptureMode = _screenCaptureMode;
+            AppSettingsStore.Save(_settings);
+            if (_calls is not null) _calls.ScreenCaptureMode = _screenCaptureMode;
+        }
+    }
+
+    public string ScreenShareQuality
+    {
+        get => _screenShareQuality;
+        set
+        {
+            if (!SetProperty(ref _screenShareQuality, NormalizeQuality(value))) return;
+            _settings.ScreenShareQuality = _screenShareQuality;
+            AppSettingsStore.Save(_settings);
+            if (_calls is not null) _calls.ScreenShareQuality = _screenShareQuality;
+        }
+    }
+
+    public string ChatSearch
+    {
+        get => _chatSearch;
+        set
+        {
+            if (!SetProperty(ref _chatSearch, value)) return;
+            ApplyChatFilter();
+        }
+    }
+
+    public string DraftText
+    {
+        get => _draftText;
+        set
+        {
+            if (!SetProperty(ref _draftText, value)) return;
+            OnPropertyChanged(nameof(CanSend));
+            if (!string.IsNullOrWhiteSpace(value)) _ = NotifyTypingAsync();
+        }
+    }
+
+    public bool CanSend => !_sendingMessage && SelectedChat is not null && !string.IsNullOrWhiteSpace(DraftText);
+
+    public ChatViewModel? SelectedChat
+    {
+        get => _selectedChat;
+        set
+        {
+            if (SetProperty(ref _selectedChat, value))
+            {
+                HasChat = value is not null;
+                ShowEmptyState = value is null;
+                UpdateThreadInfo();
+                OnPropertyChanged(nameof(CanSend));
+                if (value is not null)
+                {
+                    _ = LoadMessagesAsync(value.Model.Id);
+                    _ = LoadChatAvatarAsync(value);
+                }
+                else
+                {
+                    ClearConversation();
+                }
+            }
+        }
+    }
+
+    // ---------- Startup and service wiring ----------
+
+    public void Attach(RealtimeClient realtime, CallService calls)
+    {
+        _realtime = realtime;
+        _calls = calls;
+        _calls.ScreenShareFps = Math.Clamp(_settings.ScreenShareFps, 30, 60);
+        _calls.ScreenCaptureMode = NormalizeCaptureMode(_settings.ScreenCaptureMode);
+        _calls.ScreenShareQuality = NormalizeQuality(_settings.ScreenShareQuality);
+
+        _calls.Incoming += OnCallIncoming;
+        _calls.StateChanged += OnCallStateChanged;
+        _calls.SpeakingChanged += OnCallSpeakingChanged;
+        _calls.StatsUpdated += OnCallStatsUpdated;
+        _calls.ScreenShareStateChanged += OnCallScreenShareStateChanged;
+        _calls.PeerMediaStateChanged += OnCallPeerMediaStateChanged;
+        _calls.Busy += OnCallBusy;
+    }
+
+    public async Task InitializeAsync(NativeWebView callWebView)
+    {
+        UpdateCacheSizeText();
+        ApplyActiveServer();
+
+        try
+        {
+            await _calls!.InitializeAsync(new AvaloniaCallWebView(callWebView));
+            CallEngineReady = true;
+        }
+        catch (Exception ex)
+        {
+            CallEngineReady = false;
+            StatusText = "Call engine unavailable: " + ex.Message;
+        }
+
+        try
+        {
+            ClientConfig config = await _api.GetClientConfigAsync();
+            _allowDeleteOthers = config.AllowDeleteOthersMessages;
+        }
+        catch
+        {
+            _allowDeleteOthers = true;
+        }
+
+        _ = LoadLimitsFromServerAsync();
+        try
+        {
+            await RefreshChatsAsync(selectFirst: false);
+        }
+        catch (Exception ex)
+        {
+            StatusText = "Could not load chats. Retrying…";
+            AppLog.Error("Initial chat load failed: " + ex.Message);
+        }
+
+        CacheService.InMemoryCleanup = () =>
+        {
+            _images.Clear();
+            _voiceCache.Clear();
+            _listenedVoices.Clear();
+            _unreadCounts.Clear();
+            AppLog.Info("In-memory caches cleared.");
+        };
+        AppLog.Info("Avalonia main window ready.");
+    }
+
+    public void StartRealtime() => _realtime?.Start();
+
+    public void StopRealtime()
+    {
+        _callDurationTimer.Stop();
+        _realtime?.Dispose();
+        _typingResetCts?.Cancel();
+    }
+
+    public void Dispose()
+    {
+        StopRealtime();
+        AppLog.Added -= OnAppLogAdded;
+        CacheService.InMemoryCleanup = null;
+    }
+
+    // ---------- Chats and messages ----------
+
+    public async Task RefreshAsync()
+    {
+        if (_refreshing) return;
+        _refreshing = true;
+        try
+        {
+            try { await _api.HeartbeatAsync(); }
+            catch { /* polling must continue */ }
+
+            await RefreshChatsAsync(selectFirst: false);
+            await LoadMessagesAsync();
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Refresh failed: " + ex.Message);
+        }
+        finally
+        {
+            _refreshing = false;
+        }
+    }
+
+    private async Task RefreshChatsAsync(bool selectFirst, string? selectChatId = null)
+    {
+        ChatListResponse response = await _api.GetChatsAsync();
+        string? previousId = SelectedChat?.Model.Id;
+        _allChats = response.Items;
+        _hasFavorites = response.Items.Any(c => c.IsFavorites);
+        OnPropertyChanged(nameof(HasFavorites));
+
+        ApplyChatFilter();
+
+        ChatSummary? selected = _allChats.FirstOrDefault(c =>
+            c.Id == (selectChatId ?? previousId));
+        if (selected is null && selectFirst)
+            selected = _allChats.FirstOrDefault();
+
+        if (SelectedChat is null || SelectedChat.Model.Id != selected?.Id)
+            SelectedChat = selected is null ? null : FindChatViewModel(selected.Id);
+
+        if (SelectedChat is not null && previousId != SelectedChat.Model.Id)
+            _readSignature = string.Empty;
+    }
+
+    private ChatViewModel? FindChatViewModel(string id)
+        => Chats.FirstOrDefault(c => c.Model.Id == id)
+           ?? Chats.FirstOrDefault(c => c.Model.Id == id);
+
+    private void ApplyChatFilter()
+    {
+        string query = ChatSearch.Trim();
+        IEnumerable<ChatSummary> source = _allChats;
+        if (query.Length > 0)
+        {
+            source = source.Where(c =>
+                c.Title.Contains(query, StringComparison.OrdinalIgnoreCase)
+                || (c.Username?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false)
+                || (c.LastMessageText?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false));
+        }
+
+        List<ChatSummary> items = source.ToList();
+        string? selectedId = SelectedChat?.Model.Id;
+        Chats.Clear();
+        foreach (ChatSummary chat in items)
+        {
+            var vm = new ChatViewModel(this, chat);
+            if (_unreadCounts.TryGetValue(chat.Id, out int unread) && unread > chat.UnreadCount)
+                vm.SetUnread(unread);
+            Chats.Add(vm);
+        }
+        if (selectedId is not null)
+        {
+            ChatViewModel? restored = Chats.FirstOrDefault(c => c.Model.Id == selectedId);
+            if (restored is not null && !ReferenceEquals(SelectedChat, restored))
+            {
+                _selectedChat = restored;
+                OnPropertyChanged(nameof(SelectedChat));
+            }
+        }
+    }
+
+    private async Task LoadChatAvatarAsync(ChatViewModel target)
+    {
+        string? url = target.Model.AvatarUrl;
+        if (string.IsNullOrWhiteSpace(url)) return;
+        try
+        {
+            Bitmap? bitmap = await _images.LoadAsync(ResolveMediaUrl(url), 80);
+            if (bitmap is not null && ReferenceEquals(SelectedChat, target))
+                target.SetAvatar(bitmap);
+        }
+        catch
+        {
+            // Initial letter remains visible.
+        }
+    }
+
+    private async Task LoadMessagesAsync(string? chatId = null)
+    {
+        chatId ??= SelectedChat?.Model.Id;
+        if (chatId is null) return;
+
+        MessageListResponse response = await _api.GetMessagesAsync(chatId);
+        if (SelectedChat?.Model.Id != chatId) return;
+
+        PrunePendingDuplicates(response.Items);
+        _messages = response.Items;
+        await RefreshPinnedAsync(chatId);
+        RenderMessages();
+
+        string signature = BuildMessageSignature(response.Items);
+        string readSignature = chatId + ":" + signature;
+        if (_readSignature != readSignature)
+        {
+            await _api.MarkReadAsync(chatId);
+            _readSignature = readSignature;
+            if (SelectedChat is not null)
+            {
+                SelectedChat.ClearUnread();
+                _unreadCounts.Remove(chatId);
+            }
+        }
+    }
+
+    private async Task RefreshPinnedAsync(string chatId)
+    {
+        IReadOnlyList<ChatMessage> pinned;
+        try
+        {
+            pinned = (await _api.GetPinnedMessagesAsync(chatId)).Items;
+        }
+        catch
+        {
+            pinned = _messages.Where(m => !string.IsNullOrWhiteSpace(m.PinScope)).ToList();
+        }
+        if (SelectedChat?.Model.Id != chatId) return;
+
+        PinnedMessages.Clear();
+        foreach (ChatMessage message in pinned.OrderByDescending(m => m.CreatedAt))
+            PinnedMessages.Add(new MessageViewModel(this, message));
+        HasPinned = PinnedMessages.Count > 0;
+    }
+
+    private void RenderMessages()
+    {
+        List<ChatMessage> ordered = _messages.Concat(_pendingMessages)
+            .OrderBy(m => m.CreatedAt).ToList();
+        DateTime[] days = ordered.Select(m => m.CreatedAt.ToLocalTime().Date).ToArray();
+        bool[] separators = new bool[ordered.Count];
+        for (int i = 0; i < ordered.Count; i++)
+            separators[i] = i == 0 || days[i] != days[i - 1];
+
+        Messages.Clear();
+        for (int i = 0; i < ordered.Count; i++)
+        {
+            ChatMessage message = ordered[i];
+            bool previousInGroup = i > 0 && !separators[i] && IsSameGroup(ordered[i - 1], message);
+            bool nextInGroup = i + 1 < ordered.Count
+                               && !separators[i + 1]
+                               && IsSameGroup(message, ordered[i + 1]);
+            var vm = new MessageViewModel(this, message)
+            {
+                ShowDaySeparator = separators[i],
+                DaySeparator = FormatDaySeparator(days[i]),
+                IsGroupStart = previousInGroup,
+                IsGroupEnd = !nextInGroup
+            };
+            Messages.Add(vm);
+            if (message.IsVoice && _listenedVoices.Contains(message.Id))
+                vm.MarkListened();
+            if (message.ParseMedia() is MediaPayload media && IsMediaKind(media.Kind) && media.Kind == "photo")
+                _ = LoadMessageThumbnailAsync(vm, ResolveMediaUrl(media.Url));
+        }
+        _window.ScrollToMessagesEnd();
+    }
+
+    private async Task LoadMessageThumbnailAsync(MessageViewModel target, string url)
+    {
+        try
+        {
+            Bitmap? bitmap;
+            if (Uri.TryCreate(url, UriKind.Absolute, out Uri? parsed) && parsed.IsFile)
+                bitmap = await _images.LoadFromFileAsync(parsed.LocalPath, 640);
+            else
+                bitmap = await _images.LoadAsync(url, 640);
+            if (bitmap is not null)
+                target.SetThumbnail(bitmap);
+        }
+        catch
+        {
+            // Placeholder stays visible.
+        }
+    }
+
+    private void ClearConversation()
+    {
+        Messages.Clear();
+        PinnedMessages.Clear();
+        HasPinned = false;
+        _messages = Array.Empty<ChatMessage>();
+        _pendingMessages.Clear();
+        ClearComposer();
+        ThreadTitle = "GoPing";
+        ThreadStatus = string.Empty;
+    }
+
+    private void UpdateThreadInfo()
+    {
+        ChatSummary? chat = SelectedChat?.Model;
+        if (chat is null)
+        {
+            PeerInitial = "?";
+            PeerName = string.Empty;
+            PeerHandle = string.Empty;
+            PeerBio = string.Empty;
+            PeerPresence = string.Empty;
+            CanStartCall = false;
+            return;
+        }
+
+        ThreadTitle = chat.Title;
+        ThreadStatus = chat.IsFavorites
+            ? "Saved messages"
+            : chat.PeerTyping ? "typing…" : chat.PeerOnline ? "online" : PresenceText(chat.PeerLastSeenAt);
+
+        PeerInitial = InitialFor(chat.Title);
+        PeerName = chat.Title;
+        PeerHandle = string.IsNullOrWhiteSpace(chat.Username) ? string.Empty : "@" + chat.Username;
+        PeerBio = string.Empty;
+        PeerPresence = chat.PeerTyping ? "typing…" : PresenceText(chat.PeerLastSeenAt);
+        CanStartCall = CallEngineReady && !chat.IsFavorites && !string.IsNullOrWhiteSpace(chat.PeerUserId);
+
+        if (chat.UnreadCount > 0)
+        {
+            FindChatViewModel(chat.Id)?.ClearUnread();
+            _unreadCounts.Remove(chat.Id);
+        }
+    }
+
+    private void PrunePendingDuplicates(IReadOnlyList<ChatMessage> remote)
+    {
+        foreach (ChatMessage message in remote)
+        {
+            for (int i = _pendingMessages.Count - 1; i >= 0; i--)
+            {
+                ChatMessage pending = _pendingMessages[i];
+                if (pending.Sender.Id == _user.Id
+                    && pending.Text == message.Text
+                    && Math.Abs((pending.CreatedAt - message.CreatedAt).TotalMinutes) < 5)
+                {
+                    _pendingMessages.RemoveAt(i);
+                    break;
+                }
+            }
+        }
+    }
+
+    private static string BuildMessageSignature(IReadOnlyList<ChatMessage> messages)
+        => string.Join("|", messages.Select(m =>
+            $"{m.Id};{m.Status};{m.PinScope};{m.ReplyTo?.Id};{m.Text.Length};{m.Text}"));
+
+    private static bool IsSystemMessage(ChatMessage message)
+        => message.IsCall || string.Equals(message.Kind, "system", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsSameGroup(ChatMessage previous, ChatMessage current)
+    {
+        if (IsSystemMessage(previous) || IsSystemMessage(current)) return false;
+        if (!string.Equals(previous.Sender.Id, current.Sender.Id, StringComparison.Ordinal)) return false;
+        if (previous.CreatedAt.ToLocalTime().Date != current.CreatedAt.ToLocalTime().Date) return false;
+        return Math.Abs((current.CreatedAt - previous.CreatedAt).TotalMinutes) <= 3;
+    }
+
+    private async Task OpenFavoritesAsync()
+    {
+        ChatSummary? favorites = _allChats.FirstOrDefault(c => c.IsFavorites);
+        if (favorites is null) return;
+        SelectedChat = FindChatViewModel(favorites.Id) ?? new ChatViewModel(this, favorites);
+        await LoadMessagesAsync(favorites.Id);
+    }
+
+    // ---------- Composer ----------
+
+    private async Task SendCurrentMessageAsync()
+    {
+        if (_sendingMessage || SelectedChat is null) return;
+        string text = DraftText.Trim();
+        if (text.Length == 0) return;
+        if (text.Length > _settings.MaxTextLength)
+        {
+            StatusText = $"Message is too long. Limit is {_settings.MaxTextLength} characters.";
+            return;
+        }
+
+        string chatId = SelectedChat.Model.Id;
+        if (_editingMessage is not null)
+        {
+            ChatMessage editing = _editingMessage;
+            _sendingMessage = true;
+            UpdateCanSend();
+            try
+            {
+                ChatMessage updated = await _api.EditMessageAsync(editing.ChatId, editing.Id, text);
+                UpsertMessage(updated);
+                DraftText = string.Empty;
+                ClearComposer();
+                StatusText = "Message updated.";
+            }
+            catch (Exception ex)
+            {
+                StatusText = ex.Message;
+            }
+            finally
+            {
+                _sendingMessage = false;
+                UpdateCanSend();
+            }
+            return;
+        }
+
+        ChatMessage? reply = _replyingTo;
+        var pending = new ChatMessage(
+            "local:" + (++_pendingSequence),
+            chatId,
+            new ChatMessageSender(_user.Id, _user.Username, _user.Nickname, _user.AvatarUrl),
+            text,
+            string.Empty,
+            DateTimeOffset.UtcNow,
+            reply is null ? null : new ReplyPreview(reply.Id, Shorten(MessageDisplayText(reply), 120), SenderName(reply)),
+            "sending");
+
+        _pendingMessages.Add(pending);
+        DraftText = string.Empty;
+        ClearComposer();
+        RenderMessages();
+
+        _sendingMessage = true;
+        UpdateCanSend();
+        StatusText = "Sending…";
+        try
+        {
+            await _api.SendMessageAsync(chatId, text, reply?.Id);
+            _pendingMessages.Remove(pending);
+            await LoadMessagesAsync(chatId);
+            StatusText = "Sent.";
+        }
+        catch (Exception ex)
+        {
+            _pendingMessages.Remove(pending);
+            if (string.IsNullOrWhiteSpace(DraftText)) DraftText = text;
+            StatusText = ex.Message;
+            RenderMessages();
+        }
+        finally
+        {
+            _sendingMessage = false;
+            UpdateCanSend();
+        }
+    }
+
+    private void UpdateCanSend() => OnPropertyChanged(nameof(CanSend));
+
+    private async Task NotifyTypingAsync()
+    {
+        string? chatId = SelectedChat?.Model.Id;
+        if (chatId is null || !_settings.ExperimentalTyping) return;
+        _typingResetCts?.Cancel();
+        _typingResetCts = new CancellationTokenSource();
+        CancellationToken token = _typingResetCts.Token;
+        try
+        {
+            await _api.SendTypingAsync(chatId);
+            await Task.Delay(2500, token);
+            if (SelectedChat?.Model.Id == chatId) TypingText = string.Empty;
+        }
+        catch
+        {
+            // Typing is best-effort.
+        }
+    }
+
+    private void ToggleEmoji()
+    {
+        IsEmojiOpen = !IsEmojiOpen;
+        if (IsEmojiOpen) IsPollComposerOpen = false;
+    }
+
+    private void TogglePollComposer()
+    {
+        IsPollComposerOpen = !IsPollComposerOpen;
+        if (IsPollComposerOpen) IsEmojiOpen = false;
+    }
+
+    private void CancelPoll()
+    {
+        IsPollComposerOpen = false;
+        PollQuestion = string.Empty;
+        PollOptionsText = string.Empty;
+    }
+
+    private async Task CreatePollAsync()
+    {
+        string question = PollQuestion.Trim();
+        List<string> options = PollOptionsText
+            .Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
+            .Select(o => o.Trim()).Where(o => o.Length > 0).Take(10).ToList();
+        if (question.Length == 0 || options.Count < 2)
+        {
+            StatusText = "A poll needs a question and at least two options.";
+            return;
+        }
+        if (SelectedChat is null) return;
+
+        try
+        {
+            await _api.CreatePollAsync(SelectedChat.Model.Id, question, options);
+            CancelPoll();
+            await LoadMessagesAsync(SelectedChat.Model.Id);
+            StatusText = "Poll created.";
+        }
+        catch (Exception ex)
+        {
+            StatusText = "Poll was not created: " + ex.Message;
+        }
+    }
+
+    private void ClearComposer()
+    {
+        _replyingTo = null;
+        _editingMessage = null;
+        HasComposerContext = false;
+        ComposerContextTitle = string.Empty;
+        ComposerContextText = string.Empty;
+        OnPropertyChanged(nameof(CanSend));
+    }
+
+    private void SetReplyTarget(ChatMessage message)
+    {
+        if (message.Id.StartsWith("local:", StringComparison.Ordinal)) return;
+        _replyingTo = message;
+        _editingMessage = null;
+        ComposerContextTitle = "Replying to " + SenderName(message);
+        ComposerContextText = Shorten(MessageDisplayText(message), 140);
+        HasComposerContext = true;
+        _window.FocusMessageBox();
+    }
+
+    private void BeginEdit(ChatMessage message)
+    {
+        if (message.Id.StartsWith("local:", StringComparison.Ordinal) || message.IsVoice || message.ParsePoll() is not null)
+            return;
+        _editingMessage = message;
+        _replyingTo = null;
+        ComposerContextTitle = "Editing message";
+        ComposerContextText = Shorten(MessageDisplayText(message), 140);
+        HasComposerContext = true;
+        DraftText = message.Text;
+        _window.FocusMessageBox();
+    }
+
+    private void UpsertMessage(ChatMessage updated)
+    {
+        for (int i = 0; i < _messages.Count; i++)
+        {
+            if (_messages[i].Id == updated.Id)
+            {
+                _messages = _messages.Select(m => m.Id == updated.Id ? updated : m).ToList();
+                RenderMessages();
+                return;
+            }
+        }
+        _messages = _messages.Append(updated).ToList();
+        RenderMessages();
+    }
+
+    // ---------- Attachments, media and voice ----------
+
+    private async Task AttachFileAsync()
+    {
+        string? path = await _window.PickFileAsync(audioOnly: false);
+        if (path is null) return;
+        string ext = Path.GetExtension(path).ToLowerInvariant();
+        string kind = new[] { ".jpg", ".jpeg", ".png", ".gif", ".webp" }.Contains(ext) ? "photo"
+            : new[] { ".mp4", ".webm", ".mov" }.Contains(ext) ? "video" : "file";
+        await UploadFileAsync(path, kind);
+    }
+
+    private async Task AttachVoiceAsync()
+    {
+        string? path = await _window.PickFileAsync(audioOnly: true);
+        if (path is null) return;
+        if (SelectedChat is null) return;
+
+        try
+        {
+            byte[] bytes = await File.ReadAllBytesAsync(path);
+            string mime = VoiceAudioCache.MimeForUrl(path);
+            string ext = Path.GetExtension(path);
+            if (string.IsNullOrWhiteSpace(ext)) ext = ".webm";
+            StatusText = "Sending voice message…";
+            await _api.SendVoiceAsync(SelectedChat.Model.Id, bytes, "voice" + ext, mime, 0, _replyingTo?.Id);
+            ClearComposer();
+            await LoadMessagesAsync(SelectedChat.Model.Id);
+            StatusText = "Voice message sent.";
+        }
+        catch (Exception ex)
+        {
+            StatusText = "Voice upload failed: " + ex.Message;
+        }
+    }
+
+    private async Task UploadFileAsync(string path, string kind)
+    {
+        ChatViewModel? chat = SelectedChat;
+        if (chat is null)
+        {
+            StatusText = "Select a chat first.";
+            return;
+        }
+
+        string chatId = chat.Model.Id;
+        try
+        {
+            long length = new FileInfo(path).Length;
+            if (_settings.MaxFileBytes > 0 && length > _settings.MaxFileBytes)
+            {
+                StatusText = $"File is too large. Limit is {_settings.MaxFileBytes / (1024 * 1024)} MB.";
+                return;
+            }
+
+            string name = Path.GetFileName(path);
+            string mime = MimeForPath(path);
+            string localUrl = new Uri(Path.GetFullPath(path)).AbsoluteUri;
+            string payload = JsonSerializer.Serialize(new
+            {
+                url = localUrl,
+                fileName = name,
+                sizeBytes = length,
+                mime,
+                kind
+            });
+            ChatMessage? reply = _replyingTo;
+            var pending = new ChatMessage(
+                "local:upload-" + (++_pendingSequence),
+                chatId,
+                new ChatMessageSender(_user.Id, _user.Username, _user.Nickname, _user.AvatarUrl),
+                payload,
+                string.Empty,
+                DateTimeOffset.UtcNow,
+                reply is null ? null : new ReplyPreview(reply.Id, Shorten(MessageDisplayText(reply), 120), SenderName(reply)),
+                "uploading");
+
+            _pendingMessages.Add(pending);
+            RenderMessages();
+            IsUploading = true;
+            UploadProgress = 0;
+            StatusText = $"Uploading {name}… 0%";
+
+            var progress = new Progress<double>(p =>
+            {
+                double ratio = Math.Clamp(p / 100.0, 0, 1);
+                UploadProgress = ratio * 100;
+                UpdateUploadProgress(pending.Id, ratio);
+                StatusText = $"Uploading {name}… {ratio:P0}";
+            });
+            await new MediaUploadService(_api).UploadAsync(
+                chatId, path, kind, _settings.MaxFileBytes, progress);
+            _pendingMessages.Remove(pending);
+            ClearComposer();
+            await LoadMessagesAsync(chatId);
+            StatusText = "File sent.";
+        }
+        catch (Exception ex)
+        {
+            RemovePendingUpload();
+            StatusText = "Upload failed: " + ex.Message;
+            AppLog.Error("Media upload failed: " + ex.Message);
+        }
+        finally
+        {
+            IsUploading = false;
+            UploadProgress = 0;
+        }
+    }
+
+    private void UpdateUploadProgress(string messageId, double ratio)
+    {
+        foreach (MessageViewModel message in Messages)
+        {
+            if (message.Model.Id == messageId) message.SetUploadProgress(ratio);
+        }
+    }
+
+    private void RemovePendingUpload()
+    {
+        for (int i = _pendingMessages.Count - 1; i >= 0; i--)
+        {
+            if (string.Equals(_pendingMessages[i].Status, "uploading", StringComparison.OrdinalIgnoreCase))
+                _pendingMessages.RemoveAt(i);
+        }
+        RenderMessages();
+    }
+
+    private static string MimeForPath(string path)
+        => Path.GetExtension(path).ToLowerInvariant() switch
+        {
+            ".jpg" or ".jpeg" => "image/jpeg",
+            ".png" => "image/png",
+            ".gif" => "image/gif",
+            ".webp" => "image/webp",
+            ".bmp" => "image/bmp",
+            ".mp4" => "video/mp4",
+            ".webm" => "video/webm",
+            ".mov" => "video/quicktime",
+            ".avi" => "video/x-msvideo",
+            ".mp3" => "audio/mpeg",
+            ".ogg" => "audio/ogg",
+            ".wav" => "audio/wav",
+            ".m4a" => "audio/mp4",
+            ".pdf" => "application/pdf",
+            ".zip" => "application/zip",
+            _ => "application/octet-stream"
+        };
+
+    private async Task PlayVoiceAsync(MessageViewModel target)
+    {
+        VoicePayload? voice = target.Model.ParseVoice();
+        if (voice is null)
+        {
+            StatusText = "Voice message is unavailable.";
+            return;
+        }
+
+        try
+        {
+            byte[] bytes = await _voiceCache.GetAsync(ResolveMediaUrl(voice.Url));
+            string extension = Path.GetExtension(voice.Url.Split('?')[0]);
+            if (string.IsNullOrWhiteSpace(extension)) extension = ".webm";
+            string tempPath = Path.Combine(Path.GetTempPath(), "goping-voice-" + target.Id + extension);
+            await File.WriteAllBytesAsync(tempPath, bytes);
+            Process.Start(new ProcessStartInfo(tempPath) { UseShellExecute = true });
+            _listenedVoices.Add(target.Model.Id);
+            target.MarkListened();
+            StatusText = "Voice note opened in the default audio player.";
+        }
+        catch (Exception ex)
+        {
+            StatusText = "Voice playback failed: " + ex.Message;
+        }
+    }
+
+    private void OpenMedia(MessageViewModel target)
+    {
+        MediaPayload? media = target.Model.ParseMedia();
+        if (media is null || !IsMediaKind(media.Kind)) return;
+
+        _activeMedia = media;
+        _activeMediaUrl = ResolveMediaUrl(media.Url);
+        PreviewCaption = media.FileName + " · " + FormatSize(media.SizeBytes);
+        PreviewBitmap = null;
+        bool video = target.IsVideo;
+        PreviewIsVideo = video;
+        PreviewIsImage = !video;
+        IsMediaPreviewOpen = true;
+
+        if (video)
+        {
+            PreviewPositionText = "0:00";
+            PreviewDurationText = "0:00";
+            PreviewSeekValue = 0;
+            PreviewVolume = 1;
+            PreviewSpeedText = "1×";
+            _previewDurationSeconds = 0;
+            _window.ShowMediaPlayer(_activeMediaUrl);
+        }
+        else
+        {
+            _ = LoadPreviewAsync(_activeMediaUrl);
+        }
+    }
+
+    private async Task LoadPreviewAsync(string url)
+    {
+        try
+        {
+            Bitmap? bitmap = await _images.LoadAsync(url, 1920);
+            if (IsMediaPreviewOpen && PreviewIsImage)
+                PreviewBitmap = bitmap;
+        }
+        catch (Exception ex)
+        {
+            StatusText = "Preview failed: " + ex.Message;
+        }
+    }
+
+    private void CloseMediaPreview()
+    {
+        if (PreviewIsVideo) _window.HideMediaPlayer();
+        IsMediaPreviewOpen = false;
+        PreviewBitmap = null;
+        _activeMedia = null;
+        _activeMediaUrl = null;
+    }
+
+    private async Task SaveMediaAsync()
+    {
+        if (_activeMedia is null || _activeMediaUrl is null) return;
+        string? destination = await _window.PickSavePathAsync(_activeMedia.FileName);
+        if (destination is null) return;
+        try
+        {
+            string source = await EnsureActiveMediaFileAsync();
+            File.Copy(source, destination, true);
+            StatusText = "Saved to " + destination;
+            CloseMediaPreview();
+        }
+        catch (Exception ex)
+        {
+            StatusText = "Save failed: " + ex.Message;
+        }
+    }
+
+    private async Task OpenMediaExternallyAsync()
+    {
+        if (_activeMedia is null || _activeMediaUrl is null) return;
+        try
+        {
+            string path = await EnsureActiveMediaFileAsync();
+            Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            StatusText = "Could not open media: " + ex.Message;
+        }
+    }
+
+    private async Task OpenFolderAsync()
+    {
+        if (_activeMedia is null || _activeMediaUrl is null) return;
+        try
+        {
+            string path = await EnsureActiveMediaFileAsync();
+            string folder = Path.GetDirectoryName(path) ?? MediaImageService.DownloadsDirectory;
+            Process.Start(new ProcessStartInfo(folder) { UseShellExecute = true });
+            StatusText = "Opened folder " + folder;
+        }
+        catch (Exception ex)
+        {
+            StatusText = "Could not open folder: " + ex.Message;
+        }
+    }
+
+    private async Task<string> EnsureActiveMediaFileAsync()
+    {
+        string url = _activeMediaUrl!;
+        string fileName = _activeMedia!.FileName;
+        string? cached = _images.TryGetCachedFilePath(url, fileName);
+        if (cached is not null) return cached;
+
+        var progress = new Progress<double>(p => UploadProgress = p);
+        try
+        {
+            return await _images.DownloadToFileAsync(url, fileName, progress);
+        }
+        finally
+        {
+            UploadProgress = 0;
+        }
+    }
+
+    private void MediaScript(string script)
+        => _window.RunMediaPlayerScript(script);
+
+    private void SeekMedia(object? parameter)
+    {
+        double value = parameter is double d ? d
+            : double.TryParse(parameter?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed)
+                ? parsed : 0;
+        value = Math.Clamp(value, 0, 1000);
+        PreviewSeekValue = value;
+        if (_previewDurationSeconds > 0)
+            PreviewPositionText = FormatDuration((int)Math.Round(value / 1000.0 * _previewDurationSeconds));
+        double ratio = value / 1000.0;
+        MediaScript($"window.gopingPlayer.seek({ratio.ToString("R", CultureInfo.InvariantCulture)});");
+    }
+
+    private void SetMediaVolume(object? parameter)
+    {
+        double value = parameter is double d ? d
+            : double.TryParse(parameter?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed)
+                ? parsed : 1;
+        PreviewVolume = value;
+        MediaScript($"window.gopingPlayer.setVolume({PreviewVolume.ToString("R", CultureInfo.InvariantCulture)});");
+    }
+
+    private void CycleMediaSpeed()
+    {
+        double[] speeds = { 0.75, 1, 1.25, 1.5, 2 };
+        double current = double.TryParse(
+            PreviewSpeedText.TrimEnd('×', 'x'), NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed)
+            ? parsed : 1;
+        int index = Array.FindIndex(speeds, s => Math.Abs(s - current) < 0.01);
+        double next = speeds[(index + 1) % speeds.Length];
+        PreviewSpeedText = next.ToString(CultureInfo.InvariantCulture) + "×";
+        MediaScript($"window.gopingPlayer.setSpeed({next.ToString("R", CultureInfo.InvariantCulture)});");
+    }
+
+    /// <summary>Receives WebView player events posted by Assets/media/player.html.</summary>
+    public void HandleMediaPlayerMessage(string body)
+    {
+        try
+        {
+            using JsonDocument document = JsonDocument.Parse(body);
+            JsonElement root = document.RootElement;
+            string channel = ReadString(root, "channel") ?? string.Empty;
+            JsonElement valueNode = root.TryGetProperty("value", out JsonElement found) ? found : default;
+            switch (channel)
+            {
+                case "time":
+                    if (valueNode.TryGetDouble(out double position))
+                    {
+                        PreviewPositionText = FormatDuration((int)Math.Round(position));
+                        if (_previewDurationSeconds > 0)
+                            PreviewSeekValue = Math.Clamp(position / _previewDurationSeconds * 1000, 0, 1000);
+                    }
+                    break;
+                case "duration":
+                    if (valueNode.TryGetDouble(out double duration) && duration > 0)
+                    {
+                        _previewDurationSeconds = duration;
+                        PreviewDurationText = FormatDuration((int)Math.Round(duration));
+                    }
+                    break;
+                case "play":
+                case "pause":
+                case "ready":
+                    break;
+                case "error":
+                    StatusText = "Video playback error: " + (valueNode.ValueKind == JsonValueKind.String
+                        ? valueNode.GetString() ?? "unknown error"
+                        : "unknown error");
+                    break;
+            }
+        }
+        catch (JsonException) { }
+    }
+
+    // ---------- Polls, pinning, forwarding, deleting ----------
+
+    private async Task VotePollAsync(MessageViewModel target, string pollId, string optionId)
+    {
+        _ = target;
+        if (SelectedChat is null) return;
+        try
+        {
+            await _api.VotePollAsync(SelectedChat.Model.Id, pollId, optionId);
+            await LoadMessagesAsync(SelectedChat.Model.Id);
+            StatusText = "Vote recorded.";
+        }
+        catch (Exception ex)
+        {
+            StatusText = "Vote failed: " + ex.Message;
+        }
+    }
+
+    private void OpenForward(MessageViewModel target)
+    {
+        _forwardingMessage = target.Model;
+        ForwardTargets.Clear();
+        foreach (ChatSummary chat in _allChats.Where(c => c.Id != target.Model.ChatId))
+            ForwardTargets.Add(new ForwardTargetViewModel(this, chat));
+        IsForwardOpen = ForwardTargets.Count > 0;
+        if (!IsForwardOpen) StatusText = "There is no other chat to forward to.";
+    }
+
+    private async Task ForwardToAsync(ChatSummary target)
+    {
+        ChatMessage? message = _forwardingMessage;
+        IsForwardOpen = false;
+        _forwardingMessage = null;
+        if (message is null) return;
+        try
+        {
+            await _api.ForwardMessageAsync(target.Id, message.ChatId, message.Id);
+            StatusText = "Forwarded to " + target.Title;
+            await RefreshChatsAsync(selectFirst: false);
+            if (SelectedChat?.Model.Id == target.Id)
+                await LoadMessagesAsync(target.Id);
+        }
+        catch (Exception ex)
+        {
+            StatusText = "Forward failed: " + ex.Message;
+        }
+    }
+
+    private async Task PinAsync(MessageViewModel target, bool pinned, string? scope = null)
+    {
+        ChatMessage message = target.Model;
+        if (message.Id.StartsWith("local:", StringComparison.Ordinal)) return;
+        scope ??= pinned ? "chat" : message.PinScope;
+        if (string.IsNullOrWhiteSpace(scope)) return;
+        try
+        {
+            if (pinned)
+                await _api.PinMessageAsync(message.ChatId, message.Id, scope);
+            else
+                await _api.UnpinMessageAsync(message.ChatId, message.Id, scope);
+            await LoadMessagesAsync(message.ChatId);
+            StatusText = pinned ? "Message pinned." : "Pin removed.";
+        }
+        catch (Exception ex)
+        {
+            StatusText = "Pin failed: " + ex.Message;
+        }
+    }
+
+    private async Task DeleteAsync(MessageViewModel target)
+    {
+        ChatMessage message = target.Model;
+        if (message.Id.StartsWith("local:", StringComparison.Ordinal))
+        {
+            _pendingMessages.Remove(message);
+            RenderMessages();
+            return;
+        }
+        if (!_allowDeleteOthers && message.Sender.Id != _user.Id)
+        {
+            StatusText = "Deleting others' messages is disabled on this server.";
+            return;
+        }
+        try
+        {
+            bool forEveryone = message.Sender.Id == _user.Id;
+            await _api.DeleteMessageAsync(message.ChatId, message.Id, forEveryone);
+            if (ReferenceEquals(_replyingTo, message) || ReferenceEquals(_editingMessage, message))
+                ClearComposer();
+            _messageSignature = string.Empty;
+            await LoadMessagesAsync(message.ChatId);
+        }
+        catch (Exception ex)
+        {
+            StatusText = "Delete failed: " + ex.Message;
+        }
+    }
+
+    private async Task CopyAsync(MessageViewModel target)
+        => await _window.CopyToClipboardAsync(MessageDisplayText(target.Model));
+
+    // ---------- Realtime ----------
+
+    public async Task HandleRealtimeEventAsync(string payload)
+    {
+        try
+        {
+            using JsonDocument document = JsonDocument.Parse(payload);
+            JsonElement root = document.RootElement;
+            string type = ReadString(root, "type") ?? string.Empty;
+            if (type.StartsWith("call.", StringComparison.Ordinal))
+            {
+                await HandleCallEventAsync(root, type);
+                return;
+            }
+            if (type == "pong") return;
+
+            if (type == "typing")
+            {
+                string? chatId = ReadString(root, "chatId");
+                if (chatId is not null
+                    && chatId == SelectedChat?.Model.Id
+                    && !string.Equals(ReadString(root, "userId"), _user.Id, StringComparison.Ordinal))
+                {
+                    TypingText = "typing…";
+                    _ = ClearTypingAfterDelayAsync(chatId);
+                }
+                return;
+            }
+
+            if (type == "limits")
+            {
+                if (root.TryGetProperty("limits", out JsonElement limitsNode))
+                {
+                    try
+                    {
+                        LimitsConfig? limits = JsonSerializer.Deserialize<LimitsConfig>(
+                            limitsNode.GetRawText(), new JsonSerializerOptions(JsonSerializerDefaults.Web));
+                        if (limits is not null) ApplyLimits(limits);
+                    }
+                    catch (JsonException) { }
+                }
+                return;
+            }
+
+            if (type == "presence")
+            {
+                string? userId = ReadString(root, "userId");
+                bool online = root.TryGetProperty("online", out JsonElement onlineNode)
+                              && onlineNode.ValueKind == JsonValueKind.True;
+                foreach (ChatViewModel chat in Chats)
+                {
+                    if (!string.Equals(chat.Model.PeerUserId, userId, StringComparison.Ordinal)) continue;
+                    chat.Update(chat.Model with { PeerOnline = online });
+                    if (SelectedChat?.Model.Id == chat.Model.Id)
+                        PeerPresence = online ? "online" : "offline";
+                }
+                return;
+            }
+
+            string? eventChatId = ReadString(root, "chatId");
+            switch (type)
+            {
+                case "message.created":
+                    if (root.TryGetProperty("message", out JsonElement createdNode))
+                    {
+                        ChatMessage? created = JsonSerializer.Deserialize<ChatMessage>(
+                            createdNode.GetRawText(), new JsonSerializerOptions(JsonSerializerDefaults.Web));
+                        if (created is not null)
+                        {
+                            PrunePendingDuplicates(new[] { created });
+                            if (created.Sender.Id != _user.Id
+                                && eventChatId != SelectedChat?.Model.Id
+                                && _settings.ShowMessageNotifications
+                                && !created.IsCall)
+                            {
+                                IncrementUnread(eventChatId);
+                                StatusText = SenderName(created) + ": " + Shorten(MessageDisplayText(created), 120);
+                            }
+                        }
+                    }
+                    QueueRealtimeRefresh(chats: true, messages: eventChatId == SelectedChat?.Model.Id);
+                    break;
+                case "poll.updated":
+                case "message.deleted":
+                case "message.pinned":
+                case "messages.read":
+                    QueueRealtimeRefresh(chats: true, messages: eventChatId == SelectedChat?.Model.Id);
+                    break;
+                case "message.edited":
+                    if (root.TryGetProperty("message", out JsonElement editedNode))
+                    {
+                        ChatMessage? edited = JsonSerializer.Deserialize<ChatMessage>(
+                            editedNode.GetRawText(), new JsonSerializerOptions(JsonSerializerDefaults.Web));
+                        if (edited is not null && edited.ChatId == SelectedChat?.Model.Id)
+                            UpsertMessage(edited);
+                    }
+                    QueueRealtimeRefresh(chats: true, messages: false);
+                    break;
+                case "chat.created":
+                case "chat.updated":
+                    QueueRealtimeRefresh(chats: true, messages: false);
+                    break;
+            }
+        }
+        catch (JsonException) { }
+        catch (Exception ex)
+        {
+            AppLog.Error("Realtime event failed: " + ex.Message);
+        }
+    }
+
+    private async Task ClearTypingAfterDelayAsync(string chatId)
+    {
+        await Task.Delay(2500);
+        if (SelectedChat?.Model.Id == chatId) TypingText = string.Empty;
+    }
+
+    private void IncrementUnread(string? chatId)
+    {
+        if (string.IsNullOrWhiteSpace(chatId)) return;
+        int value = _unreadCounts.TryGetValue(chatId, out int current) ? current : 0;
+        _unreadCounts[chatId] = value + 1;
+        ChatViewModel? chat = Chats.FirstOrDefault(c => c.Model.Id == chatId);
+        chat?.SetUnread(value + 1);
+    }
+
+    private void QueueRealtimeRefresh(bool chats, bool messages)
+    {
+        _realtimeRefreshChats |= chats;
+        if (messages)
+        {
+            _realtimeRefreshMessages = true;
+            _realtimeRefreshChatId = SelectedChat?.Model.Id;
+        }
+        if (_handlingRealtime) return;
+        _ = DrainRealtimeRefreshAsync();
+    }
+
+    private async Task DrainRealtimeRefreshAsync()
+    {
+        if (_handlingRealtime) return;
+        _handlingRealtime = true;
+        try
+        {
+            while (_realtimeRefreshChats || _realtimeRefreshMessages)
+            {
+                bool chats = _realtimeRefreshChats;
+                bool messages = _realtimeRefreshMessages
+                                && _realtimeRefreshChatId is not null
+                                && _realtimeRefreshChatId == SelectedChat?.Model.Id;
+                _realtimeRefreshChats = false;
+                _realtimeRefreshMessages = false;
+                _realtimeRefreshChatId = null;
+                if (chats) await RefreshChatsAsync(selectFirst: false);
+                if (messages) await LoadMessagesAsync();
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Realtime refresh failed: " + ex.Message);
+        }
+        finally
+        {
+            _handlingRealtime = false;
+        }
+    }
+
+    public void SetRealtimeStatus(RealtimeStatus status, int attempt)
+    {
+        AppLog.Info($"Realtime: {status} (attempt {attempt})");
+        switch (status)
+        {
+            case RealtimeStatus.Connected:
+                ChatsTitle = "Chats · connected";
+                IsConnectionFailed = false;
+                if (_realtimeWasDisconnected)
+                {
+                    _realtimeWasDisconnected = false;
+                    _ = OnRealtimeReconnectedAsync();
+                }
+                break;
+            case RealtimeStatus.Reconnecting:
+                ChatsTitle = "Chats · reconnecting";
+                _realtimeWasDisconnected = true;
+                break;
+            case RealtimeStatus.Failed:
+                ChatsTitle = "Chats · error";
+                IsConnectionFailed = true;
+                break;
+        }
+    }
+
+    private async Task OnRealtimeReconnectedAsync()
+    {
+        try
+        {
+            if (_calls is not null) await _calls.OnRealtimeReconnectedAsync();
+            if (_realtime is not null) await _realtime.FlushPendingAsync();
+        }
+        catch
+        {
+            // Silent rejoin; polling handles failures.
+        }
+    }
+
+    private void RetryConnection()
+    {
+        IsConnectionFailed = false;
+        ChatsTitle = "Chats · reconnecting";
+        _realtime?.Reconnect();
+    }
+
+    private async Task HandleCallEventAsync(JsonElement root, string type)
+    {
+        string? callId = ReadString(root, "callId");
+        if (string.IsNullOrEmpty(callId) || _calls is null) return;
+        string peerName = SelectedChat?.Model.Title ?? "GoPing user";
+        switch (type)
+        {
+            case "call.invite":
+                await _calls.HandleInviteAsync(
+                    callId,
+                    ReadString(root, "chatId") ?? string.Empty,
+                    ReadString(root, "fromUserId") ?? string.Empty,
+                    peerName);
+                break;
+            case "call.accepted":
+                await _calls.HandleAcceptedAsync(callId);
+                break;
+            case "call.rejected":
+                await _calls.HandleRejectedAsync(callId);
+                break;
+            case "call.ended":
+                await _calls.HandleEndedAsync(callId);
+                break;
+            case "call.signal":
+                await _calls.HandleSignalAsync(
+                    callId,
+                    ReadString(root, "kind") ?? string.Empty,
+                    root.TryGetProperty("data", out JsonElement data) ? data : default);
+                break;
+            case "call.peer-rejoined":
+                await _calls.HandlePeerRejoinedAsync();
+                break;
+        }
+    }
+
+    // ---------- Calls ----------
+
+    private void OnCallIncoming(CallInfo call)
+    {
+        CallPeerName = call.PeerName;
+        CallStatus = "Incoming voice call";
+        IsIncomingCall = true;
+        IsActiveCall = false;
+        IsCallOverlayVisible = true;
+        StatusText = "Incoming call from " + call.PeerName;
+    }
+
+    private void OnCallStateChanged(global::GoPing.Services.CallStatus status, string text)
+    {
+        CallStatus = text;
+        AppLog.Info($"Call: {status} — {text}");
+        switch (status)
+        {
+            case global::GoPing.Services.CallStatus.Incoming:
+                IsCallOverlayVisible = true;
+                IsIncomingCall = true;
+                IsActiveCall = false;
+                break;
+            case global::GoPing.Services.CallStatus.Active:
+                IsCallOverlayVisible = true;
+                IsIncomingCall = false;
+                IsActiveCall = true;
+                _callConnectedAt ??= DateTime.UtcNow;
+                _callDurationTimer.Start();
+                break;
+            case global::GoPing.Services.CallStatus.Idle:
+            case global::GoPing.Services.CallStatus.Ended:
+            case global::GoPing.Services.CallStatus.Busy:
+                _callDurationTimer.Stop();
+                _callConnectedAt = null;
+                CallDuration = "0:00";
+                IsIncomingCall = false;
+                IsActiveCall = false;
+                IsCallOverlayVisible = false;
+                break;
+        }
+        UpdateCallButtonState();
+    }
+
+    private void OnCallSpeakingChanged(bool local, bool remote)
+        => CallStatus = local ? "You are speaking" : remote ? "Peer is speaking" : CallStatus;
+
+    private void OnCallStatsUpdated(CallStatsSnapshot stats)
+    {
+        string rtt = stats.RttMs is int ms ? ms + " ms" : "—";
+        string jitter = stats.JitterMs is double j ? j.ToString("F1", CultureInfo.InvariantCulture) + " ms" : "—";
+        string lost = stats.PacketsLost is int lostPackets ? lostPackets.ToString(CultureInfo.InvariantCulture) : "—";
+        CallStats = $"RTT {rtt} · Jitter {jitter} · Lost {lost}";
+    }
+
+    private void OnCallScreenShareStateChanged(bool active, string? source)
+    {
+        IsScreenSharing = active;
+        CallStatus = active ? "Sharing " + (source ?? "screen") : "Screen sharing stopped";
+    }
+
+    private void OnCallPeerMediaStateChanged(bool mic, bool camera)
+        => CallStatus = mic ? "Peer microphone on" : "Peer microphone muted";
+
+    private void OnCallBusy(string message)
+    {
+        StatusText = message;
+        CallStatus = message;
+    }
+
+    private void UpdateCallDuration()
+    {
+        if (_callConnectedAt is not DateTime started) return;
+        TimeSpan elapsed = DateTime.UtcNow - started;
+        CallDuration = $"{(int)elapsed.TotalMinutes}:{elapsed.Seconds:00}";
+    }
+
+    private void UpdateCallButtonState()
+    {
+        CanStartCall = CallEngineReady
+                       && _calls?.Current is null
+                       && SelectedChat is not null
+                       && !SelectedChat.Model.IsFavorites
+                       && !string.IsNullOrWhiteSpace(SelectedChat.Model.PeerUserId);
+        OnPropertyChanged(nameof(CanStartCall));
+    }
+
+    private async Task StartCallAsync()
+    {
+        if (_calls is null || SelectedChat is null) return;
+        ChatSummary chat = SelectedChat.Model;
+        if (chat.IsFavorites || string.IsNullOrWhiteSpace(chat.PeerUserId)) return;
+        try
+        {
+            IsCallOverlayVisible = true;
+            IsIncomingCall = false;
+            IsActiveCall = false;
+            CallPeerName = chat.Title;
+            CallStatus = "Calling…";
+            await _calls.StartOutgoingAsync(chat.Id, chat.PeerUserId, chat.Title);
+            UpdateCallButtonState();
+        }
+        catch (Exception ex)
+        {
+            CallStatus = ex.Message;
+        }
+    }
+
+    private async Task AcceptCallAsync()
+    {
+        if (_calls is null) return;
+        try { await _calls.AcceptIncomingAsync(); }
+        catch (Exception ex) { CallStatus = ex.Message; }
+    }
+
+    private async Task RejectCallAsync()
+    {
+        if (_calls is null) return;
+        try { await _calls.RejectIncomingAsync(); }
+        catch (Exception ex) { CallStatus = ex.Message; }
+    }
+
+    private async Task EndCallAsync()
+    {
+        if (_calls is null) return;
+        try { await _calls.EndAsync(); }
+        catch (Exception ex) { CallStatus = ex.Message; }
+    }
+
+    private async Task ToggleMuteAsync()
+    {
+        if (_calls is null) return;
+        IsMuted = !IsMuted;
+        try { await _calls.SetMutedAsync(IsMuted); }
+        catch (Exception ex) { CallStatus = ex.Message; IsMuted = !IsMuted; }
+    }
+
+    private async Task ToggleDeafenAsync()
+    {
+        if (_calls is null) return;
+        IsDeafened = !IsDeafened;
+        try { await _calls.SetDeafenedAsync(IsDeafened); }
+        catch (Exception ex) { CallStatus = ex.Message; IsDeafened = !IsDeafened; }
+    }
+
+    private async Task ToggleScreenShareAsync()
+    {
+        if (_calls is null) return;
+        try
+        {
+            if (IsScreenSharing)
+                await _calls.StopScreenShareAsync();
+            else
+                CallStatus = "Choose a screen or window source to start sharing.";
+        }
+        catch (Exception ex)
+        {
+            CallStatus = ex.Message;
+        }
+    }
+
+    // ---------- My avatar ----------
+
+    private async Task LoadMyAvatarAsync(bool refresh = false)
+    {
+        string? url = _user.AvatarUrl;
+        MyAvatarInitial = InitialFor(string.IsNullOrWhiteSpace(_user.Nickname) ? _user.Username : _user.Nickname);
+        if (string.IsNullOrWhiteSpace(url))
+        {
+            if (refresh) MyAvatarBitmap = null;
+            return;
+        }
+        try
+        {
+            string loadUrl = ResolveMediaUrl(url);
+            if (refresh)
+                loadUrl += (loadUrl.Contains('?') ? "&" : "?") + "v=" + DateTime.UtcNow.Ticks;
+            Bitmap? bitmap = await _images.LoadAsync(loadUrl, 80);
+            if (string.Equals(_user.AvatarUrl, url, StringComparison.Ordinal))
+                MyAvatarBitmap = bitmap;
+        }
+        catch
+        {
+            // Keep the existing avatar if a refresh fails.
+        }
+    }
+
+    private async Task UploadAvatarAsync()
+    {
+        string? path = await _window.PickFileAsync(audioOnly: false);
+        if (path is null) return;
+        StatusText = "Uploading avatar…";
+        try
+        {
+            UserProfile updated = await _api.UploadAvatarAsync(path);
+            _user = _user with
+            {
+                AvatarUrl = updated.AvatarUrl,
+                Nickname = updated.Nickname,
+                Username = updated.Username,
+                Bio = updated.Bio
+            };
+            OnPropertyChanged(nameof(User));
+            await LoadMyAvatarAsync(refresh: true);
+            StatusText = "Avatar updated.";
+        }
+        catch (Exception ex)
+        {
+            StatusText = "Avatar upload failed: " + ex.Message;
+            AppLog.Error("Avatar upload failed: " + ex.Message);
+        }
+    }
+
+    // ---------- Settings and maintenance ----------
+
+    private void ToggleTheme() => DarkTheme = !DarkTheme;
+
+    private void TogglePeerPanel()
+    {
+        IsPeerPanelVisible = !IsPeerPanelVisible;
+        if (_window is not null)
+            _window.SetPeerPanelWidth(IsPeerPanelVisible ? 300 : 0);
+    }
+
+    private void ApplyLimits(LimitsConfig limits)
+    {
+        _settings.ApplyLimits(limits);
+        MaxTextLengthText = limits.MaxTextLength.ToString(CultureInfo.InvariantCulture);
+        MaxVoiceSecondsText = limits.MaxVoiceSeconds.ToString(CultureInfo.InvariantCulture);
+        MaxCallMinutesText = limits.MaxCallMinutes.ToString(CultureInfo.InvariantCulture);
+        MaxFileBytesText = limits.MaxFileBytes.ToString(CultureInfo.InvariantCulture);
+        LimitsHint = "Limits are synced from the server.";
+    }
+
+    private async Task LoadLimitsFromServerAsync()
+    {
+        try { ApplyLimits(await _api.GetLimitsAsync()); }
+        catch { LimitsHint = "Server limits are unavailable. Local values are used."; }
+    }
+
+    private void SaveLimits()
+    {
+        if (int.TryParse(MaxTextLengthText, out int text)) _settings.MaxTextLength = Math.Clamp(text, 100, 100000);
+        if (int.TryParse(MaxVoiceSecondsText, out int voice)) _settings.MaxVoiceSeconds = Math.Clamp(voice, 1, 3600);
+        if (int.TryParse(MaxCallMinutesText, out int call)) _settings.MaxCallMinutes = Math.Max(0, call);
+        if (long.TryParse(MaxFileBytesText, out long file)) _settings.MaxFileBytes = Math.Clamp(file, 1024, 1024L * 1024 * 1024);
+        AppSettingsStore.Save(_settings);
+        LimitsHint = "Limits saved locally. Server values may override them on reconnect.";
+    }
+
+    private void ApplyActiveServer()
+    {
+        ServerEntry? active = _settings.ActiveServer;
+        if (active is null || string.IsNullOrWhiteSpace(active.Url)) return;
+        try
+        {
+            _api.SetBaseUrl(active.Url.Trim());
+            _realtime?.Reconnect();
+            AppLog.Info("Using server " + active.Name + " at " + active.Url);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Server address was rejected: " + ex.Message);
+        }
+    }
+
+    private void UpdateCacheSizeText()
+    {
+        long bytes = CacheService.EstimateSize();
+        CacheSizeText = bytes > 0
+            ? $"Local cache: {bytes / (1024.0 * 1024.0):F1} MB"
+            : "Local cache: empty";
+    }
+
+    private void ClearCache()
+    {
+        long before = CacheService.EstimateSize();
+        CacheService.Clear();
+        CacheSizeText = before > 0
+            ? $"About {before / (1024.0 * 1024.0):F1} MB will be removed on restart."
+            : "Cache is already empty.";
+        AppLog.Info("Cache cleanup scheduled.");
+    }
+
+    private async Task SignOutAsync()
+    {
+        try { await _api.LogoutAsync(); }
+        catch { /* local sign-out still succeeds */ }
+        SessionStore.Clear();
+        StopRealtime();
+        Close();
+        (global::GoPing.App.Current as global::GoPing.App)?.OpenLogin();
+    }
+
+    // ---------- Emoji catalog (Unicode text only) ----------
+
+    private void InitializeEmojis()
+    {
+        foreach (UnicodeEmojiCategory category in UnicodeEmojiCatalog.Categories)
+            EmojiCategories.Add(category.Name);
+        if (EmojiCategories.Count > 0)
+            _selectedEmojiCategory = EmojiCategories[0];
+        RefreshEmojis();
+    }
+
+    private void RefreshEmojis()
+    {
+        Emojis.Clear();
+        UnicodeEmojiCategory? category = UnicodeEmojiCatalog.Categories
+            .FirstOrDefault(c => c.Name == SelectedEmojiCategory);
+        IEnumerable<UnicodeEmoji> source = category?.Items
+                                           ?? UnicodeEmojiCatalog.Categories.SelectMany(c => c.Items);
+        foreach (UnicodeEmoji emoji in source.Take(160))
+            Emojis.Add(new EmojiItem(this, emoji.Char, emoji.Name));
+        OnPropertyChanged(nameof(SelectedEmojiCategory));
+    }
+
+    private void SelectEmoji(string emoji)
+    {
+        DraftText += emoji;
+        IsEmojiOpen = false;
+        _window.FocusMessageBox();
+    }
+
+    // ---------- Helpers ----------
+
+    private void OnAppLogAdded(AppLog.Entry entry)
+    {
+        if (ConsoleLines.Count >= 600) ConsoleLines.RemoveAt(0);
+        ConsoleLines.Add(entry.Line);
+    }
+
+    private string ResolveMediaUrl(string url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return url;
+        if (Uri.TryCreate(url, UriKind.Absolute, out _)) return url;
+        string baseUrl = _api.BaseUrl.TrimEnd('/');
+        return baseUrl + "/" + url.TrimStart('/');
+    }
+
+    private string MessageDisplayText(ChatMessage message)
+    {
+        if (message.IsVoice)
+        {
+            VoicePayload? voice = message.ParseVoice();
+            return voice is null ? "Voice message" : $"Voice note · {FormatDuration(voice.DurationSec)}";
+        }
+        ParsedPoll? poll = message.ParsePoll();
+        if (poll is not null) return "Poll: " + poll.Question;
+        MediaPayload? media = message.ParseMedia();
+        if (media is not null) return media.FileName;
+        if (message.IsForwarded && !string.IsNullOrWhiteSpace(message.ForwardedFromText))
+            return message.ForwardedFromText!;
+        return string.IsNullOrWhiteSpace(message.Text) ? message.IsCall ? "Call" : string.Empty : message.Text;
+    }
+
+    private string SenderName(ChatMessage message)
+        => string.IsNullOrWhiteSpace(message.Sender.Nickname) ? message.Sender.Username : message.Sender.Nickname;
+
+    private static string InitialFor(string value)
+    {
+        string trimmed = value.Trim();
+        return trimmed.Length == 0 ? "?" : char.ToUpperInvariant(trimmed[0]).ToString();
+    }
+
+    private static string PresenceText(DateTimeOffset? lastSeenAt)
+    {
+        if (lastSeenAt is null) return "last seen recently";
+        TimeSpan delta = DateTimeOffset.UtcNow - lastSeenAt.Value;
+        if (delta < TimeSpan.FromMinutes(5)) return "last seen just now";
+        if (delta < TimeSpan.FromHours(1)) return $"last seen {(int)delta.TotalMinutes}m ago";
+        if (delta < TimeSpan.FromHours(24)) return $"last seen {(int)delta.TotalHours}h ago";
+        return "last seen " + lastSeenAt.Value.LocalDateTime.ToString("d MMM", CultureInfo.InvariantCulture);
+    }
+
+    private static string FormatDaySeparator(DateTime day)
+    {
+        DateTime today = DateTime.Today;
+        if (day.Date == today) return "Today";
+        if (day.Date == today.AddDays(-1)) return "Yesterday";
+        return day.ToString("d MMMM yyyy", CultureInfo.CurrentCulture);
+    }
+
+    private static string FormatDuration(int seconds)
+        => $"{seconds / 60}:{seconds % 60:00}";
+
+    private static string FormatSize(long bytes)
+    {
+        if (bytes <= 0) return "0 B";
+        string[] units = { "B", "KB", "MB", "GB" };
+        double value = bytes;
+        int index = 0;
+        while (value >= 1024 && index < units.Length - 1) { value /= 1024; index++; }
+        return index == 0 ? $"{bytes} B" : $"{value:F1} {units[index]}";
+    }
+
+    private static string Shorten(string value, int max)
+        => value.Length <= max ? value : value[..max] + "…";
+
+    private static bool IsMediaKind(string? kind)
+        => string.Equals(kind, "photo", StringComparison.OrdinalIgnoreCase)
+           || string.Equals(kind, "video", StringComparison.OrdinalIgnoreCase)
+           || string.Equals(kind, "file", StringComparison.OrdinalIgnoreCase);
+
+    private static string NormalizeCaptureMode(string? mode)
+        => string.Equals(mode, "WGC", StringComparison.OrdinalIgnoreCase)
+           || string.Equals(mode, "GDI", StringComparison.OrdinalIgnoreCase)
+            ? mode!.ToUpperInvariant() : "Auto";
+
+    private static string NormalizeQuality(string? quality)
+        => string.Equals(quality, "FHD", StringComparison.OrdinalIgnoreCase)
+           || string.Equals(quality, "Native", StringComparison.OrdinalIgnoreCase)
+            ? quality!.ToUpperInvariant() : "HD";
+
+    private static SolidColorBrush BubbleBrush(bool dark, bool mine)
+        => new(Color.FromRgb(
+            dark ? (byte)(mine ? 0x26 : 0x1D) : (byte)(mine ? 0xE7 : 0xFF),
+            dark ? (byte)(mine ? 0x35 : 0x20) : (byte)(mine ? 0xF0 : 0xFF),
+            dark ? (byte)(mine ? 0x50 : 0x26) : (byte)(mine ? 0xFF : 0xFF)));
+
+    private void RefreshBubbleBrushes()
+    {
+        foreach (MessageViewModel message in Messages) message.RefreshTheme();
+        foreach (MessageViewModel message in PinnedMessages) message.RefreshTheme();
+    }
+
+    private static string? ReadString(JsonElement root, string name)
+        => root.TryGetProperty(name, out JsonElement node) && node.ValueKind == JsonValueKind.String
+            ? node.GetString()
+            : null;
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    private void OnPropertyChanged([CallerMemberName] string? name = null)
+        => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+
+    private bool SetProperty<T>(ref T field, T value, [CallerMemberName] string? name = null)
+    {
+        if (EqualityComparer<T>.Default.Equals(field, value)) return false;
+        field = value;
+        OnPropertyChanged(name);
+        return true;
+    }
+
+    public void ScrollToMessage(string messageId)
+    {
+        MessageViewModel? target = Messages.FirstOrDefault(m => m.Model.Id == messageId);
+        if (target is not null) _window.ScrollToMessage(target);
+        else _window.ScrollToMessagesEnd();
+    }
+
+    private void Close()
+        => _window.CloseWindowFromViewModel();
+
+    // ---------- Nested view models ----------
+
+    public sealed class ChatViewModel : INotifyPropertyChanged
+    {
+        private readonly MainViewModel _owner;
+        private ChatSummary _model;
+        private Bitmap? _avatar;
+        private int _unread;
+        private bool _typing;
+
+        public ChatViewModel(MainViewModel owner, ChatSummary model)
+        {
+            _owner = owner;
+            _model = model;
+            _unread = model.UnreadCount;
+            _typing = model.PeerTyping;
+        }
+
+        public ChatSummary Model => _model;
+        public string Title => _model.IsFavorites ? "★ Favorites" : _model.Title;
+        public string Initial => _model.IsFavorites ? "★" : InitialFor(_model.Title);
+        public string PreviewLine => _typing ? "typing…" : _model.PreviewLine;
+        public string TimeText => _model.LastMessageAt?.LocalDateTime.ToString("HH:mm") ?? string.Empty;
+        public bool IsOnline => _model.PeerOnline;
+        public bool IsTyping => _typing;
+        public bool HasUnread => _unread > 0;
+        public string UnreadText => _unread > 99 ? "99+" : _unread.ToString(CultureInfo.InvariantCulture);
+        public Brush PreviewBrush => _typing || _unread > 0 ? _owner.AccentBrush : _owner.MutedBrush;
+        public Bitmap? Avatar => _avatar;
+
+        public void Update(ChatSummary model)
+        {
+            _model = model;
+            _typing = model.PeerTyping;
+            OnPropertyChanged(nameof(Title));
+            OnPropertyChanged(nameof(Initial));
+            OnPropertyChanged(nameof(PreviewLine));
+            OnPropertyChanged(nameof(TimeText));
+            OnPropertyChanged(nameof(IsOnline));
+            OnPropertyChanged(nameof(IsTyping));
+            OnPropertyChanged(nameof(HasUnread));
+            OnPropertyChanged(nameof(UnreadText));
+        }
+
+        public void SetUnread(int count)
+        {
+            _unread = count;
+            OnPropertyChanged(nameof(HasUnread));
+            OnPropertyChanged(nameof(UnreadText));
+            OnPropertyChanged(nameof(PreviewBrush));
+        }
+
+        public void ClearUnread() => SetUnread(0);
+
+        public void SetTyping(bool typing)
+        {
+            _typing = typing;
+            OnPropertyChanged(nameof(IsTyping));
+            OnPropertyChanged(nameof(PreviewLine));
+            OnPropertyChanged(nameof(PreviewBrush));
+        }
+
+        public void SetAvatar(Bitmap bitmap)
+        {
+            _avatar = bitmap;
+            OnPropertyChanged(nameof(Avatar));
+        }
+
+        public void RefreshTheme() => OnPropertyChanged(nameof(PreviewBrush));
+
+        public event PropertyChangedEventHandler? PropertyChanged;
+
+        private void OnPropertyChanged(string name)
+            => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+    }
+
+    public sealed class MessageViewModel : INotifyPropertyChanged
+    {
+        private readonly MainViewModel _owner;
+        private readonly ParsedPoll? _poll;
+        private readonly MediaPayload? _media;
+        private static readonly Dictionary<string, SolidColorBrush> FileBadgeBrushes = new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["apk"] = new(Color.FromRgb(0xE8, 0x89, 0x0C)),
+            ["pdf"] = new(Color.FromRgb(0xD1, 0x34, 0x38)),
+            ["doc"] = new(Color.FromRgb(0x2B, 0x6C, 0xB0)),
+            ["docx"] = new(Color.FromRgb(0x2B, 0x6C, 0xB0)),
+            ["rtf"] = new(Color.FromRgb(0x2B, 0x6C, 0xB0)),
+            ["xls"] = new(Color.FromRgb(0x21, 0x7A, 0x45)),
+            ["xlsx"] = new(Color.FromRgb(0x21, 0x7A, 0x45)),
+            ["csv"] = new(Color.FromRgb(0x21, 0x7A, 0x45)),
+            ["ppt"] = new(Color.FromRgb(0xB7, 0x79, 0x1F)),
+            ["pptx"] = new(Color.FromRgb(0xB7, 0x79, 0x1F)),
+            ["zip"] = new(Color.FromRgb(0x6B, 0x46, 0xC1)),
+            ["7z"] = new(Color.FromRgb(0x6B, 0x46, 0xC1)),
+            ["rar"] = new(Color.FromRgb(0x6B, 0x46, 0xC1)),
+            ["tar"] = new(Color.FromRgb(0x6B, 0x46, 0xC1)),
+            ["gz"] = new(Color.FromRgb(0x6B, 0x46, 0xC1)),
+            ["mp3"] = new(Color.FromRgb(0x0E, 0x74, 0x90)),
+            ["ogg"] = new(Color.FromRgb(0x0E, 0x74, 0x90)),
+            ["wav"] = new(Color.FromRgb(0x0E, 0x74, 0x90)),
+            ["m4a"] = new(Color.FromRgb(0x0E, 0x74, 0x90)),
+            ["flac"] = new(Color.FromRgb(0x0E, 0x74, 0x90)),
+            ["txt"] = new(Color.FromRgb(0x47, 0x55, 0x69)),
+            ["json"] = new(Color.FromRgb(0x47, 0x55, 0x69)),
+            ["xml"] = new(Color.FromRgb(0x47, 0x55, 0x69)),
+            ["yaml"] = new(Color.FromRgb(0x47, 0x55, 0x69)),
+            ["yml"] = new(Color.FromRgb(0x47, 0x55, 0x69)),
+            ["exe"] = new(Color.FromRgb(0x43, 0x38, 0xCA)),
+            ["msi"] = new(Color.FromRgb(0x43, 0x38, 0xCA)),
+        };
+
+        private Bitmap? _thumbnail;
+        private bool _listened;
+        private bool _showDaySeparator;
+        private string _daySeparator = string.Empty;
+        private bool _isGroupStart;
+        private bool _isGroupEnd;
+        private bool _isUploading;
+        private double _uploadProgressRatio;
+
+        public MessageViewModel(MainViewModel owner, ChatMessage model)
+        {
+            _owner = owner;
+            Model = model;
+            _poll = model.ParsePoll();
+            _media = model.ParseMedia();
+
+            ReplyCommand = new RelayCommand(_ => owner.SetReplyTarget(model));
+            EditCommand = new RelayCommand(_ => owner.BeginEdit(model));
+            PinCommand = new RelayCommand(_ => owner.PinAsync(this, pinned: true));
+            UnpinCommand = new RelayCommand(_ => owner.PinAsync(this, pinned: false));
+            ForwardCommand = new RelayCommand(_ => owner.OpenForward(this));
+            DeleteCommand = new RelayCommand(_ => owner.DeleteAsync(this));
+            CopyCommand = new RelayCommand(_ => owner.CopyAsync(this));
+            OpenMediaCommand = new RelayCommand(_ => owner.OpenMedia(this));
+            PlayVoiceCommand = new RelayCommand(_ => owner.PlayVoiceAsync(this));
+            ShowPinnedCommand = new RelayCommand(_ => owner.ScrollToMessage(model.Id));
+
+            PollOptions = new ObservableCollection<PollOptionViewModel>();
+            if (_poll is not null)
+            {
+                int total = _poll.PollOptions.Sum(o => o.Votes);
+                foreach (PollOption option in _poll.PollOptions)
+                    PollOptions.Add(new PollOptionViewModel(owner, this, _poll.PollId, option, total));
+            }
+        }
+
+        public ChatMessage Model { get; }
+        public string Id => Model.Id;
+        public ObservableCollection<PollOptionViewModel> PollOptions { get; }
+
+        public ICommand ReplyCommand { get; }
+        public ICommand EditCommand { get; }
+        public ICommand PinCommand { get; }
+        public ICommand UnpinCommand { get; }
+        public ICommand ForwardCommand { get; }
+        public ICommand DeleteCommand { get; }
+        public ICommand CopyCommand { get; }
+        public ICommand OpenMediaCommand { get; }
+        public ICommand PlayVoiceCommand { get; }
+        public ICommand ShowPinnedCommand { get; }
+
+        public bool ShowDaySeparator { get => _showDaySeparator; set => SetProperty(ref _showDaySeparator, value, nameof(ShowDaySeparator)); }
+        public string DaySeparator { get => _daySeparator; set => SetProperty(ref _daySeparator, value, nameof(DaySeparator)); }
+        public bool IsGroupStart { get => _isGroupStart; set => SetProperty(ref _isGroupStart, value, nameof(IsGroupStart)); }
+        public bool IsGroupEnd { get => _isGroupEnd; set => SetProperty(ref _isGroupEnd, value, nameof(IsGroupEnd)); }
+
+        public Thickness GroupMargin => new(0, IsGroupStart && !ShowDaySeparator ? 1 : 8, 0, IsGroupEnd ? 3 : 1);
+        public CornerRadius BubbleCornerRadius => IsMine
+            ? new CornerRadius(14, IsGroupStart ? 4 : 14, IsGroupEnd ? 14 : 4, 14)
+            : new CornerRadius(IsGroupStart ? 4 : 14, 14, 14, IsGroupEnd ? 14 : 4);
+
+        public bool IsMine => string.Equals(Model.Sender.Id, _owner.User.Id, StringComparison.Ordinal);
+        public HorizontalAlignment BubbleAlignment => IsMine ? HorizontalAlignment.Right : HorizontalAlignment.Left;
+        public Brush BubbleBrush => IsMine ? _owner.MineBubbleBrush : _owner.OtherBubbleBrush;
+        public string TimeText => Model.CreatedAt.LocalDateTime.ToString("HH:mm", CultureInfo.InvariantCulture);
+        public string SenderLine => IsMine ? "You" : string.IsNullOrWhiteSpace(Model.Sender.Nickname) ? Model.Sender.Username : Model.Sender.Nickname;
+        public string DisplayText => _owner.MessageDisplayText(Model);
+        public bool ShowText => _poll is null && _media is null && !Model.IsVoice && !string.IsNullOrWhiteSpace(Model.Text);
+
+        public bool IsForwarded => Model.IsForwarded;
+        public string ForwardedHeader => "Forwarded from " + (Model.ForwardedFromSenderNickname ?? "unknown");
+        public string ForwardedText => Model.ForwardedFromText ?? string.Empty;
+
+        public bool HasReply => Model.ReplyTo is not null;
+        public string ReplySender => Model.ReplyTo?.SenderNickname ?? string.Empty;
+        public string ReplyText => Model.ReplyTo?.Text ?? string.Empty;
+
+        public bool HasPoll => _poll is not null;
+        public string PollQuestion => _poll?.Question ?? string.Empty;
+        public string PollFooter
+        {
+            get
+            {
+                if (_poll is null) return string.Empty;
+                int total = _poll.PollOptions.Sum(o => o.Votes);
+                return total == 0 ? "No votes yet" : $"{total} vote{(total == 1 ? string.Empty : "s")}";
+            }
+        }
+
+        public bool HasMedia => _media is not null && IsMediaKind(_media.Kind);
+        public bool IsVideo => HasMedia
+            && (string.Equals(_media!.Kind, "video", StringComparison.OrdinalIgnoreCase)
+                || _media.Mime.StartsWith("video/", StringComparison.OrdinalIgnoreCase)
+                || new[] { ".mp4", ".webm", ".mov", ".avi", ".mkv" }
+                    .Contains(Path.GetExtension(_media.FileName).ToLowerInvariant()));
+        public bool IsPhoto => HasMedia && !IsVideo
+            && (string.Equals(_media!.Kind, "photo", StringComparison.OrdinalIgnoreCase)
+                || _media.Mime.StartsWith("image/", StringComparison.OrdinalIgnoreCase)
+                || new[] { ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp" }
+                    .Contains(Path.GetExtension(_media.FileName).ToLowerInvariant()));
+        public bool IsFileCard => HasMedia && !IsPhoto && !IsVideo;
+        public string MediaFileName => _media?.FileName ?? string.Empty;
+        public string MediaMeta => _media is null ? string.Empty : $"{_media.Kind} · {FormatSize(_media.SizeBytes)}";
+        public Bitmap? Thumbnail => _thumbnail;
+        public bool HasThumbnail => _thumbnail is not null;
+        public bool HasNoThumbnail => _thumbnail is null;
+
+        private string FileExtension
+        {
+            get
+            {
+                string name = _media?.FileName ?? string.Empty;
+                int dot = name.LastIndexOf('.');
+                return dot >= 0 && dot < name.Length - 1
+                    ? name[(dot + 1)..].ToLowerInvariant()
+                    : string.Empty;
+            }
+        }
+
+        public string FileBadgeText
+        {
+            get
+            {
+                string extension = FileExtension;
+                return extension.Length == 0
+                    ? "FILE"
+                    : extension[..Math.Min(4, extension.Length)].ToUpperInvariant();
+            }
+        }
+
+        public Brush FileBadgeBrush
+            => FileBadgeBrushes.TryGetValue(FileExtension, out SolidColorBrush? brush)
+                ? brush
+                : _owner.AccentBrush;
+
+        public bool IsVoice => Model.IsVoice;
+        public string VoiceText
+        {
+            get
+            {
+                VoicePayload? voice = Model.ParseVoice();
+                return voice is null ? "Voice message" : $"Voice note · {FormatDuration(voice.DurationSec)}";
+            }
+        }
+        public string VoiceListenedText => _listened ? "✓" : string.Empty;
+        public bool IsListened => _listened;
+
+        public bool IsUploading => _isUploading
+            || string.Equals(Model.Status, "uploading", StringComparison.OrdinalIgnoreCase);
+        public double UploadProgressRatio => _uploadProgressRatio;
+        public string UploadProgressText => $"{Math.Round(_uploadProgressRatio * 100)}%";
+
+        public string StatusText
+        {
+            get
+            {
+                if (!IsMine) return string.Empty;
+                return (Model.Status ?? string.Empty).ToLowerInvariant() switch
+                {
+                    "uploading" => "Uploading…",
+                    "sending" => "Sending…",
+                    "sent" => "Sent",
+                    "read" => "Read",
+                    _ => string.Empty
+                };
+            }
+        }
+
+        public string EditedText => Model.EditedAt is null ? string.Empty : "edited";
+        public string PinText => string.IsNullOrWhiteSpace(Model.PinScope) ? string.Empty : "★";
+        public string PinnedPreview => Shorten(_owner.MessageDisplayText(Model), 80);
+        public bool CanEdit => IsMine && !Model.IsVoice && !Model.IsCall && _poll is null;
+        public bool CanPin => !Model.Id.StartsWith("local:", StringComparison.Ordinal) && string.IsNullOrWhiteSpace(Model.PinScope);
+        public bool IsPinned => !string.IsNullOrWhiteSpace(Model.PinScope);
+        public bool CanDelete => !Model.Id.StartsWith("local:", StringComparison.Ordinal);
+
+        public void SetThumbnail(Bitmap bitmap)
+        {
+            _thumbnail = bitmap;
+            OnPropertyChanged(nameof(Thumbnail));
+            OnPropertyChanged(nameof(HasThumbnail));
+            OnPropertyChanged(nameof(HasNoThumbnail));
+        }
+
+        public void SetUploadProgress(double ratio)
+        {
+            _isUploading = true;
+            _uploadProgressRatio = Math.Clamp(ratio, 0, 1);
+            OnPropertyChanged(nameof(IsUploading));
+            OnPropertyChanged(nameof(UploadProgressRatio));
+            OnPropertyChanged(nameof(UploadProgressText));
+        }
+
+        public void MarkListened()
+        {
+            _listened = true;
+            OnPropertyChanged(nameof(VoiceListenedText));
+            OnPropertyChanged(nameof(IsListened));
+        }
+
+        public void RefreshTheme()
+        {
+            OnPropertyChanged(nameof(BubbleBrush));
+            OnPropertyChanged(nameof(FileBadgeBrush));
+        }
+
+        public event PropertyChangedEventHandler? PropertyChanged;
+
+        private void OnPropertyChanged(string name)
+            => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+
+        private bool SetProperty<T>(ref T field, T value, [CallerMemberName] string? name = null)
+        {
+            if (EqualityComparer<T>.Default.Equals(field, value)) return false;
+            field = value;
+            OnPropertyChanged(name!);
+            return true;
+        }
+    }
+
+    public sealed class PollOptionViewModel
+    {
+        public PollOptionViewModel(MainViewModel owner, MessageViewModel target, string pollId, PollOption option, int total)
+        {
+            _ = target;
+            string percent = total > 0 ? $" {(option.Votes * 100.0 / total):F0}%" : string.Empty;
+            string votes = total > 0 ? $" ({option.Votes})" : string.Empty;
+            Label = option.Text + votes + percent;
+            VoteCommand = new RelayCommand(_ => owner.VotePollAsync(target, pollId, option.Id));
+        }
+
+        public string Label { get; }
+        public ICommand VoteCommand { get; }
+    }
+
+    public sealed class EmojiItem
+    {
+        public EmojiItem(MainViewModel owner, string emoji, string name)
+        {
+            Char = emoji;
+            Name = name;
+            SelectCommand = new RelayCommand(_ => owner.SelectEmoji(emoji));
+        }
+
+        public string Char { get; }
+        public string Name { get; }
+        public ICommand SelectCommand { get; }
+    }
+
+    public sealed class ForwardTargetViewModel
+    {
+        public ForwardTargetViewModel(MainViewModel owner, ChatSummary chat)
+        {
+            Title = chat.Title;
+            SelectCommand = new RelayCommand(_ => owner.ForwardToAsync(chat));
+        }
+
+        public string Title { get; }
+        public ICommand SelectCommand { get; }
+    }
+}
+
+internal sealed class RelayCommand : ICommand
+{
+    private readonly Action<object?>? _execute;
+    private readonly Func<object?, Task>? _executeAsync;
+    private readonly Func<object?, bool>? _canExecute;
+
+    public RelayCommand(Action<object?> execute, Func<object?, bool>? canExecute = null)
+    {
+        _execute = execute;
+        _canExecute = canExecute;
+    }
+
+    public RelayCommand(Func<object?, Task> executeAsync, Func<object?, bool>? canExecute = null)
+    {
+        _executeAsync = executeAsync;
+        _canExecute = canExecute;
+    }
+
+    public bool CanExecute(object? parameter) => _canExecute?.Invoke(parameter) ?? true;
+
+    public void Execute(object? parameter)
+    {
+        if (_execute is not null)
+        {
+            _execute(parameter);
+            return;
+        }
+        _ = RunAsync(parameter);
+    }
+
+    private async Task RunAsync(object? parameter)
+    {
+        try
+        {
+            if (_executeAsync is not null) await _executeAsync(parameter);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Command failed: " + ex.Message);
+        }
+    }
+
+    public event EventHandler? CanExecuteChanged;
+
+    public void RaiseCanExecuteChanged() => CanExecuteChanged?.Invoke(this, EventArgs.Empty);
+}

@@ -5,7 +5,6 @@ using System.Net.Http;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text.Json;
-using System.Windows;
 
 namespace GoPing.Services;
 

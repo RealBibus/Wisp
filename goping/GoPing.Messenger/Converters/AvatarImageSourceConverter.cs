@@ -1,40 +1,39 @@
-using System;
+using System.Collections.Concurrent;
 using System.Globalization;
-using System.Windows.Data;
-using System.Windows.Media.Imaging;
+using Avalonia.Data;
+using Avalonia.Data.Converters;
+using Avalonia.Media.Imaging;
 
 namespace GoPing.Converters;
 
-/// <summary>
-/// Преобразует URL аватарки в BitmapImage для привязки к Image.Source.
-/// </summary>
+/// <summary>Loads a remote avatar into an Avalonia bitmap with a small in-memory cache.</summary>
 public sealed class AvatarImageSourceConverter : IValueConverter
 {
-    public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
-    {
-        if (value is not string url || string.IsNullOrWhiteSpace(url))
-        {
-            return null!;
-        }
+    private static readonly ConcurrentDictionary<string, Bitmap?> Cache = new();
+    private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(15) };
 
+    public object? Convert(object? value, Type targetType, object? parameter, CultureInfo culture)
+    {
+        if (value is not string url || string.IsNullOrWhiteSpace(url)) return null;
+        if (Cache.TryGetValue(url, out Bitmap? cached)) return cached;
+
+        Bitmap? bitmap = null;
         try
         {
-            var bitmap = new BitmapImage();
-            bitmap.BeginInit();
-            bitmap.UriSource = new Uri(url, UriKind.Absolute);
-            // OnLoad загружает байты сразу. С OnDemand замораживание ниже
-            // отменяет отложенную загрузку, и аватарка остаётся пустой.
-            bitmap.CacheOption = BitmapCacheOption.OnLoad;
-            bitmap.EndInit();
-            bitmap.Freeze();
-            return bitmap;
+            using HttpResponseMessage response = Http.GetAsync(url).GetAwaiter().GetResult();
+            response.EnsureSuccessStatusCode();
+            using Stream stream = response.Content.ReadAsStream();
+            bitmap = new Bitmap(stream);
         }
         catch
         {
-            return null!;
+            bitmap = null;
         }
+        if (Cache.Count > 128) Cache.Clear();
+        Cache[url] = bitmap;
+        return bitmap;
     }
 
-    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture)
-        => Binding.DoNothing;
+    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture)
+        => BindingOperations.DoNothing;
 }

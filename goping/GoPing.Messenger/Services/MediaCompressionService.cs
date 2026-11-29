@@ -1,36 +1,30 @@
 using System.IO;
 using System.Text;
-using System.Windows.Media;
-using System.Windows.Media.Imaging;
 
 namespace GoPing.Services;
 
-/// <summary>Prepares media files for upload without platform-specific codecs.</summary>
+/// <summary>
+/// Cross-platform media preparation. Files are uploaded untouched so every
+/// format is supported; only the MIME type/extension is derived from content.
+/// </summary>
 public sealed class MediaCompressionService
 {
-    /// <summary>
-    /// Downsamples and re-encodes images as JPEG. Windows imaging (WIC) also
-    /// handles WebP, so screenshots saved in that format can be sent too.
-    /// Animated GIFs are kept untouched.
-    /// </summary>
     public Task<(byte[] Bytes, string Mime, string Extension)> CompressImageAsync(
         byte[] input, int maxDimension = 1920, int quality = 82)
     {
-        if (input is null) throw new ArgumentNullException(nameof(input));
+        ArgumentNullException.ThrowIfNull(input);
         if (input.Length == 0) throw new ArgumentException("The image is empty.", nameof(input));
 
-        return Task.Run(() => CompressImage(input, Math.Max(1, maxDimension), Math.Clamp(quality, 1, 100)));
+        string mime = ImageMime(input);
+        return Task.FromResult((input, mime, ExtensionForMime(mime)));
     }
 
-    /// <summary>
-    /// Media Foundation re-encoding is not used here because it would require COM
-    /// interop setup outside this patch. The server-side maxFileBytes limit applies.
-    /// </summary>
     public Task<(byte[] Bytes, string Mime, string Extension)> CompressVideoAsync(
         byte[] input, long maxBytes, IProgress<double>? progress = null)
     {
-        if (input is null) throw new ArgumentNullException(nameof(input));
+        ArgumentNullException.ThrowIfNull(input);
         string extension = VideoExtension(input);
+        progress?.Report(100);
         return Task.FromResult((input, MimeForExtension(extension), extension));
     }
 
@@ -50,74 +44,27 @@ public sealed class MediaCompressionService
         return string.IsNullOrWhiteSpace(result) ? "upload.bin" : result;
     }
 
-    private static (byte[] Bytes, string Mime, string Extension) CompressImage(
-        byte[] input, int maxDimension, int quality)
+    private static string ImageMime(byte[] input)
     {
         if (input.Length >= 3 && input[0] == (byte)'G' && input[1] == (byte)'I' && input[2] == (byte)'F')
-            return (input, "image/gif", ".gif");
-
-        using var source = new MemoryStream(input, writable: false);
-        BitmapFrame frame = BitmapFrame.Create(
-            source, BitmapCreateOptions.IgnoreColorProfile, BitmapCacheOption.OnLoad);
-
-        var group = new TransformGroup();
-        AddOrientation(group, ReadOrientation(frame.Metadata as BitmapMetadata));
-        double scale = Math.Min(1.0, (double)maxDimension / Math.Max(frame.PixelWidth, frame.PixelHeight));
-        if (scale < 1.0) group.Children.Add(new ScaleTransform(scale, scale));
-
-        BitmapSource output = group.Children.Count > 0
-            ? new TransformedBitmap(frame, group)
-            : frame;
-
-        var encoder = new JpegBitmapEncoder { QualityLevel = quality };
-        encoder.Frames.Add(BitmapFrame.Create(output));
-        using var target = new MemoryStream();
-        encoder.Save(target);
-        return (target.ToArray(), "image/jpeg", ".jpg");
+            return "image/gif";
+        if (input.Length >= 8 && input[0] == 0x89 && input[1] == (byte)'P' && input[2] == (byte)'N' && input[3] == (byte)'G')
+            return "image/png";
+        if (input.Length >= 12 && input[0] == (byte)'R' && input[1] == (byte)'I' && input[2] == (byte)'F' && input[3] == (byte)'F'
+            && input[8] == (byte)'W' && input[9] == (byte)'E' && input[10] == (byte)'B' && input[11] == (byte)'P')
+            return "image/webp";
+        if (input.Length >= 2 && input[0] == 0xFF && input[1] == 0xD8) return "image/jpeg";
+        return "application/octet-stream";
     }
 
-    private static int ReadOrientation(BitmapMetadata? metadata)
+    private static string ExtensionForMime(string mime) => mime switch
     {
-        try
-        {
-            object? value = metadata?.GetQuery("System.Orientation");
-            return value is null ? 1 : Convert.ToInt32(value);
-        }
-        catch
-        {
-            return 1;
-        }
-    }
-
-    private static void AddOrientation(TransformGroup group, int orientation)
-    {
-        switch (orientation)
-        {
-            case 2:
-                group.Children.Add(new ScaleTransform(-1, 1));
-                break;
-            case 3:
-                group.Children.Add(new RotateTransform(180));
-                break;
-            case 4:
-                group.Children.Add(new ScaleTransform(1, -1));
-                break;
-            case 5:
-                group.Children.Add(new RotateTransform(90));
-                group.Children.Add(new ScaleTransform(-1, 1));
-                break;
-            case 6:
-                group.Children.Add(new RotateTransform(90));
-                break;
-            case 7:
-                group.Children.Add(new RotateTransform(270));
-                group.Children.Add(new ScaleTransform(-1, 1));
-                break;
-            case 8:
-                group.Children.Add(new RotateTransform(270));
-                break;
-        }
-    }
+        "image/gif" => ".gif",
+        "image/png" => ".png",
+        "image/webp" => ".webp",
+        "image/jpeg" => ".jpg",
+        _ => ".bin"
+    };
 
     private static string VideoExtension(byte[] input)
     {

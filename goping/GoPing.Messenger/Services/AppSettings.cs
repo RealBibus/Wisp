@@ -28,6 +28,7 @@ public sealed class AppSettings
     public string ActiveServerId { get; set; } = string.Empty;
     public bool ExperimentalTyping { get; set; }
     public bool NativeNotifications { get; set; } = true;
+    public bool DarkTheme { get; set; }
     public int MaxTextLength { get; set; } = 4000;
     public int MaxVoiceSeconds { get; set; } = 300;
     public int MaxCallMinutes { get; set; }

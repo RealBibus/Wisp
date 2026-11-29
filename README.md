@@ -28,7 +28,7 @@ GoPing is a small messenger for you and your friends. The Windows client talks t
 ```
 goping/
   server/              Java 21, Spring Boot, SQLite (REST and WebSocket)
-  GoPing.Messenger/    Windows WPF client (.NET 10, WebView2)
+  GoPing.Messenger/    cross-platform Avalonia client (.NET 10)
   installer/           Inno Setup installer and release scripts
 docs/API.md            API reference
 LICENSE                MIT license

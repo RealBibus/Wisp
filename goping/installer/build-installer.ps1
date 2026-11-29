@@ -3,24 +3,26 @@
 Publishes GoPing Messenger and compiles the branded native Inno Setup installer.
 
 .DESCRIPTION
-1. Runs dotnet publish for GoPing.Messenger (self-contained, win-x64).
+1. Runs dotnet publish for the cross-platform Avalonia GoPing.Messenger (self-contained).
 2. Compiles installer/GoPing.iss with ISCC.exe into installer\output:
    GoPing-Setup-v{version}-win-x64.exe
 
 The result is a native Windows installer with custom branded wizard images,
 per-user install, desktop/Start menu shortcuts and a normal uninstall entry.
-It is roughly half the size of the old single-file WPF installer because the
-published files are LZMA2-compressed by Inno Setup instead of being embedded
-twice (zip inside a self-contained .NET host).
+The published files are LZMA2-compressed by Inno Setup instead of being
+embedded twice (zip inside a self-contained .NET host).
 
 Prerequisites:
-- .NET SDK 10 (net10.0-windows target)
-- Inno Setup 6: https://jrsoftware.org/isdl.php
+- .NET SDK 10 (net10.0 target)
+- Inno Setup 6: https://jrsoftware.org/isdl.php (Windows installer only;
+  use -SkipInstaller for macOS/Linux RIDs)
 
 Usage:
   powershell -ExecutionPolicy Bypass -File .\installer\build-installer.ps1
   powershell -ExecutionPolicy Bypass -File .\installer\build-installer.ps1 -Configuration Debug
   powershell -ExecutionPolicy Bypass -File .\installer\build-installer.ps1 -SkipInstaller  # publish only
+  powershell -ExecutionPolicy Bypass -File .\installer\build-installer.ps1 -Runtime osx-arm64 -SkipInstaller
+  powershell -ExecutionPolicy Bypass -File .\installer\build-installer.ps1 -Runtime linux-x64 -SkipInstaller
 #>
 
 [CmdletBinding()]
@@ -41,7 +43,7 @@ $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $repoRoot = Resolve-Path (Join-Path $scriptDir '..')
 $project = Join-Path $repoRoot 'GoPing.Messenger\GoPing.Messenger.csproj'
 $issFile = Join-Path $scriptDir 'GoPing.iss'
-$publishDir = Join-Path $scriptDir 'publish\win-x64'
+$publishDir = Join-Path $scriptDir "publish\$Runtime"
 $outputDir = Join-Path $scriptDir 'output'
 
 if (-not (Test-Path $project)) {
@@ -107,7 +109,7 @@ if (-not $iscc) {
     throw "Inno Setup 6 compiler (ISCC.exe) not found. Install it from https://jrsoftware.org/isdl.php"
 }
 
-$finalName = "GoPing-Setup-v$version-win-x64.exe"
+$finalName = "GoPing-Setup-v$version-$Runtime.exe"
 $finalPath = Join-Path $outputDir $finalName
 if (Test-Path $finalPath) {
     Remove-Item -Force $finalPath

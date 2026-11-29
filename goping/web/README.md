@@ -1,7 +1,7 @@
 # GoPing Web
 
 Browser client for the GoPing server. React + TypeScript + Vite. The UI follows
-the desktop WPF client's light palette and layout, with an optional dark theme
+the desktop Avalonia client's light palette and layout, with an optional dark theme
 toggle in the title bar.
 
 ## Run

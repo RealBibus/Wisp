@@ -280,7 +280,7 @@ Environment variables can also be set in a `.env` file in the working directory.
 
 The four limit values are runtime settings. `POST /api/v1/admin/limits` changes them without a restart and broadcasts a `limits` frame.
 
-The WPF client uses `GOPING_API_URL` to select the server. With no value set, `ApiClient` falls back to `http://26.68.224.240:8080`.
+The Avalonia desktop client uses `GOPING_API_URL` to select the server. With no value set, `ApiClient` falls back to `http://26.68.224.240:8080`.
 
 ### Fork checklist
 
