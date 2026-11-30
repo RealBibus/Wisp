@@ -100,7 +100,14 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private bool _voiceRecording;
     private bool _voiceHoldActive;
     private bool _voicePlaying;
+    private bool _voiceStartPending;
     private string? _activeVoiceMessageId;
+    private double _voicePositionSec;
+    private double _voiceDurationSec;
+    private double _pendingVoiceTime;
+    private double _pendingVoiceDuration;
+    private static readonly double[] VoiceSpeeds = [1, 1.25, 1.5, 2, 3, 4];
+    private readonly DispatcherTimer _voiceProgressTimer = new() { Interval = TimeSpan.FromMilliseconds(120) };
     private TaskCompletionSource<VoiceRecordingResult>? _voiceRecordTcs;
     private readonly DispatcherTimer _voiceRecordTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private DateTime _voiceRecordingStartedAt;
@@ -128,6 +135,20 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private string _screenCaptureMode = "Auto";
     private string _screenShareQuality = "HD";
 
+    private UpdateInfo? _pendingUpdate;
+    private bool _updateBusy;
+    private string _updateVersionText = $"Current version: {UpdateService.CurrentVersion}";
+    private string _updateStatusText =
+        "Updates download automatically when available. Click Install to apply and restart.";
+    private string _updateNotesText = string.Empty;
+    private string _installButtonText = "Install update";
+    private string _updateAvailableTooltip = "Update available";
+    private double _updateProgress;
+    private bool _isUpdateAvailable;
+    private bool _isUpdateInstallVisible;
+    private bool _isUpdateProgressVisible;
+    private bool _hasUpdateNotes;
+
     private Bitmap? _myAvatarBitmap;
     private string _myAvatarInitial = "?";
 
@@ -144,13 +165,18 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private double _previewDurationSeconds;
 
     private string _callPeerName = string.Empty;
+    private Bitmap? _callPeerAvatar;
     private string _callStatus = string.Empty;
     private string _callDuration = "0:00";
     private string _callStats = string.Empty;
     private bool _isCallOverlayVisible;
     private bool _isCallVideoVisible;
+    private bool _isSelfPreviewVisible;
     private bool _isIncomingCall;
     private bool _isActiveCall;
+    private bool _isOutgoingCall;
+    private bool _isLocalSpeaking;
+    private bool _isRemoteSpeaking;
     private bool _isMuted;
     private bool _isDeafened;
     private bool _isScreenSharing;
@@ -161,10 +187,9 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private TaskCompletionSource<bool>? _permissionTcs;
     private bool _isScreenPickerVisible;
     private bool _isVolumePanelVisible;
-    private bool _isShareSettingsVisible;
     private double _peerCallVolume = 1;
-    private ScreenShareSource? _selectedMonitor;
-    private ScreenShareSource? _selectedWindow;
+    private ScreenShareItem? _selectedMonitor;
+    private ScreenShareItem? _selectedWindow;
     private DateTime? _callConnectedAt;
     private bool _allowDeleteOthers = true;
 
@@ -211,6 +236,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         AttachVoiceCommand = new RelayCommand(_ => AttachVoiceAsync());
         CancelVoiceRecordingCommand = new RelayCommand(_ => CancelVoiceRecordingAsync());
         StopVoiceRecordingCommand = new RelayCommand(_ => StopAndSendVoiceAsync());
+        CycleVoiceSpeedCommand = new RelayCommand(_ => CycleVoiceSpeed());
         ToggleEmojiCommand = new RelayCommand(_ => ToggleEmoji());
         TogglePollComposerCommand = new RelayCommand(_ => TogglePollComposer());
         CancelPollCommand = new RelayCommand(_ => CancelPoll());
@@ -220,8 +246,10 @@ public sealed class MainViewModel : INotifyPropertyChanged
         ToggleConsoleCommand = new RelayCommand(_ => IsConsoleOpen = !IsConsoleOpen);
         CloseConsoleCommand = new RelayCommand(_ => IsConsoleOpen = false);
         ClearConsoleCommand = new RelayCommand(_ => { AppLog.Clear(); ConsoleLines.Clear(); });
-        OpenSettingsCommand = new RelayCommand(_ => IsSettingsOpen = true);
+        OpenSettingsCommand = new RelayCommand(_ => OpenSettings());
         CloseSettingsCommand = new RelayCommand(_ => IsSettingsOpen = false);
+        CheckForUpdatesCommand = new RelayCommand(_ => RunUpdateCheckAsync());
+        InstallUpdateCommand = new RelayCommand(_ => UpdateInstallButtonAsync());
         TogglePeerPanelCommand = new RelayCommand(_ => TogglePeerPanel());
         ClosePeerPanelCommand = new RelayCommand(_ => IsPeerPanelVisible = false);
         OpenProfileCommand = new RelayCommand(_ => OpenProfile());
@@ -247,8 +275,6 @@ public sealed class MainViewModel : INotifyPropertyChanged
         ToggleVolumePanelCommand = new RelayCommand(_ => IsVolumePanelVisible = !IsVolumePanelVisible);
         CloseVolumePanelCommand = new RelayCommand(_ => IsVolumePanelVisible = false);
         SetPeerCallVolumeCommand = new RelayCommand(p => SetPeerCallVolume(p));
-        ToggleShareSettingsCommand = new RelayCommand(_ => IsShareSettingsVisible = !IsShareSettingsVisible);
-        CloseShareSettingsCommand = new RelayCommand(_ => IsShareSettingsVisible = false);
         SignOutCommand = new RelayCommand(_ => SignOutAsync());
         ClearCacheCommand = new RelayCommand(_ => ClearCache());
         UploadAvatarCommand = new RelayCommand(_ => UploadAvatarAsync());
@@ -267,6 +293,11 @@ public sealed class MainViewModel : INotifyPropertyChanged
         {
             if (!_voiceRecording) return;
             VoiceRecordingText = FormatVoiceDuration((int)(DateTime.UtcNow - _voiceRecordingStartedAt).TotalSeconds);
+        };
+        _voiceProgressTimer.Tick += (_, _) =>
+        {
+            _voiceProgressTimer.Stop();
+            UpdateVoicePlaybackProgress(_pendingVoiceTime, _pendingVoiceDuration);
         };
         AppLog.Added += OnAppLogAdded;
         foreach (AppLog.Entry entry in AppLog.Snapshot())
@@ -288,8 +319,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
         get => _emojiSearch;
         set { if (SetProperty(ref _emojiSearch, value)) RefreshEmojis(); }
     }
-    public ObservableCollection<ScreenShareSource> Monitors { get; } = new();
-    public ObservableCollection<ScreenShareSource> Windows { get; } = new();
+    public ObservableCollection<ScreenShareItem> Monitors { get; } = new();
+    public ObservableCollection<ScreenShareItem> Windows { get; } = new();
 
     public IReadOnlyList<string> ScreenCaptureModes { get; }
     public IReadOnlyList<string> ScreenShareQualities { get; }
@@ -309,6 +340,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public ICommand AttachVoiceCommand { get; }
     public ICommand CancelVoiceRecordingCommand { get; }
     public ICommand StopVoiceRecordingCommand { get; }
+    public ICommand CycleVoiceSpeedCommand { get; }
     public ICommand ToggleEmojiCommand { get; }
     public ICommand TogglePollComposerCommand { get; }
     public ICommand CancelPollCommand { get; }
@@ -320,6 +352,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public ICommand ClearConsoleCommand { get; }
     public ICommand OpenSettingsCommand { get; }
     public ICommand CloseSettingsCommand { get; }
+    public ICommand CheckForUpdatesCommand { get; }
+    public ICommand InstallUpdateCommand { get; }
     public ICommand TogglePeerPanelCommand { get; }
     public ICommand ClosePeerPanelCommand { get; }
     public ICommand OpenProfileCommand { get; }
@@ -345,8 +379,6 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public ICommand ToggleVolumePanelCommand { get; }
     public ICommand CloseVolumePanelCommand { get; }
     public ICommand SetPeerCallVolumeCommand { get; }
-    public ICommand ToggleShareSettingsCommand { get; }
-    public ICommand CloseShareSettingsCommand { get; }
     public ICommand SignOutCommand { get; }
     public ICommand ClearCacheCommand { get; }
     public ICommand UploadAvatarCommand { get; }
@@ -401,6 +433,34 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public ObservableCollection<double> VoiceLevels => _voiceLevels;
     public string SelectedEmojiCategory { get => _selectedEmojiCategory; set { if (SetProperty(ref _selectedEmojiCategory, value)) RefreshEmojis(); } }
     public string CacheSizeText { get => _cacheSizeText; set => SetProperty(ref _cacheSizeText, value); }
+
+    public string UpdateVersionText { get => _updateVersionText; set => SetProperty(ref _updateVersionText, value); }
+    public string UpdateStatusText { get => _updateStatusText; set => SetProperty(ref _updateStatusText, value); }
+    public string UpdateNotesText { get => _updateNotesText; set => SetProperty(ref _updateNotesText, value); }
+    public string InstallButtonText { get => _installButtonText; set => SetProperty(ref _installButtonText, value); }
+    public string UpdateAvailableTooltip { get => _updateAvailableTooltip; set => SetProperty(ref _updateAvailableTooltip, value); }
+    public double UpdateProgress { get => _updateProgress; set => SetProperty(ref _updateProgress, value); }
+    public bool IsUpdateAvailable { get => _isUpdateAvailable; set => SetProperty(ref _isUpdateAvailable, value); }
+    public bool IsUpdateInstallVisible { get => _isUpdateInstallVisible; set => SetProperty(ref _isUpdateInstallVisible, value); }
+    public bool IsUpdateProgressVisible { get => _isUpdateProgressVisible; set => SetProperty(ref _isUpdateProgressVisible, value); }
+    public bool HasUpdateNotes { get => _hasUpdateNotes; set => SetProperty(ref _hasUpdateNotes, value); }
+    public bool UpdateBusy { get => _updateBusy; set => SetProperty(ref _updateBusy, value); }
+    public bool IsUpdateSupported =>
+        OperatingSystem.IsWindows() || OperatingSystem.IsLinux() || OperatingSystem.IsMacOS();
+
+    public bool UseBetaUpdates
+    {
+        get => _settings.UseBetaUpdates;
+        set
+        {
+            if (value == _settings.UseBetaUpdates) return;
+            _settings.UseBetaUpdates = value;
+            AppSettingsStore.Save(_settings);
+            OnPropertyChanged();
+            AppLog.Info("Beta updates " + (value ? "enabled" : "disabled") + ".");
+            if (IsUpdateSupported) _ = RunUpdateCheckAsync();
+        }
+    }
     public Bitmap? MyAvatarBitmap
     {
         get => _myAvatarBitmap;
@@ -456,14 +516,41 @@ public sealed class MainViewModel : INotifyPropertyChanged
     }
     public string PreviewSpeedText { get => _previewSpeedText; set => SetProperty(ref _previewSpeedText, value); }
 
-    public string CallPeerName { get => _callPeerName; set => SetProperty(ref _callPeerName, value); }
+    public string CallPeerName
+    {
+        get => _callPeerName;
+        set
+        {
+            if (!SetProperty(ref _callPeerName, value)) return;
+            OnPropertyChanged(nameof(CallPeerInitial));
+        }
+    }
+    /// <summary>First letter shown in the call avatar circle (same rule as chat avatars).</summary>
+    public string CallPeerInitial => InitialFor(_callPeerName);
+    public Bitmap? CallPeerAvatar
+    {
+        get => _callPeerAvatar;
+        set
+        {
+            if (!SetProperty(ref _callPeerAvatar, value)) return;
+            OnPropertyChanged(nameof(HasCallPeerAvatar));
+            OnPropertyChanged(nameof(HasNoCallPeerAvatar));
+        }
+    }
+    public bool HasCallPeerAvatar => _callPeerAvatar is not null;
+    public bool HasNoCallPeerAvatar => !HasCallPeerAvatar;
     public string CallStatus { get => _callStatus; set => SetProperty(ref _callStatus, value); }
     public string CallDuration { get => _callDuration; set => SetProperty(ref _callDuration, value); }
     public string CallStats { get => _callStats; set => SetProperty(ref _callStats, value); }
     public bool IsCallOverlayVisible { get => _isCallOverlayVisible; set => SetProperty(ref _isCallOverlayVisible, value); }
     public bool IsCallVideoVisible { get => _isCallVideoVisible; set => SetProperty(ref _isCallVideoVisible, value); }
-    public bool IsIncomingCall { get => _isIncomingCall; set => SetProperty(ref _isIncomingCall, value); }
-    public bool IsActiveCall { get => _isActiveCall; set => SetProperty(ref _isActiveCall, value); }
+    public bool IsSelfPreviewVisible { get => _isSelfPreviewVisible; set => SetProperty(ref _isSelfPreviewVisible, value); }
+    public bool IsIncomingCall { get => _isIncomingCall; private set { if (SetProperty(ref _isIncomingCall, value)) OnPropertyChanged(nameof(IsCallActionBarVisible)); } }
+    public bool IsActiveCall { get => _isActiveCall; private set { if (SetProperty(ref _isActiveCall, value)) OnPropertyChanged(nameof(IsCallActionBarVisible)); } }
+    public bool IsOutgoingCall { get => _isOutgoingCall; private set { if (SetProperty(ref _isOutgoingCall, value)) OnPropertyChanged(nameof(IsCallActionBarVisible)); } }
+    public bool IsCallActionBarVisible => IsActiveCall || IsOutgoingCall;
+    public bool IsLocalSpeaking { get => _isLocalSpeaking; set => SetProperty(ref _isLocalSpeaking, value); }
+    public bool IsRemoteSpeaking { get => _isRemoteSpeaking; set => SetProperty(ref _isRemoteSpeaking, value); }
     public bool IsMuted { get => _isMuted; set => SetProperty(ref _isMuted, value); }
     public bool IsDeafened { get => _isDeafened; set => SetProperty(ref _isDeafened, value); }
     public bool IsScreenSharing { get => _isScreenSharing; set => SetProperty(ref _isScreenSharing, value); }
@@ -473,7 +560,6 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public string PermissionBody { get => _permissionBody; set => SetProperty(ref _permissionBody, value); }
     public bool IsScreenPickerVisible { get => _isScreenPickerVisible; set => SetProperty(ref _isScreenPickerVisible, value); }
     public bool IsVolumePanelVisible { get => _isVolumePanelVisible; set => SetProperty(ref _isVolumePanelVisible, value); }
-    public bool IsShareSettingsVisible { get => _isShareSettingsVisible; set => SetProperty(ref _isShareSettingsVisible, value); }
     public double PeerCallVolume
     {
         get => _peerCallVolume;
@@ -485,7 +571,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
     }
     public string PeerCallVolumeText => Math.Round(_peerCallVolume * 100).ToString(CultureInfo.InvariantCulture) + "%";
 
-    public ScreenShareSource? SelectedMonitor
+    public ScreenShareItem? SelectedMonitor
     {
         get => _selectedMonitor;
         set
@@ -495,7 +581,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
             OnPropertyChanged(nameof(CanShareSelectedScreen));
         }
     }
-    public ScreenShareSource? SelectedWindow
+    public ScreenShareItem? SelectedWindow
     {
         get => _selectedWindow;
         set
@@ -717,6 +803,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
             _unreadCounts.Clear();
             AppLog.Info("In-memory caches cleared.");
         };
+        ShowCompletionNotice();
+        if (IsUpdateSupported) _ = CheckForUpdatesSilentAsync();
         AppLog.Info("Avalonia main window ready.");
     }
 
@@ -733,12 +821,14 @@ public sealed class MainViewModel : INotifyPropertyChanged
     {
         StopRealtime();
         _voiceRecordTimer.Stop();
+        _voiceProgressTimer.Stop();
         try { _ = RunVoiceScriptAsync("window.voicePlayer && window.voicePlayer.stop();"); }
         catch { }
         _voiceAssetServer?.Dispose();
         _voiceAssetServer = null;
         _mediaAssetServer?.Dispose();
         _mediaAssetServer = null;
+        _calls?.Dispose();
         AppLog.Added -= OnAppLogAdded;
         CacheService.InMemoryCleanup = null;
     }
@@ -879,15 +969,17 @@ public sealed class MainViewModel : INotifyPropertyChanged
             if (!existing.TryGetValue(chat.Id, out ChatViewModel? vm))
             {
                 vm = new ChatViewModel(this, chat);
-                if (!string.IsNullOrWhiteSpace(chat.AvatarUrl))
+                string? avatar = DisplayAvatar(chat.AvatarDisplayUrl, chat.AvatarUrl);
+                if (!string.IsNullOrWhiteSpace(avatar))
                     _ = LoadChatAvatarAsync(vm);
             }
             else
             {
-                string? previousAvatar = vm.Model.AvatarUrl;
+                string? previousAvatar = DisplayAvatar(vm.Model.AvatarDisplayUrl, vm.Model.AvatarUrl);
                 vm.Update(chat);
-                if (!string.Equals(previousAvatar, chat.AvatarUrl, StringComparison.Ordinal)
-                    && !string.IsNullOrWhiteSpace(chat.AvatarUrl))
+                string? avatar = DisplayAvatar(chat.AvatarDisplayUrl, chat.AvatarUrl);
+                if (!string.Equals(previousAvatar, avatar, StringComparison.Ordinal)
+                    && !string.IsNullOrWhiteSpace(avatar))
                 {
                     _ = LoadChatAvatarAsync(vm);
                 }
@@ -927,7 +1019,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     private async Task LoadChatAvatarAsync(ChatViewModel target)
     {
-        string? url = target.Model.AvatarUrl;
+        string? url = DisplayAvatar(target.Model.AvatarDisplayUrl, target.Model.AvatarUrl);
         if (string.IsNullOrWhiteSpace(url)) return;
         try
         {
@@ -938,6 +1030,26 @@ public sealed class MainViewModel : INotifyPropertyChanged
         catch
         {
             // Initial letter remains visible.
+        }
+    }
+
+    private async Task LoadCallAvatarAsync(string? chatId, string url)
+    {
+        if (string.IsNullOrWhiteSpace(url))
+        {
+            CallPeerAvatar = null;
+            return;
+        }
+        try
+        {
+            Bitmap? bitmap = await _images.LoadAsync(ResolveMediaUrl(url), 112);
+            if (bitmap is null) return;
+            if (chatId is null || SelectedChat?.Model.Id == chatId)
+                CallPeerAvatar = bitmap;
+        }
+        catch
+        {
+            // Keep the text initial if the generated PNG cannot be loaded.
         }
     }
 
@@ -1009,7 +1121,12 @@ public sealed class MainViewModel : INotifyPropertyChanged
         _renderedMessageSignature = signature;
 
         double previousOffset = _window.GetMessagesOffset();
-        bool wasNearEnd = Messages.Count == 0 || _window.IsNearMessagesEnd();
+        // A queued scroll-to-end (e.g. right after sending) must not be cancelled by
+        // subsequent renders caused by realtime messages arriving before layout settles.
+        bool wasNearEnd = Messages.Count == 0
+            || _window.IsStickingToBottom
+            || _window.IsMessagesAtEnd()
+            || _window.HasPendingScrollToEnd;
         DateTime[] days = ordered.Select(m => m.CreatedAt.ToLocalTime().Date).ToArray();
         bool[] separators = new bool[ordered.Count];
         for (int i = 0; i < ordered.Count; i++)
@@ -1033,9 +1150,10 @@ public sealed class MainViewModel : INotifyPropertyChanged
             Messages.Add(vm);
             if (message.IsVoice && _listenedVoices.Contains(message.Id))
                 vm.MarkListened();
-            if (!string.IsNullOrWhiteSpace(message.Sender.AvatarUrl))
-                _ = LoadSenderAvatarAsync(vm, ResolveMediaUrl(message.Sender.AvatarUrl));
-            if (message.ParseMedia() is MediaPayload media && IsMediaKind(media.Kind))
+            string? senderAvatar = DisplayAvatar(message.Sender.AvatarDisplayUrl, message.Sender.AvatarUrl);
+            if (!string.IsNullOrWhiteSpace(senderAvatar))
+                _ = LoadSenderAvatarAsync(vm, ResolveMediaUrl(senderAvatar));
+            if (!message.IsVoice && message.ParseMedia() is MediaPayload media && IsMediaKind(media.Kind))
                 _ = LoadMessageThumbnailAsync(vm, ResolveMediaUrl(media.Url));
         }
         // Applied after layout, otherwise ScrollToEnd clamps against the old Extent.
@@ -1220,6 +1338,10 @@ public sealed class MainViewModel : INotifyPropertyChanged
             // Upsert only this message. Reloading the whole conversation made the
             // list jump after every send, especially when it was already at the end.
             UpsertMessage(sent);
+            // Sending always means the author wants to see the newest message.
+            // RenderMessages() re-evaluates "near end" from a scroll offset that may
+            // not have settled yet, so force the final position explicitly.
+            _window.ScrollToMessagesEnd();
             StatusText = "Sent.";
         }
         catch (Exception ex)
@@ -1680,7 +1802,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
                             if (index >= _voiceLevels.Count) break;
                             double value = band.ValueKind == JsonValueKind.Number && band.TryGetDouble(out double v)
                                 ? Math.Clamp(v, 0, 1) : 0;
-                            _voiceLevels[index] = 4 + value * 22;
+                            _voiceLevels[index] = 4 + value * 20;
                             index++;
                         }
                         break;
@@ -1703,25 +1825,80 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     private void HandleVoicePlaybackMessage(JsonElement root, string type)
     {
-        string id = ReadString(root, "id") ?? string.Empty;
+        // recorder.js tags every event with the note id; ignore leftovers from
+        // a note that was stopped or replaced by a newer one.
+        if (!IsCurrentVoiceEvent(root)) return;
+
+        if (string.Equals(type, "voice:meta", StringComparison.OrdinalIgnoreCase))
+        {
+            _voiceProgressTimer.Stop();
+            UpdateVoicePlaybackProgress(_voicePositionSec, ReadDouble(root, "duration"));
+            return;
+        }
+
+        if (string.Equals(type, "voice:time", StringComparison.OrdinalIgnoreCase))
+        {
+            double time = ReadDouble(root, "time");
+            double duration = ReadDouble(root, "duration");
+            // timeupdate fires much more often than the UI needs; coalesce into
+            // a single paint every 120 ms.
+            _pendingVoiceTime = time;
+            _pendingVoiceDuration = duration;
+            if (!_voiceProgressTimer.IsEnabled) _voiceProgressTimer.Start();
+            if (_activeVoiceMessageId is not null && duration > 0 && time >= duration * 0.9)
+                MarkVoiceListened(_activeVoiceMessageId);
+            return;
+        }
+
+        if (string.Equals(type, "voice:state", StringComparison.OrdinalIgnoreCase))
+        {
+            if (root.TryGetProperty("playing", out JsonElement playing)
+                && (playing.ValueKind == JsonValueKind.True || playing.ValueKind == JsonValueKind.False))
+                SetVoicePlaying(playing.ValueKind == JsonValueKind.True);
+            return;
+        }
+
+        if (string.Equals(type, "voice:ended", StringComparison.OrdinalIgnoreCase))
+        {
+            HandleVoiceEnded();
+            return;
+        }
+
         if (string.Equals(type, "voice:error", StringComparison.OrdinalIgnoreCase))
         {
             string error = ReadString(root, "error") ?? "Voice playback failed.";
             AppLog.Error("Voice playback: " + error);
             StatusText = "Voice playback failed: " + error;
-        }
-        else if (string.Equals(type, "voice:ended", StringComparison.OrdinalIgnoreCase))
-        {
-            _voicePlaying = false;
-            if (!string.IsNullOrWhiteSpace(id)) MarkVoiceListened(id);
+            _ = StopVoiceAsync();
         }
     }
+
+    private bool IsCurrentVoiceEvent(JsonElement root)
+    {
+        string? id = ReadString(root, "id");
+        return string.IsNullOrEmpty(id)
+            || string.Equals(id, _activeVoiceMessageId, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static double ReadDouble(JsonElement root, string name)
+        => root.TryGetProperty(name, out JsonElement node)
+           && node.ValueKind == JsonValueKind.Number
+           && node.TryGetDouble(out double value)
+            ? value
+            : 0;
 
     private void MarkVoiceListened(string messageId)
     {
         _listenedVoices.Add(messageId);
-        MessageViewModel? target = Messages.FirstOrDefault(m => m.Id == messageId);
-        target?.MarkListened();
+        ForEachVoiceMessage(messageId, message => message.MarkListened());
+    }
+
+    private void ForEachVoiceMessage(string messageId, Action<MessageViewModel> action)
+    {
+        foreach (MessageViewModel message in Messages)
+            if (string.Equals(message.Id, messageId, StringComparison.OrdinalIgnoreCase)) action(message);
+        foreach (MessageViewModel message in PinnedMessages)
+            if (string.Equals(message.Id, messageId, StringComparison.OrdinalIgnoreCase)) action(message);
     }
 
     private async Task UploadFileAsync(string path, string kind)
@@ -1837,7 +2014,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
             _ => "application/octet-stream"
         };
 
-    private async Task PlayVoiceAsync(MessageViewModel target)
+    private async Task ToggleVoicePlayAsync(MessageViewModel target, double from = 0)
     {
         VoicePayload? voice = target.Model.ParseVoice();
         if (voice is null)
@@ -1846,44 +2023,182 @@ public sealed class MainViewModel : INotifyPropertyChanged
             return;
         }
 
+        string url = ResolveMediaUrl(voice.Url);
+        if (string.IsNullOrWhiteSpace(url)) return;
+
         try
         {
-            if (_voicePlaying && _activeVoiceMessageId == target.Id)
+            if (string.Equals(_activeVoiceMessageId, target.Id, StringComparison.OrdinalIgnoreCase))
             {
-                await RunVoiceScriptAsync("window.voicePlayer && window.voicePlayer.pause();");
-                _voicePlaying = false;
-                StatusText = "Voice note paused.";
+                if (_voicePlaying)
+                {
+                    await RunVoiceScriptAsync("window.voicePlayer && window.voicePlayer.pause();");
+                    SetVoicePlaying(false);
+                    StatusText = "Voice note paused.";
+                }
+                else
+                {
+                    await RunVoiceScriptAsync("window.voicePlayer && window.voicePlayer.resume();");
+                    SetVoicePlaying(true);
+                    StatusText = "Playing voice note…";
+                }
                 return;
             }
 
-            string url = ResolveMediaUrl(voice.Url);
+            await StopVoiceAsync();
             byte[] bytes = await _voiceCache.GetAsync(url);
             await EnsureVoiceRecorderReadyAsync();
 
             _activeVoiceMessageId = target.Id;
-            _voicePlaying = true;
+            _voicePositionSec = Math.Max(0, from);
+            _voiceDurationSec = 0;
+            _pendingVoiceTime = _voicePositionSec;
+            _pendingVoiceDuration = 0;
+            ForEachVoiceMessage(target.Id, message =>
+            {
+                message.SetVoiceProgress(_voicePositionSec, message.VoiceFallbackDurationSec);
+                message.SetVoiceActive(true);
+            });
+            SetVoicePlaying(true);
+
             var payload = new
             {
                 id = target.Id,
                 base64 = Convert.ToBase64String(bytes),
                 mime = VoiceAudioCache.MimeForUrl(url),
-                rate = target.Model.PlaybackSpeed > 0 ? target.Model.PlaybackSpeed : 1,
-                from = 0
+                rate = GetVoiceSpeed(),
+                from = _voicePositionSec
             };
             string script = "window.voicePlayer && window.voicePlayer.play(" +
                 JsonSerializer.Serialize(payload) + ");";
             await RunVoiceScriptAsync(script);
-
-            _listenedVoices.Add(target.Model.Id);
-            target.MarkListened();
             StatusText = "Playing voice note…";
         }
         catch (Exception ex)
         {
-            _voicePlaying = false;
             StatusText = "Voice playback failed: " + ex.Message;
             AppLog.Error("Voice playback failed: " + ex.Message);
+            await StopVoiceAsync();
         }
+    }
+
+    private async Task StartVoiceAtAsync(MessageViewModel target, double seconds)
+    {
+        try
+        {
+            await ToggleVoicePlayAsync(target, seconds);
+        }
+        finally
+        {
+            _voiceStartPending = false;
+        }
+    }
+
+    private async Task StopVoiceAsync()
+    {
+        _voiceProgressTimer.Stop();
+        try { await RunVoiceScriptAsync("window.voicePlayer && window.voicePlayer.stop();"); }
+        catch (Exception ex) { AppLog.Error("Voice stop failed: " + ex.Message); }
+
+        string? previous = _activeVoiceMessageId;
+        if (previous is not null)
+            ForEachVoiceMessage(previous, message => message.ResetVoicePlayback());
+
+        _activeVoiceMessageId = null;
+        _voicePlaying = false;
+        _voicePositionSec = 0;
+        _voiceDurationSec = 0;
+        _pendingVoiceTime = 0;
+        _pendingVoiceDuration = 0;
+    }
+
+    private void SetVoicePlaying(bool playing)
+    {
+        _voicePlaying = playing;
+        if (_activeVoiceMessageId is not null)
+            ForEachVoiceMessage(_activeVoiceMessageId, message => message.SetVoicePlaying(playing));
+    }
+
+    private void UpdateVoicePlaybackProgress(double position, double duration)
+    {
+        _voicePositionSec = Math.Max(0, position);
+        if (duration > 0) _voiceDurationSec = duration;
+        if (_activeVoiceMessageId is null) return;
+
+        double total = _voiceDurationSec > 0 ? _voiceDurationSec : 0;
+        if (total <= 0)
+        {
+            foreach (MessageViewModel message in Messages)
+            {
+                if (string.Equals(message.Id, _activeVoiceMessageId, StringComparison.OrdinalIgnoreCase))
+                {
+                    total = message.VoiceFallbackDurationSec;
+                    break;
+                }
+            }
+        }
+        ForEachVoiceMessage(_activeVoiceMessageId, message => message.SetVoiceProgress(_voicePositionSec, total));
+    }
+
+    private void SeekVoice(MessageViewModel target, double ratio)
+    {
+        ratio = Math.Clamp(ratio, 0, 1);
+        bool active = string.Equals(_activeVoiceMessageId, target.Id, StringComparison.OrdinalIgnoreCase);
+        double total = active && _voiceDurationSec > 0 ? _voiceDurationSec : target.VoiceFallbackDurationSec;
+        if (total <= 0) return;
+
+        double seconds = ratio * total;
+        target.SetVoiceProgress(seconds, total);
+
+        if (!active)
+        {
+            // Dragging an inactive note starts it from the dropped point.
+            if (_voiceStartPending) return;
+            _voiceStartPending = true;
+            _ = StartVoiceAtAsync(target, seconds);
+            return;
+        }
+
+        _voicePositionSec = seconds;
+        _pendingVoiceTime = seconds;
+        _ = RunVoiceScriptAsync("window.voicePlayer && window.voicePlayer.seek(" +
+            seconds.ToString("0.###", CultureInfo.InvariantCulture) + ");");
+    }
+
+    private void HandleVoiceEnded()
+    {
+        string? finished = _activeVoiceMessageId;
+        if (finished is not null) MarkVoiceListened(finished);
+        _ = StopVoiceAsync();
+    }
+
+    private double GetVoiceSpeed()
+    {
+        double speed = _settings.VoiceSpeed;
+        return VoiceSpeeds.Any(value => Math.Abs(value - speed) < 0.01) ? speed : 1;
+    }
+
+    private static string FormatVoiceSpeed(double speed)
+        => speed.ToString("0.##", CultureInfo.InvariantCulture) + "x";
+
+    private void CycleVoiceSpeed()
+    {
+        double current = GetVoiceSpeed();
+        int index = Array.FindIndex(VoiceSpeeds, value => Math.Abs(value - current) < 0.01);
+        if (index < 0) index = 0;
+        double next = VoiceSpeeds[(index + 1) % VoiceSpeeds.Length];
+
+        _settings.VoiceSpeed = next;
+        AppSettingsStore.Save(_settings);
+
+        string label = FormatVoiceSpeed(next);
+        foreach (MessageViewModel message in Messages) message.SetVoiceSpeedLabel(label);
+        foreach (MessageViewModel message in PinnedMessages) message.SetVoiceSpeedLabel(label);
+
+        // Speed is global: apply it to whatever is currently playing.
+        if (!string.IsNullOrEmpty(_activeVoiceMessageId))
+            _ = RunVoiceScriptAsync("window.voicePlayer && window.voicePlayer.setRate(" +
+                next.ToString("0.##", CultureInfo.InvariantCulture) + ");");
     }
 
     private async void OpenMedia(MessageViewModel target)
@@ -2528,9 +2843,15 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private void OnCallIncoming(CallInfo call)
     {
         CallPeerName = call.PeerName;
+        CallPeerAvatar = null;
+        ChatSummary? peerChat = _allChats.FirstOrDefault(c =>
+            c.Id == call.ChatId || (!string.IsNullOrWhiteSpace(call.PeerUserId) && c.PeerUserId == call.PeerUserId));
+        string? avatar = peerChat is null ? null : DisplayAvatar(peerChat.AvatarDisplayUrl, peerChat.AvatarUrl);
+        if (!string.IsNullOrWhiteSpace(avatar)) _ = LoadCallAvatarAsync(null, avatar);
         CallStatus = "Incoming voice call";
         IsIncomingCall = true;
         IsActiveCall = false;
+        IsOutgoingCall = false;
         IsCallOverlayVisible = true;
         StatusText = "Incoming call from " + call.PeerName;
     }
@@ -2545,11 +2866,19 @@ public sealed class MainViewModel : INotifyPropertyChanged
                 IsCallOverlayVisible = true;
                 IsIncomingCall = true;
                 IsActiveCall = false;
+                IsOutgoingCall = false;
+                break;
+            case global::GoPing.Services.CallStatus.Outgoing:
+                IsCallOverlayVisible = true;
+                IsIncomingCall = false;
+                IsActiveCall = false;
+                IsOutgoingCall = true;
                 break;
             case global::GoPing.Services.CallStatus.Active:
                 IsCallOverlayVisible = true;
                 IsIncomingCall = false;
                 IsActiveCall = true;
+                IsOutgoingCall = false;
                 _callConnectedAt ??= DateTime.UtcNow;
                 _callDurationTimer.Start();
                 break;
@@ -2561,14 +2890,26 @@ public sealed class MainViewModel : INotifyPropertyChanged
                 CallDuration = "0:00";
                 IsIncomingCall = false;
                 IsActiveCall = false;
+                IsOutgoingCall = false;
+                IsLocalSpeaking = false;
+                IsRemoteSpeaking = false;
                 IsCallOverlayVisible = false;
                 IsVolumePanelVisible = false;
-                IsShareSettingsVisible = false;
+                CallPeerAvatar = null;
                 if (IsCallVideoVisible) SetCallVideoVisible(false);
                 CloseScreenPicker();
                 break;
         }
+        UpdateSelfPreview();
         UpdateCallButtonState();
+    }
+
+    private void UpdateSelfPreview()
+    {
+        bool show = !IsCallVideoVisible && (IsActiveCall || IsOutgoingCall || IsIncomingCall);
+        if (IsSelfPreviewVisible == show) return;
+        IsSelfPreviewVisible = show;
+        _window.ShowCallSelfPreview(show);
     }
 
     /// <summary>Receives call WebView channels that the call engine does not consume.</summary>
@@ -2590,10 +2931,15 @@ public sealed class MainViewModel : INotifyPropertyChanged
     {
         IsCallVideoVisible = visible;
         _window.ShowCallVideo(visible);
+        UpdateSelfPreview();
     }
 
     private void OnCallSpeakingChanged(bool local, bool remote)
-        => CallStatus = local ? "You are speaking" : remote ? "Peer is speaking" : CallStatus;
+    {
+        IsLocalSpeaking = local;
+        IsRemoteSpeaking = remote;
+        CallStatus = local ? "You are speaking" : remote ? "Peer is speaking" : "Connected";
+    }
 
     private void OnCallStatsUpdated(CallStatsSnapshot stats)
     {
@@ -2651,7 +2997,12 @@ public sealed class MainViewModel : INotifyPropertyChanged
             IsCallOverlayVisible = true;
             IsIncomingCall = false;
             IsActiveCall = false;
+            IsOutgoingCall = true;
             CallPeerName = chat.Title;
+            CallPeerAvatar = SelectedChat.Avatar;
+            string? avatar = DisplayAvatar(chat.AvatarDisplayUrl, chat.AvatarUrl);
+            if (string.IsNullOrWhiteSpace(avatar)) CallPeerAvatar = null;
+            else _ = LoadCallAvatarAsync(chat.Id, avatar);
             CallStatus = "Calling…";
             await _calls.StartOutgoingAsync(chat.Id, chat.PeerUserId, chat.Title);
             UpdateCallButtonState();
@@ -2730,11 +3081,12 @@ public sealed class MainViewModel : INotifyPropertyChanged
             ?? Array.Empty<ScreenShareSource>();
         foreach (ScreenShareSource source in sources)
         {
-            if (source.Kind == ScreenShareKind.Monitor) Monitors.Add(source);
-            else Windows.Add(source);
+            var item = new ScreenShareItem(source);
+            if (source.Kind == ScreenShareKind.Monitor) Monitors.Add(item);
+            else Windows.Add(item);
+            _ = LoadScreenPreviewAsync(item);
         }
 
-        IsShareSettingsVisible = false;
         IsScreenPickerVisible = true;
         OnPropertyChanged(nameof(HasScreenSources));
     }
@@ -2746,7 +3098,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     private async Task ShareSelectedScreenAsync()
     {
-        ScreenShareSource? source = SelectedMonitor ?? SelectedWindow;
+        ScreenShareItem? selected = SelectedMonitor ?? SelectedWindow;
+        ScreenShareSource? source = selected?.Source;
         if (source is null || _calls is null) return;
         CloseScreenPicker();
         try
@@ -2757,6 +3110,27 @@ public sealed class MainViewModel : INotifyPropertyChanged
         catch (Exception ex)
         {
             CallStatus = ex.Message;
+        }
+    }
+
+    private async Task LoadScreenPreviewAsync(ScreenShareItem item)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        try
+        {
+            byte[]? jpeg = await Task.Run(() => OperatingSystem.IsWindows()
+                ? ScreenCaptureService.CaptureJpeg(item.Source, 320, 60)
+                : null);
+            if (jpeg is null) return;
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                using var stream = new MemoryStream(jpeg);
+                item.Thumbnail = new Bitmap(stream);
+            });
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn("Screen preview failed for " + item.Name + ": " + ex.Message);
         }
     }
 
@@ -2780,7 +3154,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     private async Task LoadMyAvatarAsync(bool refresh = false)
     {
-        string? url = _user.AvatarUrl;
+        string? url = DisplayAvatar(_user.AvatarDisplayUrl, _user.AvatarUrl);
         MyAvatarInitial = InitialFor(string.IsNullOrWhiteSpace(_user.Nickname) ? _user.Username : _user.Nickname);
         if (string.IsNullOrWhiteSpace(url))
         {
@@ -2967,6 +3341,220 @@ public sealed class MainViewModel : INotifyPropertyChanged
         AppLog.Info("Cache cleanup scheduled.");
     }
 
+    // ---------- Updates (restored from the original WPF desktop client) ----------
+
+    private void OpenSettings()
+    {
+        ApplyUpdateSettingsToUi();
+        IsSettingsOpen = true;
+    }
+
+    private void ApplyUpdateSettingsToUi()
+    {
+        UpdateVersionText = $"Current version: {UpdateService.CurrentVersion}";
+        if (_pendingUpdate is not null) ShowUpdateInfo(_pendingUpdate);
+    }
+
+    private void ShowCompletionNotice()
+    {
+        UpdateCompletionNotice? notice = UpdateService.ConsumeCompletionNotice();
+        if (notice is null) return;
+        AppLog.Info("Update " + notice.Version + " applied successfully.");
+        NotificationService.ShowUpdateApplied(notice);
+        OpenSettings();
+        UpdateStatusText =
+            $"GoPing was successfully updated to {notice.Version}. Release notes are shown below.";
+        HasUpdateNotes = true;
+        UpdateNotesText = string.IsNullOrWhiteSpace(notice.Notes)
+            ? $"GoPing {notice.Version} installed."
+            : notice.Notes;
+    }
+
+    private static bool DownloadedFileReady()
+        => UpdateService.DownloadedPath is { } path && File.Exists(path);
+
+    private void ShowUpdateInfo(UpdateInfo info)
+    {
+        IsUpdateAvailable = true;
+        UpdateAvailableTooltip = $"Update {info.Version} available — open Settings";
+        IsUpdateInstallVisible = true;
+
+        string notes = string.IsNullOrWhiteSpace(info.Notes) ? string.Empty : info.Notes.Trim();
+        if (notes.Length > 16000) notes = notes[..16000] + "\n… (release notes truncated)";
+        if (notes.Length > 0)
+        {
+            HasUpdateNotes = true;
+            UpdateNotesText = $"{info.ReleaseName}{(info.IsPrerelease ? " (BETA)" : "")}\n\n{notes}";
+        }
+        else
+        {
+            HasUpdateNotes = false;
+            UpdateNotesText = string.Empty;
+        }
+
+        string beta = info.IsPrerelease ? " (beta)" : "";
+        string size = info.AssetSize > 0
+            ? $", {info.AssetSize / (1024.0 * 1024.0):F1} MB"
+            : "";
+        if (DownloadedFileReady())
+        {
+            InstallButtonText = "Install update";
+            UpdateStatusText =
+                $"Version {info.Version}{beta}{size} downloaded. Click Install update to apply and restart.";
+        }
+        else
+        {
+            InstallButtonText = "Download & install";
+            UpdateStatusText =
+                $"Version {info.Version}{beta}{size} is available. Downloading automatically…";
+        }
+    }
+
+    private async Task CheckForUpdatesSilentAsync()
+    {
+        try
+        {
+            UpdateInfo? info = await UpdateService.CheckAsync(
+                UpdateService.NormalizeRepo(_settings.UpdateGitHubRepo), _settings.UseBetaUpdates);
+            if (info is null) return;
+            _pendingUpdate = info;
+            ShowUpdateInfo(info);
+            AppLog.Info($"Update {info.Version} available{(info.IsPrerelease ? " (beta)" : "")} — downloading.");
+            await AutoDownloadAsync(info, showProgress: false);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Debug("Startup update check skipped: " + ex.Message);
+        }
+    }
+
+    private async Task AutoDownloadAsync(UpdateInfo info, bool showProgress)
+    {
+        if (DownloadedFileReady()) return;
+        try
+        {
+            if (showProgress)
+            {
+                IsUpdateProgressVisible = true;
+                UpdateProgress = 0;
+            }
+            var progress = showProgress
+                ? new Progress<double>(p => Dispatcher.UIThread.Post(() => UpdateProgress = p))
+                : null;
+            string file = await UpdateService.DownloadAsync(info, progress);
+            if (!await UpdateService.VerifyAsync(file, info))
+            {
+                UpdateStatusText = "Checksum mismatch — automatic download aborted.";
+                AppLog.Error("Update checksum mismatch for " + info.AssetName);
+                return;
+            }
+            UpdateService.RememberDownload(file);
+            InstallButtonText = "Install update";
+            UpdateStatusText =
+                $"Version {info.Version} downloaded. Click Install update to apply and restart.";
+            AppLog.Info("Update downloaded: " + file);
+            NotificationService.ShowUpdateReady(info, new NotificationAction("Install now", () =>
+                Dispatcher.UIThread.Post(() => _ = UpdateInstallButtonAsync())));
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Auto-download failed: " + ex.Message);
+            UpdateStatusText = "Auto-download failed — click Download & install to retry.";
+        }
+        finally
+        {
+            if (showProgress) IsUpdateProgressVisible = false;
+        }
+    }
+
+    private async Task RunUpdateCheckAsync()
+    {
+        if (!IsUpdateSupported || _updateBusy) return;
+        _updateBusy = true;
+        UpdateBusy = true;
+        UpdateStatusText = "Checking for updates…";
+        try
+        {
+            UpdateInfo? info = await UpdateService.CheckAsync(
+                UpdateService.NormalizeRepo(_settings.UpdateGitHubRepo), _settings.UseBetaUpdates);
+            if (info is null)
+            {
+                _pendingUpdate = null;
+                UpdateService.ClearDownloaded();
+                IsUpdateAvailable = false;
+                IsUpdateInstallVisible = false;
+                HasUpdateNotes = false;
+                UpdateNotesText = string.Empty;
+                UpdateStatusText = $"You're up to date (v{UpdateService.CurrentVersion}).";
+                AppLog.Info("No update available.");
+                return;
+            }
+            if (_pendingUpdate?.Version != info.Version) UpdateService.ClearDownloaded();
+            _pendingUpdate = info;
+            ShowUpdateInfo(info);
+            AppLog.Info($"Update {info.Version} found{(info.IsPrerelease ? " (beta)" : "")}.");
+            await AutoDownloadAsync(info, showProgress: true);
+        }
+        catch (Exception ex)
+        {
+            UpdateStatusText = $"Update check failed: {ex.Message}";
+            AppLog.Error("Update check failed: " + ex.Message);
+        }
+        finally
+        {
+            _updateBusy = false;
+            UpdateBusy = false;
+        }
+    }
+
+    private async Task UpdateInstallButtonAsync()
+    {
+        if (!IsUpdateSupported || _updateBusy) return;
+        _updateBusy = true;
+        UpdateBusy = true;
+        IsUpdateProgressVisible = true;
+        UpdateProgress = 0;
+        try
+        {
+            UpdateInfo? info = _pendingUpdate ?? await UpdateService.CheckAsync(
+                UpdateService.NormalizeRepo(_settings.UpdateGitHubRepo), _settings.UseBetaUpdates);
+            if (info is null)
+            {
+                UpdateStatusText = $"You're up to date (v{UpdateService.CurrentVersion}).";
+                return;
+            }
+
+            string file = DownloadedFileReady()
+                ? UpdateService.DownloadedPath!
+                : await UpdateService.DownloadAsync(
+                    info, new Progress<double>(p => Dispatcher.UIThread.Post(() => UpdateProgress = p)));
+
+            UpdateStatusText = "Verifying download…";
+            if (!await UpdateService.VerifyAsync(file, info))
+            {
+                UpdateStatusText = "Checksum mismatch — update aborted. Try again later.";
+                return;
+            }
+
+            UpdateStatusText = "Installing… GoPing will restart in a moment.";
+            AppLog.Info("Installing update " + info.Version + " (" + (info.IsInstaller ? "installer" : "zip") + ")…");
+            UpdateService.ApplyAndRestart(info, file);
+            await Task.Delay(600);
+            global::GoPing.App.Shutdown();
+        }
+        catch (Exception ex)
+        {
+            UpdateStatusText = $"Update failed: {ex.Message}";
+            AppLog.Error("Update failed: " + ex.Message);
+        }
+        finally
+        {
+            _updateBusy = false;
+            UpdateBusy = false;
+            IsUpdateProgressVisible = false;
+        }
+    }
+
     private async Task SignOutAsync()
     {
         try { await _api.LogoutAsync(); }
@@ -3121,6 +3709,10 @@ public sealed class MainViewModel : INotifyPropertyChanged
         return trimmed.Length == 0 ? "?" : char.ToUpperInvariant(trimmed[0]).ToString();
     }
 
+    /// <summary>Prefer the server-generated initial PNG when the user has no uploaded avatar.</summary>
+    private static string? DisplayAvatar(string? generated, string? uploaded)
+        => string.IsNullOrWhiteSpace(generated) ? uploaded : generated;
+
     private static string PresenceText(DateTimeOffset? lastSeenAt)
     {
         if (lastSeenAt is null) return "last seen recently";
@@ -3216,6 +3808,30 @@ public sealed class MainViewModel : INotifyPropertyChanged
         => _window.CloseWindowFromViewModel();
 
     // ---------- Nested view models ----------
+
+    public sealed class ScreenShareItem : INotifyPropertyChanged
+    {
+        public ScreenShareItem(ScreenShareSource source) => Source = source;
+        public ScreenShareSource Source { get; }
+        public string Name => Source.Name;
+
+        private Bitmap? _thumbnail;
+        public Bitmap? Thumbnail
+        {
+            get => _thumbnail;
+            set { if (SetProperty(ref _thumbnail, value)) PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(HasThumbnail))); }
+        }
+        public bool HasThumbnail => Thumbnail is not null;
+
+        public event PropertyChangedEventHandler? PropertyChanged;
+        private bool SetProperty<T>(ref T field, T value, [CallerMemberName] string? name = null)
+        {
+            if (EqualityComparer<T>.Default.Equals(field, value)) return false;
+            field = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+            return true;
+        }
+    }
 
     public sealed class ChatViewModel : INotifyPropertyChanged
     {
@@ -3350,6 +3966,16 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
         private Bitmap? _thumbnail;
         private bool _listened;
+        private readonly ObservableCollection<VoiceBarViewModel> _voiceBars = new();
+        private readonly double _voiceFallbackDurationSec;
+        private double _voicePositionSec;
+        private double _voiceDurationSec;
+        private double _voiceProgressRatio;
+        private double _voiceTrackWidth = 180;
+        private bool _voiceActive;
+        private bool _voicePlaying;
+        private string _voiceSpeedText = "1x";
+        private MaterialIconKind _voicePlayIconKind = MaterialIconKind.Play;
         private bool _showDaySeparator;
         private string _daySeparator = string.Empty;
         private bool _isGroupStart;
@@ -3362,8 +3988,22 @@ public sealed class MainViewModel : INotifyPropertyChanged
             _owner = owner;
             Model = model;
             _poll = model.ParsePoll();
-            _media = model.ParseMedia();
+            // Voice notes have their own bubble. Their JSON also parses as a generic
+            // file payload, so keep voice out of the media-card path entirely.
+            _media = model.IsVoice ? null : model.ParseMedia();
             _call = model.IsCall ? ReadCallPayload(model.Text) : ("ended", 0);
+            _voiceFallbackDurationSec = model.ParseVoice()?.DurationSec ?? 0;
+            _voiceSpeedText = FormatVoiceSpeed(owner.GetVoiceSpeed());
+
+            if (model.IsVoice)
+            {
+                // Deterministic decoration: the same message always gets the same bars.
+                int seed = 17;
+                foreach (char c in model.Id) seed = unchecked(seed * 31 + c);
+                var random = new Random(seed);
+                for (int i = 0; i < 32; i++)
+                    _voiceBars.Add(new VoiceBarViewModel(4 + random.NextDouble() * 16, 0.45, BubbleAccentBrush));
+            }
 
             ReplyCommand = new RelayCommand(_ => owner.SetReplyTarget(model));
             EditCommand = new RelayCommand(_ => owner.BeginEdit(model));
@@ -3373,7 +4013,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
             DeleteCommand = new RelayCommand(_ => owner.DeleteAsync(this));
             CopyCommand = new RelayCommand(_ => owner.CopyAsync(this));
             OpenMediaCommand = new RelayCommand(_ => owner.OpenMedia(this));
-            PlayVoiceCommand = new RelayCommand(_ => owner.PlayVoiceAsync(this));
+            ToggleVoiceCommand = new RelayCommand(_ => owner.ToggleVoicePlayAsync(this));
+            CycleVoiceSpeedCommand = new RelayCommand(_ => owner.CycleVoiceSpeed());
             ShowPinnedCommand = new RelayCommand(_ => owner.ScrollToMessage(model.Id));
 
             PollOptions = new ObservableCollection<PollOptionViewModel>();
@@ -3397,7 +4038,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
         public ICommand DeleteCommand { get; }
         public ICommand CopyCommand { get; }
         public ICommand OpenMediaCommand { get; }
-        public ICommand PlayVoiceCommand { get; }
+        public ICommand ToggleVoiceCommand { get; }
+        public ICommand CycleVoiceSpeedCommand { get; }
         public ICommand ShowPinnedCommand { get; }
 
         public bool ShowDaySeparator { get => _showDaySeparator; set => SetProperty(ref _showDaySeparator, value, nameof(ShowDaySeparator)); }
@@ -3514,6 +4156,32 @@ public sealed class MainViewModel : INotifyPropertyChanged
         public string VoiceListenedText => _listened ? "✓" : string.Empty;
         public bool IsListened => _listened;
 
+        public ObservableCollection<VoiceBarViewModel> VoiceBars => _voiceBars;
+        public double VoiceFallbackDurationSec => _voiceFallbackDurationSec;
+        public MaterialIconKind VoicePlayIconKind
+        {
+            get => _voicePlayIconKind;
+            private set => SetProperty(ref _voicePlayIconKind, value);
+        }
+        public double VoiceProgressWidth
+            => Math.Clamp(_voiceProgressRatio, 0, 1) * Math.Max(_voiceTrackWidth, 1);
+        public string VoiceSpeedText
+        {
+            get => _voiceSpeedText;
+            private set => SetProperty(ref _voiceSpeedText, value);
+        }
+        public string VoiceTimeText
+        {
+            get
+            {
+                int total = (int)(_voiceDurationSec > 0 ? _voiceDurationSec : _voiceFallbackDurationSec);
+                if (total <= 0) return "Audio";
+                if (!_voiceActive || _voicePositionSec <= 0) return FormatDuration(total);
+                string state = _voicePlaying ? "Playing" : "Paused";
+                return $"{state} {FormatDuration((int)_voicePositionSec)} / {FormatDuration(total)}";
+            }
+        }
+
         public bool IsUploading => _isUploading
             || string.Equals(Model.Status, "uploading", StringComparison.OrdinalIgnoreCase);
         public double UploadProgressRatio => _uploadProgressRatio;
@@ -3567,6 +4235,62 @@ public sealed class MainViewModel : INotifyPropertyChanged
             OnPropertyChanged(nameof(UploadProgressText));
         }
 
+        public void SeekVoiceFromRatio(double ratio) => _owner.SeekVoice(this, ratio);
+
+        public void SetVoiceTrackWidth(double width)
+        {
+            if (Math.Abs(width - _voiceTrackWidth) < 0.5) return;
+            _voiceTrackWidth = width;
+            OnPropertyChanged(nameof(VoiceProgressWidth));
+        }
+
+        public void SetVoiceProgress(double position, double total)
+        {
+            _voicePositionSec = Math.Max(0, position);
+            _voiceDurationSec = Math.Max(0, total);
+            double ratio = _voiceDurationSec > 0
+                ? Math.Clamp(_voicePositionSec / _voiceDurationSec, 0, 1)
+                : 0;
+            if (Math.Abs(ratio - _voiceProgressRatio) >= 0.002)
+            {
+                _voiceProgressRatio = ratio;
+                int played = (int)(ratio * _voiceBars.Count);
+                for (int i = 0; i < _voiceBars.Count; i++)
+                    _voiceBars[i].SetPlayed(i < played);
+                OnPropertyChanged(nameof(VoiceProgressWidth));
+            }
+            OnPropertyChanged(nameof(VoiceTimeText));
+        }
+
+        public void SetVoiceActive(bool active)
+        {
+            if (_voiceActive == active) return;
+            _voiceActive = active;
+            OnPropertyChanged(nameof(VoiceTimeText));
+        }
+
+        public void SetVoicePlaying(bool playing)
+        {
+            _voicePlaying = playing;
+            VoicePlayIconKind = playing ? MaterialIconKind.Pause : MaterialIconKind.Play;
+            OnPropertyChanged(nameof(VoiceTimeText));
+        }
+
+        public void ResetVoicePlayback()
+        {
+            _voiceActive = false;
+            _voicePlaying = false;
+            _voicePositionSec = 0;
+            _voiceDurationSec = 0;
+            _voiceProgressRatio = 0;
+            VoicePlayIconKind = MaterialIconKind.Play;
+            foreach (VoiceBarViewModel bar in _voiceBars) bar.SetPlayed(false);
+            OnPropertyChanged(nameof(VoiceProgressWidth));
+            OnPropertyChanged(nameof(VoiceTimeText));
+        }
+
+        public void SetVoiceSpeedLabel(string label) => VoiceSpeedText = label;
+
         public void MarkListened()
         {
             _listened = true;
@@ -3576,6 +4300,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
         public void RefreshTheme()
         {
+            foreach (VoiceBarViewModel bar in _voiceBars) bar.SetBrush(BubbleAccentBrush);
             OnPropertyChanged(nameof(BubbleBrush));
             OnPropertyChanged(nameof(BubbleForegroundBrush));
             OnPropertyChanged(nameof(BubbleMutedBrush));
@@ -3588,6 +4313,39 @@ public sealed class MainViewModel : INotifyPropertyChanged
         public event PropertyChangedEventHandler? PropertyChanged;
 
         private void OnPropertyChanged(string name)
+            => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+
+        private bool SetProperty<T>(ref T field, T value, [CallerMemberName] string? name = null)
+        {
+            if (EqualityComparer<T>.Default.Equals(field, value)) return false;
+            field = value;
+            OnPropertyChanged(name!);
+            return true;
+        }
+    }
+
+    public sealed class VoiceBarViewModel : INotifyPropertyChanged
+    {
+        private double _opacity;
+        private Brush _brush;
+
+        public VoiceBarViewModel(double height, double opacity, Brush brush)
+        {
+            Height = height;
+            _opacity = opacity;
+            _brush = brush;
+        }
+
+        public double Height { get; }
+        public double Opacity { get => _opacity; private set => SetProperty(ref _opacity, value); }
+        public Brush Brush { get => _brush; private set => SetProperty(ref _brush, value); }
+
+        public void SetPlayed(bool played) => Opacity = played ? 1.0 : 0.45;
+        public void SetBrush(Brush brush) => Brush = brush;
+
+        public event PropertyChangedEventHandler? PropertyChanged;
+
+        private void OnPropertyChanged([CallerMemberName] string? name = null)
             => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
 
         private bool SetProperty<T>(ref T field, T value, [CallerMemberName] string? name = null)

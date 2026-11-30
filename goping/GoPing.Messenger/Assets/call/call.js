@@ -102,21 +102,47 @@
     }
   }
 
+  const audioConstraints = {
+    echoCancellation: true,
+    noiseSuppression: true,
+    autoGainControl: false,
+    channelCount: { ideal: 1 },
+    sampleRate: { ideal: 48000 }
+  };
+
+  function attachSelfView() {
+    const el = document.getElementById('selfVideo');
+    if (!el) return;
+    const hasVideo = !!localStream && localStream.getVideoTracks().length > 0;
+    if (!hasVideo) {
+      try { el.pause(); el.srcObject = null; } catch (_) {}
+      el.style.display = 'none';
+      return;
+    }
+    el.srcObject = localStream;
+    el.style.display = 'block';
+    const play = el.play();
+    if (play && typeof play.catch === 'function') play.catch(() => {});
+  }
+
   async function ensureLocalMedia() {
     if (localStream) return localStream;
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       throw new Error('getUserMedia unavailable');
     }
-    localStream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: false,
-        channelCount: { ideal: 1 },
-        sampleRate: { ideal: 48000 }
-      },
-      video: false
-    });
+    try {
+      localStream = await navigator.mediaDevices.getUserMedia({
+        audio: audioConstraints,
+        video: { width: { ideal: 640 }, height: { ideal: 360 }, frameRate: { ideal: 30 } }
+      });
+    } catch (videoError) {
+      // A missing/denied camera must not break voice calls.
+      localStream = await navigator.mediaDevices.getUserMedia({
+        audio: audioConstraints,
+        video: false
+      });
+    }
+    attachSelfView();
     attachLocalAnalyser();
     return localStream;
   }
@@ -813,6 +839,7 @@
         localStream.getTracks().forEach(track => track.stop());
       }
       localStream = null;
+      attachSelfView();
       remoteStream = null;
       localAnalyser = null;
       remoteAnalyser = null;

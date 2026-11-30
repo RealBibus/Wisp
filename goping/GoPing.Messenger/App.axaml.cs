@@ -30,6 +30,7 @@ public partial class App : Application
     public override void OnFrameworkInitializationCompleted()
     {
         base.OnFrameworkInitializationCompleted();
+        AppLog.Info("GoPing starting (v" + UpdateService.CurrentVersion + ").");
         ApplyTheme(AppSettingsStore.Load().DarkTheme);
 
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime)
@@ -107,6 +108,12 @@ public partial class App : Application
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime lifetime)
             lifetime.MainWindow = window;
+    }
+
+    public static void Shutdown()
+    {
+        if (Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime lifetime)
+            lifetime.Shutdown();
     }
 
     public static void ApplyTheme(bool dark)

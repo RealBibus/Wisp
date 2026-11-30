@@ -27,12 +27,18 @@ public partial class MainWindow : Window
     private NativeWebView? _voiceWebView;
     private IVoiceRecorderWebView? _voiceRecorderBridge;
     private object? _voiceCoreWebView2;
+    // Keep the managed CoreWebView2 wrapper alive: the PermissionRequested sink is
+    // released when the wrapper is collected, and WebView2 falls back to its own UI.
+    private object? _callCoreWebView2;
     private bool _mediaPlayerReady;
     private string? _pendingPlayerUrl;
     private bool _scrollToEndPending;
+    private bool _scrollToEndLayoutSettled;
+    private int _scrollToEndAttempts;
     private bool _applyingPendingScroll;
     private object? _pendingScrollTarget;
     private double? _pendingScrollOffset;
+    private bool _stickToBottom = true;
     private bool _resizingSidebar;
     private double _sidebarStartWidth;
     private double _sidebarResizeStartX;
@@ -59,6 +65,11 @@ public partial class MainWindow : Window
         ViewModel.VoiceRecorderWebViewFactory = CreateVoiceRecorderWebView;
         ViewModel.ScreenSourceProvider = EnumerateScreenSources;
         MessagesScroll.LayoutUpdated += MessagesScroll_LayoutUpdated;
+        MessagesScroll.ScrollChanged += MessagesScroll_ScrollChanged;
+        MessagesScroll.AddHandler(PointerWheelChangedEvent, MessagesScroll_PointerWheelChanged,
+            RoutingStrategies.Tunnel, handledEventsToo: true);
+        MessagesScroll.AddHandler(PointerPressedEvent, MessagesScroll_PointerPressed,
+            RoutingStrategies.Tunnel, handledEventsToo: true);
 
         // The window owns both realtime and call services, exactly like the Avalonia shell.
         _realtime = new RealtimeClient(_api, OnRealtimeEventAsync, OnRealtimeStatus);
@@ -96,12 +107,17 @@ public partial class MainWindow : Window
     {
         _refreshTimer.Stop();
         MessagesScroll.LayoutUpdated -= MessagesScroll_LayoutUpdated;
+        MessagesScroll.ScrollChanged -= MessagesScroll_ScrollChanged;
+        MessagesScroll.RemoveHandler(PointerWheelChangedEvent, MessagesScroll_PointerWheelChanged);
+        MessagesScroll.RemoveHandler(PointerPressedEvent, MessagesScroll_PointerPressed);
         ViewModel.Dispose();
         ReleaseWebView(CallWebViewHost);
+        ReleaseWebView(CallSelfPreviewHost);
         ReleaseWebView(CallVideoHost);
         ReleaseWebView(MediaWebViewHost);
         ReleaseWebView(VoiceRecorderWebViewHost);
         _callWebView = null;
+        _callCoreWebView2 = null;
         _mediaWebView = null;
         _voiceWebView = null;
         _voiceRecorderBridge = null;
@@ -433,9 +449,21 @@ public partial class MainWindow : Window
             Opacity = 0,
             IsHitTestVisible = false
         };
+        if (OperatingSystem.IsWindows()) AttachCallWebView2Permissions(_callWebView);
         _callWebView.WebMessageReceived += (_, e) => ViewModel.HandleCallBridgeMessage(e.Body ?? string.Empty);
+        _callWebView.NavigationCompleted += (_, _) => ApplyCallPageMode();
         CallWebViewHost.Content = _callWebView;
         return _callWebView;
+    }
+
+    private void ApplyCallPageMode()
+    {
+        if (_callWebView is null) return;
+        bool selfOnly = ViewModel.IsSelfPreviewVisible && !ViewModel.IsCallVideoVisible;
+        _ = _callWebView.InvokeScript(
+            selfOnly
+                ? "document.body.classList.add('self-only')"
+                : "document.body.classList.remove('self-only')");
     }
 
     public void ShowCallVideo(bool show)
@@ -444,6 +472,7 @@ public partial class MainWindow : Window
 
         if (ReferenceEquals(CallVideoHost.Content, _callWebView)) CallVideoHost.Content = null;
         if (ReferenceEquals(CallWebViewHost.Content, _callWebView)) CallWebViewHost.Content = null;
+        if (ReferenceEquals(CallSelfPreviewHost.Content, _callWebView)) CallSelfPreviewHost.Content = null;
 
         if (show)
         {
@@ -461,6 +490,40 @@ public partial class MainWindow : Window
             _callWebView.IsHitTestVisible = false;
             CallWebViewHost.Content = _callWebView;
         }
+        ApplyCallPageMode();
+    }
+
+    public void ShowCallSelfPreview(bool show)
+    {
+        if (_callWebView is null) return;
+
+        if (ReferenceEquals(CallVideoHost.Content, _callWebView)) CallVideoHost.Content = null;
+        if (ReferenceEquals(CallWebViewHost.Content, _callWebView)) CallWebViewHost.Content = null;
+        if (ReferenceEquals(CallSelfPreviewHost.Content, _callWebView)) CallSelfPreviewHost.Content = null;
+
+        const double width = 220;
+        const double height = 140;
+        CallSelfPreviewHost.Width = show ? width : 1;
+        CallSelfPreviewHost.Height = show ? height : 1;
+        CallSelfPreviewHost.Opacity = show ? 1 : 0;
+
+        if (show)
+        {
+            _callWebView.Width = width;
+            _callWebView.Height = height;
+            _callWebView.Opacity = 1;
+            _callWebView.IsHitTestVisible = false;
+            CallSelfPreviewHost.Content = _callWebView;
+        }
+        else
+        {
+            _callWebView.Width = 1;
+            _callWebView.Height = 1;
+            _callWebView.Opacity = 0;
+            _callWebView.IsHitTestVisible = false;
+            CallWebViewHost.Content = _callWebView;
+        }
+        ApplyCallPageMode();
     }
 
     [SupportedOSPlatform("windows")]
@@ -494,6 +557,98 @@ public partial class MainWindow : Window
                 AppLog.Warn("Voice: could not attach WebView2 permission handler: " + ex.Message);
             }
         };
+    }
+
+    [SupportedOSPlatform("windows")]
+    private void AttachCallWebView2Permissions(NativeWebView view)
+    {
+        view.AdapterCreated += (_, args) =>
+        {
+            // CoreWebView2 is sometimes not ready during AdapterCreated. Retry on the
+            // dispatcher until it is, or the PermissionRequested sink is never attached.
+            void TryAttach(int attempt)
+            {
+                try
+                {
+                    IPlatformHandle? handle = args.TryGetPlatformHandle();
+                    if (handle is not IWindowsWebView2PlatformHandle webview2
+                        || webview2.CoreWebView2 == IntPtr.Zero)
+                    {
+                        if (attempt < 40)
+                        {
+                            Dispatcher.UIThread.Post(() => TryAttach(attempt + 1), DispatcherPriority.Background);
+                        }
+                        else
+                        {
+                            AppLog.Warn("Call: CoreWebView2 never became ready; native permission UI may appear");
+                        }
+                        return;
+                    }
+
+                    var core = Microsoft.Web.WebView2.Core.CoreWebView2
+                        .CreateFromComICoreWebView2(webview2.CoreWebView2);
+                    // Store the wrapper as a field; otherwise GC removes the COM event sink and
+                    // WebView2 starts showing its native permission bubble again.
+                    _callCoreWebView2 = core;
+                    core.PermissionRequested += (_, permission) =>
+                    {
+                        // The app shows its own permission prompt before starting/accepting calls.
+                        // Allow call-related browser permissions so WebView2 doesn't show its own UI.
+                        permission.State = permission.PermissionKind switch
+                        {
+                            Microsoft.Web.WebView2.Core.CoreWebView2PermissionKind.Microphone =>
+                                Microsoft.Web.WebView2.Core.CoreWebView2PermissionState.Allow,
+                            Microsoft.Web.WebView2.Core.CoreWebView2PermissionKind.Camera =>
+                                Microsoft.Web.WebView2.Core.CoreWebView2PermissionState.Allow,
+                            _ => permission.State
+                        };
+                        AppLog.Info($"Call: browser permission {permission.PermissionKind} at {permission.Uri} -> {permission.State}");
+                    };
+                    core.NavigationCompleted += (_, _) => GrantCallBrowserPermissions(core);
+                    GrantCallBrowserPermissions(core);
+                    AppLog.Info("Call: WebView2 permission handler attached");
+                }
+                catch (Exception ex)
+                {
+                    AppLog.Warn("Call: could not attach WebView2 permission handler: " + ex.Message);
+                }
+            }
+
+            TryAttach(0);
+        };
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static void GrantCallBrowserPermissions(Microsoft.Web.WebView2.Core.CoreWebView2 core)
+    {
+        try
+        {
+            string source = core.Source;
+            if (string.IsNullOrWhiteSpace(source)
+                || source == "about:blank"
+                || !Uri.TryCreate(source, UriKind.Absolute, out Uri? uri)) return;
+
+            // SetPermissionStateAsync needs an origin (scheme + host + port), not a full URL.
+            string origin = uri.GetLeftPart(UriPartial.Authority);
+            if (string.IsNullOrWhiteSpace(origin)) return;
+
+            _ = core.Profile.SetPermissionStateAsync(
+                Microsoft.Web.WebView2.Core.CoreWebView2PermissionKind.Microphone,
+                origin,
+                Microsoft.Web.WebView2.Core.CoreWebView2PermissionState.Allow)
+                .ContinueWith(t => AppLog.Info(
+                    $"Call: pre-granted microphone for {origin}: {(t.IsFaulted ? t.Exception?.Message ?? "failed" : "ok")}"));
+            _ = core.Profile.SetPermissionStateAsync(
+                Microsoft.Web.WebView2.Core.CoreWebView2PermissionKind.Camera,
+                origin,
+                Microsoft.Web.WebView2.Core.CoreWebView2PermissionState.Allow)
+                .ContinueWith(t => AppLog.Info(
+                    $"Call: pre-granted camera for {origin}: {(t.IsFaulted ? t.Exception?.Message ?? "failed" : "ok")}"));
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn("Call: could not pre-grant browser permissions: " + ex.Message);
+        }
     }
 
     private IVoiceRecorderWebView CreateVoiceRecorderWebView()
@@ -654,16 +809,18 @@ public partial class MainWindow : Window
 
     public void ScrollToMessagesEnd()
     {
+        _stickToBottom = true;
         _scrollToEndPending = true;
+        _scrollToEndLayoutSettled = false;
+        _scrollToEndAttempts = 0;
         _pendingScrollTarget = null;
         _pendingScrollOffset = null;
-        TryApplyPendingScroll();
-        Dispatcher.UIThread.Post(TryApplyPendingScroll, DispatcherPriority.Loaded);
+        RequestScrollToEnd();
     }
 
     public void ScrollToMessagesEndIfNear()
     {
-        if (IsNearMessagesEnd()) ScrollToMessagesEnd();
+        if (_stickToBottom || IsMessagesAtEnd()) ScrollToMessagesEnd();
     }
 
     public double GetMessagesOffset()
@@ -671,24 +828,83 @@ public partial class MainWindow : Window
 
     public void RestoreMessagesOffset(double y)
     {
+        _stickToBottom = false;
         _scrollToEndPending = false;
+        _scrollToEndLayoutSettled = false;
         _pendingScrollTarget = null;
         _pendingScrollOffset = y;
         TryApplyPendingScroll();
         Dispatcher.UIThread.Post(TryApplyPendingScroll, DispatcherPriority.Loaded);
+        Dispatcher.UIThread.Post(TryApplyPendingScroll, DispatcherPriority.Background);
     }
 
     public void ScrollToMessage(object message)
     {
+        _stickToBottom = false;
         _scrollToEndPending = false;
+        _scrollToEndLayoutSettled = false;
         _pendingScrollOffset = null;
         _pendingScrollTarget = message;
         TryApplyPendingScroll();
         Dispatcher.UIThread.Post(TryApplyPendingScroll, DispatcherPriority.Loaded);
+        Dispatcher.UIThread.Post(TryApplyPendingScroll, DispatcherPriority.Background);
+    }
+
+    private void RequestScrollToEnd()
+    {
+        TryApplyPendingScroll();
+        Dispatcher.UIThread.Post(TryApplyPendingScroll, DispatcherPriority.Loaded);
+        Dispatcher.UIThread.Post(TryApplyPendingScroll, DispatcherPriority.Background);
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!_scrollToEndPending) return;
+            TryApplyPendingScroll();
+        }, DispatcherPriority.Background);
     }
 
     private void MessagesScroll_LayoutUpdated(object? sender, EventArgs e)
-        => TryApplyPendingScroll();
+    {
+        // A layout pass means the items control has measured/arranged after our
+        // render. Only now can a scroll-to-end be considered final.
+        _scrollToEndLayoutSettled = true;
+        TryApplyPendingScroll();
+    }
+
+    private void MessagesScroll_ScrollChanged(object? sender, ScrollChangedEventArgs e)
+    {
+        if (_applyingPendingScroll || _pendingScrollTarget is not null || _pendingScrollOffset is not null)
+            return;
+
+        if (e.OffsetDelta.Y < -0.5)
+            _stickToBottom = false;
+
+        if (_stickToBottom && !IsMessagesAtEnd())
+        {
+            // Content grew after we pinned the bottom (late thumbnails, status rows,
+            // cards). Re-pin until the whole last card is visible.
+            _scrollToEndPending = true;
+            _scrollToEndLayoutSettled = true;
+            TryApplyPendingScroll();
+        }
+        else if (e.OffsetDelta.Y > 0.5 && IsMessagesAtEnd())
+        {
+            _stickToBottom = true;
+        }
+    }
+
+    private void MessagesScroll_PointerWheelChanged(object? sender, PointerWheelEventArgs e)
+    {
+        if (e.Delta.Y > 0) _stickToBottom = false;
+    }
+
+    private void MessagesScroll_PointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (MessagesScroll is not { } scroll) return;
+        // Dragging the vertical scrollbar is a deliberate move away from the bottom.
+        Point position = e.GetPosition(scroll);
+        if (position.X >= scroll.Bounds.Width - 18 && position.X <= scroll.Bounds.Width)
+            _stickToBottom = false;
+    }
 
     private void TryApplyPendingScroll()
     {
@@ -709,8 +925,9 @@ public partial class MainWindow : Window
 
         if (_pendingScrollOffset is double offset)
         {
-            double clamped = Math.Clamp(offset, 0, Math.Max(0, scroll.Extent.Height - scroll.Viewport.Height));
-            if (Math.Abs(scroll.Offset.Y - clamped) > 1)
+            double maxOffset = Math.Max(0, scroll.Extent.Height - scroll.Viewport.Height);
+            double clamped = Math.Clamp(offset, 0, maxOffset);
+            if (Math.Abs(scroll.Offset.Y - clamped) > 0.5)
             {
                 _applyingPendingScroll = true;
                 try { scroll.Offset = new Vector(scroll.Offset.X, clamped); }
@@ -722,32 +939,95 @@ public partial class MainWindow : Window
 
         if (!_scrollToEndPending) return;
 
-        double maxY = Math.Max(0, scroll.Extent.Height - scroll.Viewport.Height);
-        if (maxY <= 1)
-        {
-            // The new messages may not be measured yet. Keep the request alive so the
-            // following LayoutUpdated can pin the conversation to the real bottom.
-            return;
-        }
-        if (Math.Abs(scroll.Offset.Y - maxY) <= 1)
-        {
-            _scrollToEndPending = false;
-            return;
-        }
-
+        // Clamp against the real maximum. The trailing spacer guarantees the last
+        // bubble's full card and status row can be scrolled into view.
         _applyingPendingScroll = true;
-        try { scroll.Offset = new Vector(scroll.Offset.X, maxY); }
+        try
+        {
+            scroll.Offset = new Vector(scroll.Offset.X, 10_000_000d);
+        }
         finally { _applyingPendingScroll = false; }
-        _scrollToEndPending = false;
+
+        // Keep pending until layout has settled AND the last item itself is fully
+        // visible. Extent-only bottom detection stops short when a card grows late.
+        _scrollToEndAttempts++;
+        double distance = Math.Max(0, scroll.Extent.Height - scroll.Viewport.Height - scroll.Offset.Y);
+        if (distance <= 2 && IsMessagesAtEnd() && _scrollToEndLayoutSettled && _scrollToEndAttempts >= 3)
+            _scrollToEndPending = false;
+    }
+
+    /// <summary>True while a scroll-to-end is queued but layout has not settled yet.</summary>
+    public bool HasPendingScrollToEnd => _scrollToEndPending;
+
+    /// <summary>True when the app should keep following new messages.</summary>
+    public bool IsStickingToBottom => _stickToBottom;
+
+    /// <summary>
+    /// A real bottom check: the last realized message container (including its media
+    /// card and status row) must be fully inside the viewport, not merely an offset
+    /// that matched a stale extent.
+    /// </summary>
+    public bool IsMessagesAtEnd()
+    {
+        if (MessagesScroll is not { } scroll || scroll.Viewport.Height <= 0) return true;
+        double distance = scroll.Extent.Height - scroll.Viewport.Height - scroll.Offset.Y;
+        if (distance <= 2) return true;
+
+        if (MessagesItemsControl is not { } items || items.Items.Count == 0) return distance <= 2;
+        if (items.ContainerFromIndex(items.Items.Count - 1) is not Control container) return distance <= 2;
+
+        Point? bottom = container.TransformToVisual(scroll)?.Transform(
+            new Point(container.Bounds.Right, container.Bounds.Bottom));
+        if (bottom is null) return distance <= 2;
+        return bottom.Value.Y <= scroll.Viewport.Height - 8;
     }
 
     public bool IsNearMessagesEnd()
     {
         if (MessagesScroll is not { } scroll || scroll.Viewport.Height <= 0) return true;
-        // A bubble can be taller than a tiny threshold. Treat the last screenful as "near
-        // the end" so the first message and normal sends keep the conversation pinned down.
+        if (IsMessagesAtEnd()) return true;
         double distance = scroll.Extent.Height - scroll.Viewport.Height - scroll.Offset.Y;
         return distance <= Math.Max(96, scroll.Viewport.Height * 0.2);
+    }
+
+    private void VoiceTrack_PointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (sender is not Control track) return;
+        if (!e.GetCurrentPoint(track).Properties.IsLeftButtonPressed) return;
+        e.Pointer.Capture(track);
+        SeekVoiceTrack(track, e.GetPosition(track));
+        e.Handled = true;
+    }
+
+    private void VoiceTrack_PointerMoved(object? sender, PointerEventArgs e)
+    {
+        if (sender is not Control track || !Equals(e.Pointer.Captured, track)) return;
+        if (!e.GetCurrentPoint(track).Properties.IsLeftButtonPressed) return;
+        SeekVoiceTrack(track, e.GetPosition(track));
+        e.Handled = true;
+    }
+
+    private void VoiceTrack_PointerReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (sender is not Control track || !Equals(e.Pointer.Captured, track)) return;
+        SeekVoiceTrack(track, e.GetPosition(track));
+        e.Pointer.Capture(null);
+        e.Handled = true;
+    }
+
+    private void VoiceTrack_SizeChanged(object? sender, SizeChangedEventArgs e)
+    {
+        if (sender is Control track && track.DataContext is MainViewModel.MessageViewModel message)
+            message.SetVoiceTrackWidth(track.Bounds.Width);
+    }
+
+    private static void SeekVoiceTrack(Control track, Point position)
+    {
+        if (track.DataContext is not MainViewModel.MessageViewModel message) return;
+        double ratio = track.Bounds.Width > 0
+            ? Math.Clamp(position.X / track.Bounds.Width, 0, 1)
+            : 0;
+        message.SeekVoiceFromRatio(ratio);
     }
 
     private async void VoiceMic_PointerPressed(object? sender, PointerPressedEventArgs e)

@@ -14,7 +14,8 @@ public sealed record UserProfile(
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt,
     bool Online = false,
-    DateTimeOffset? LastSeenAt = null);
+    DateTimeOffset? LastSeenAt = null,
+    string? AvatarDisplayUrl = null);
 
 public sealed record AuthResult(
     UserProfile User,
@@ -105,7 +106,8 @@ public sealed record ChatSummary(
     bool PeerOnline = false,
     DateTimeOffset? PeerLastSeenAt = null,
     bool PeerTyping = false,
-    int UnreadCount = 0)
+    int UnreadCount = 0,
+    string? AvatarDisplayUrl = null)
 {
     public bool IsFavorites => string.Equals(Kind, "favorites", StringComparison.Ordinal);
 
@@ -121,7 +123,8 @@ public sealed record ChatMessageSender(
     string Id,
     string Username,
     string Nickname,
-    string? AvatarUrl = null);
+    string? AvatarUrl = null,
+    string? AvatarDisplayUrl = null);
 
 public sealed record ReplyPreview(
     string Id,

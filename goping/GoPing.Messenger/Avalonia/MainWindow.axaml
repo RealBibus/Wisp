@@ -76,6 +76,35 @@
             <Setter Property="VerticalContentAlignment" Value="Center" />
         </Style>
 
+        <Style Selector="Ellipse.recording-dot">
+            <Style.Animations>
+                <Animation Duration="0:0:1.1" IterationCount="INFINITE">
+                    <KeyFrame Cue="0%">
+                        <Setter Property="Opacity" Value="1" />
+                    </KeyFrame>
+                    <KeyFrame Cue="50%">
+                        <Setter Property="Opacity" Value="0.25" />
+                    </KeyFrame>
+                    <KeyFrame Cue="100%">
+                        <Setter Property="Opacity" Value="1" />
+                    </KeyFrame>
+                </Animation>
+            </Style.Animations>
+        </Style>
+
+        <Style Selector="Button.avatarButton">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="CornerRadius" Value="22" />
+            <Setter Property="Padding" Value="0" />
+        </Style>
+        <Style Selector="Button.avatarButton:pointerover">
+            <Setter Property="Background" Value="Transparent" />
+        </Style>
+        <Style Selector="Button.avatarButton:pressed">
+            <Setter Property="Background" Value="Transparent" />
+        </Style>
+
         <Style Selector="Button.primary">
             <Setter Property="Height" Value="40" />
             <Setter Property="Padding" Value="16,0" />
@@ -303,8 +332,8 @@
                             HorizontalContentAlignment="Stretch" Command="{Binding OpenFavoritesCommand}"
                             IsVisible="{Binding HasFavorites}" ToolTip.Tip="Saved messages">
                         <Grid ColumnDefinitions="Auto,*">
-                            <materialIcons:MaterialIcon Grid.Column="0" Kind="Star" Width="15" Height="15"
-                                                       Foreground="{DynamicResource AccentBrush}"
+                            <materialIcons:MaterialIcon Grid.Column="0" Kind="Bookmark" Width="15" Height="15"
+                                                       Foreground="{DynamicResource FavoritesBrush}"
                                                        VerticalAlignment="Center" Margin="0,0,10,0" />
                             <TextBlock Grid.Column="1" Text="Favorites" FontSize="13"
                                        Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" />
@@ -353,9 +382,9 @@
                                     <Border Width="40" Height="40" CornerRadius="20"
                                             Background="{DynamicResource FavoritesBrush}"
                                             IsVisible="{Binding IsFavorites}">
-                                        <Path Data="M4,2 L16,2 L16,18 L10,13.5 L4,18 Z" Fill="White"
-                                              Width="16" Height="16" Stretch="Uniform"
-                                              HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                        <materialIcons:MaterialIcon Kind="Bookmark" Width="18" Height="18"
+                                                                   Foreground="White"
+                                                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
                                     </Border>
                                     <Border Width="40" Height="40" CornerRadius="20" ClipToBounds="True"
                                             Background="{DynamicResource SurfaceHoverBrush}"
@@ -400,6 +429,11 @@
                 </Grid>
 
                 <StackPanel Grid.Row="4" Orientation="Horizontal" VerticalAlignment="Bottom" Margin="0,0,0,14">
+                    <Button Classes="ghost icon" Width="30" Height="30" Margin="0,0,4,0"
+                            ToolTip.Tip="{Binding UpdateAvailableTooltip}"
+                            IsVisible="{Binding IsUpdateAvailable}" Command="{Binding OpenSettingsCommand}">
+                        <materialIcons:MaterialIcon Kind="Download" Width="17" Height="17" />
+                    </Button>
                     <Button Classes="ghost icon" Width="30" Height="30" Margin="0,0,4,0"
                             ToolTip.Tip="Settings" Command="{Binding OpenSettingsCommand}">
                         <materialIcons:MaterialIcon Kind="CogOutline" Width="17" Height="17" />
@@ -450,7 +484,7 @@
                     <Border Grid.Row="0" Padding="22,15" BorderBrush="{DynamicResource BorderBrush}"
                             BorderThickness="0,0,0,1">
                         <Grid ColumnDefinitions="44,*,Auto">
-                            <Button Classes="ghost icon" Grid.Column="0" Padding="0" Margin="0"
+                            <Button Classes="avatarButton" Grid.Column="0" Padding="0" Margin="0" Width="44" Height="44"
                                     ToolTip.Tip="Profile" Command="{Binding TogglePeerPanelCommand}">
                                 <Border Width="44" Height="44" CornerRadius="22" ClipToBounds="True"
                                         Background="{DynamicResource SurfaceHoverBrush}">
@@ -512,8 +546,10 @@
                     </Border>
 
                     <!-- Messages -->
-                    <ScrollViewer x:Name="MessagesScroll" Grid.Row="2" Padding="22,16"
-                                  HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+                    <ScrollViewer x:Name="MessagesScroll" Grid.Row="2" Padding="22,16,22,56"
+                                  HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto"
+                                  BringIntoViewOnFocusChange="False">
+                        <StackPanel>
                         <ItemsControl x:Name="MessagesItemsControl" ItemsSource="{Binding Messages}">
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate>
@@ -710,18 +746,77 @@
                                                                    Foreground="{Binding BubbleMutedBrush}" />
                                                     </StackPanel>
 
-                                                    <StackPanel Orientation="Horizontal" Spacing="8"
-                                                                IsVisible="{Binding IsVoice}">
-                                                        <Button Classes="ghost icon" Width="34" Height="34"
-                                                                ToolTip.Tip="Play voice note"
-                                                                Command="{Binding PlayVoiceCommand}">▶</Button>
-                                                        <TextBlock Text="{Binding VoiceText}" FontSize="12"
-                                                                   Foreground="{Binding BubbleForegroundBrush}"
-                                                                   VerticalAlignment="Center" />
-                                                        <TextBlock Text="{Binding VoiceListenedText}" FontSize="10"
-                                                                   Foreground="{Binding BubbleAccentBrush}"
-                                                                   VerticalAlignment="Center" />
-                                                    </StackPanel>
+                                                    <Grid ColumnDefinitions="Auto,*" MinWidth="220"
+                                                          IsVisible="{Binding IsVoice}">
+                                                        <Button Grid.Column="0" Classes="ghost icon" Width="34"
+                                                                Height="34" Padding="0" CornerRadius="17"
+                                                                Background="{Binding BubbleBorderBrush}"
+                                                                Foreground="{Binding BubbleForegroundBrush}"
+                                                                HorizontalContentAlignment="Center"
+                                                                VerticalContentAlignment="Center"
+                                                                ToolTip.Tip="Play/pause voice note"
+                                                                Command="{Binding ToggleVoiceCommand}">
+                                                            <materialIcons:MaterialIcon Kind="{Binding VoicePlayIconKind}"
+                                                                                       Width="16" Height="16" />
+                                                        </Button>
+                                                        <StackPanel Grid.Column="1" Margin="10,0,0,0" MinWidth="180"
+                                                                    VerticalAlignment="Center">
+                                                            <ItemsControl ItemsSource="{Binding VoiceBars}" Height="22"
+                                                                          IsHitTestVisible="False">
+                                                                <ItemsControl.ItemsPanel>
+                                                                    <ItemsPanelTemplate>
+                                                                        <StackPanel Orientation="Horizontal" Spacing="2"
+                                                                                    VerticalAlignment="Center" />
+                                                                    </ItemsPanelTemplate>
+                                                                </ItemsControl.ItemsPanel>
+                                                                <ItemsControl.ItemTemplate>
+                                                                    <DataTemplate>
+                                                                        <Border Width="2.5" Height="{Binding Height}"
+                                                                                CornerRadius="1.25" VerticalAlignment="Center"
+                                                                                Background="{Binding Brush}"
+                                                                                Opacity="{Binding Opacity}" />
+                                                                    </DataTemplate>
+                                                                </ItemsControl.ItemTemplate>
+                                                            </ItemsControl>
+                                                            <Grid Height="10" Margin="0,2,0,0" Background="Transparent"
+                                                                  Cursor="Hand" PointerPressed="VoiceTrack_PointerPressed"
+                                                                  PointerMoved="VoiceTrack_PointerMoved"
+                                                                  PointerReleased="VoiceTrack_PointerReleased"
+                                                                  SizeChanged="VoiceTrack_SizeChanged">
+                                                                <Border Height="3" CornerRadius="1.5"
+                                                                        VerticalAlignment="Center"
+                                                                        Background="{Binding BubbleBorderBrush}"
+                                                                        IsHitTestVisible="False" />
+                                                                <Border Height="3" CornerRadius="1.5"
+                                                                        HorizontalAlignment="Left"
+                                                                        VerticalAlignment="Center"
+                                                                        Width="{Binding VoiceProgressWidth}"
+                                                                        Background="{Binding BubbleAccentBrush}"
+                                                                        IsHitTestVisible="False" />
+                                                            </Grid>
+                                                            <StackPanel Orientation="Horizontal" Spacing="6"
+                                                                        Margin="0,3,0,0">
+                                                                <TextBlock Text="{Binding VoiceTimeText}" FontSize="11"
+                                                                           Foreground="{Binding BubbleMutedBrush}"
+                                                                           VerticalAlignment="Center" />
+                                                                <TextBlock Text="{Binding VoiceListenedText}" FontSize="10"
+                                                                           Foreground="{Binding BubbleAccentBrush}"
+                                                                           VerticalAlignment="Center"
+                                                                           IsVisible="{Binding IsListened}"
+                                                                           ToolTip.Tip="Listened" />
+                                                                <Button Classes="ghost icon" Width="34" Height="20"
+                                                                        Padding="0" FontSize="10"
+                                                                        Background="Transparent"
+                                                                        Foreground="{Binding BubbleMutedBrush}"
+                                                                        ToolTip.Tip="Playback speed (all voice messages)"
+                                                                        Command="{Binding CycleVoiceSpeedCommand}">
+                                                                    <TextBlock Text="{Binding VoiceSpeedText}"
+                                                                               HorizontalAlignment="Center"
+                                                                               VerticalAlignment="Center" />
+                                                                </Button>
+                                                            </StackPanel>
+                                                        </StackPanel>
+                                                    </Grid>
 
                                                     <TextBlock Text="{Binding DisplayText}" FontSize="14"
                                                                Foreground="{Binding BubbleForegroundBrush}"
@@ -756,6 +851,9 @@
                                 </DataTemplate>
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
+                        <!-- Trailing spacer guarantees the last bubble's status row can always be scrolled fully into view. -->
+                        <Border Height="72" Background="Transparent" IsHitTestVisible="False" />
+                        </StackPanel>
                     </ScrollViewer>
 
                     <!-- Composer -->
@@ -806,7 +904,7 @@
                                     Background="{DynamicResource DangerSoftBrush}"
                                     IsVisible="{Binding IsRecordingVoice}">
                                 <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto">
-                                    <Ellipse Grid.Column="0" Width="9" Height="9" Margin="0,0,10,0"
+                                    <Ellipse Grid.Column="0" Classes="recording-dot" Width="9" Height="9" Margin="0,0,10,0"
                                              Fill="{DynamicResource DangerBrush}" VerticalAlignment="Center" />
                                     <TextBlock Grid.Column="1" Text="{Binding VoiceRecordingText}" FontSize="13"
                                                FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}"
@@ -987,12 +1085,15 @@
                     <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="10"
                                 Margin="0,0,0,90" IsVisible="{Binding !IsCallVideoVisible}">
                         <Border Width="112" Height="112" CornerRadius="56" Background="#24252B" BorderBrush="#3A3B43"
-                                BorderThickness="1" HorizontalAlignment="Center">
+                                BorderThickness="1" HorizontalAlignment="Center" ClipToBounds="True">
                             <Grid>
-                                <TextBlock Text="{Binding CallPeerName}" FontSize="34" FontWeight="SemiBold"
-                                           Foreground="#F2F3F5" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                <TextBlock Text="{Binding CallPeerInitial}" FontSize="46" FontWeight="SemiBold"
+                                           Foreground="#F2F3F5" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                           IsVisible="{Binding HasNoCallPeerAvatar}" />
+                                <Image Source="{Binding CallPeerAvatar}" Stretch="UniformToFill"
+                                       IsVisible="{Binding HasCallPeerAvatar}" />
                                 <Border Width="112" Height="112" CornerRadius="56" BorderBrush="#23A55A"
-                                        BorderThickness="3" IsVisible="{Binding IsSpeaking}"
+                                        BorderThickness="3" IsVisible="{Binding IsRemoteSpeaking}"
                                         Opacity="0.85" />
                             </Grid>
                         </Border>
@@ -1042,26 +1143,6 @@
                         </StackPanel>
                     </Border>
 
-                    <!-- Screen share settings -->
-                    <Border HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,142"
-                            Padding="16" CornerRadius="14" Background="#1E1F22" BorderBrush="#3A3C42"
-                            BorderThickness="1" MinWidth="320" IsVisible="{Binding IsShareSettingsVisible}">
-                        <StackPanel Spacing="8">
-                            <TextBlock Text="Screen share" FontSize="13" FontWeight="SemiBold" Foreground="#F2F3F5" />
-                            <ComboBox ItemsSource="{Binding ScreenShareQualities}"
-                                      SelectedItem="{Binding ScreenShareQuality}" />
-                            <TextBlock Text="FPS" FontSize="12" Foreground="#B5BAC1" />
-                            <Slider Minimum="30" Maximum="60" IsSnapToTickEnabled="True" TickFrequency="5"
-                                    Value="{Binding ScreenShareFps}" />
-                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
-                                <Button Classes="secondary" Content="Stop sharing" Padding="12,6"
-                                        IsVisible="{Binding IsScreenSharing}" Command="{Binding ToggleScreenShareCommand}" />
-                                <Button Classes="primary" Content="Choose screen" Padding="12,6"
-                                        Command="{Binding OpenScreenPickerCommand}" />
-                            </StackPanel>
-                        </StackPanel>
-                    </Border>
-
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Bottom"
                                 Margin="0,0,0,48" Spacing="18" IsVisible="{Binding IsIncomingCall}">
                         <Button Width="64" Height="64" CornerRadius="32" Background="#23A55A" Foreground="White"
@@ -1075,7 +1156,7 @@
                     </StackPanel>
 
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Bottom"
-                                Margin="0,0,0,48" Spacing="14" IsVisible="{Binding IsActiveCall}">
+                                Margin="0,0,0,48" Spacing="14" IsVisible="{Binding IsCallActionBarVisible}">
                         <Button Width="56" Height="56" CornerRadius="28" Background="#2B2D33" Foreground="#F2F3F5"
                                 BorderThickness="0" ToolTip.Tip="Participant volume"
                                 Command="{Binding ToggleVolumePanelCommand}">
@@ -1109,11 +1190,6 @@
                                                             Foreground="#23A55A" IsVisible="{Binding IsScreenSharing}" />
                             </Panel>
                         </Button>
-                        <Button Width="56" Height="56" CornerRadius="28" Background="#3A3C42" Foreground="#F2F3F5"
-                                BorderThickness="0" ToolTip.Tip="Share settings"
-                                Command="{Binding ToggleShareSettingsCommand}">
-                            <materialIcons:MaterialIcon Kind="Cog" Width="20" Height="20" />
-                        </Button>
                         <Button Width="64" Height="64" CornerRadius="32" Background="#DA373C" Foreground="White"
                                 BorderThickness="0" ToolTip.Tip="End call" Command="{Binding EndCallCommand}">
                             <materialIcons:MaterialIcon Kind="PhoneHangup" Width="26" Height="26" />
@@ -1121,6 +1197,11 @@
                     </StackPanel>
                 </Grid>
             </Border>
+
+            <!-- Local camera tile for voice calls. Kept laid out at 1x1 so WebView2 can keep running. -->
+            <ContentControl x:Name="CallSelfPreviewHost" Grid.ColumnSpan="4" Width="1" Height="1"
+                            Opacity="0" IsHitTestVisible="False" HorizontalAlignment="Right"
+                            VerticalAlignment="Bottom" Margin="0,0,28,122" ZIndex="22" />
 
             <!-- Custom microphone permission prompt -->
             <Border Grid.ColumnSpan="4" Background="#99000000" IsVisible="{Binding IsPermissionPromptVisible}"
@@ -1185,8 +1266,7 @@
                                         <DataTemplate>
                                             <Border Padding="10,8" CornerRadius="10" Background="Transparent">
                                                 <StackPanel Orientation="Horizontal" Spacing="10">
-                                                    <materialIcons:MaterialIcon Kind="Monitor" Width="18" Height="18"
-                                                                                Foreground="{DynamicResource MutedBrush}" />
+                                                    <Border Width="120" Height="68" CornerRadius="6" ClipToBounds="True" Background="#15161A" BorderBrush="#3A3C42" BorderThickness="1"><Grid><Image Source="{Binding Thumbnail}" Stretch="UniformToFill" IsVisible="{Binding HasThumbnail}" /><materialIcons:MaterialIcon Kind="Monitor" Width="20" Height="20" Foreground="#6A6D76" IsVisible="{Binding !HasThumbnail}" /></Grid></Border>
                                                     <TextBlock Text="{Binding Name}" FontSize="13"
                                                                Foreground="{DynamicResource TextBrush}"
                                                                TextTrimming="CharacterEllipsis" />
@@ -1206,8 +1286,7 @@
                                         <DataTemplate>
                                             <Border Padding="10,8" CornerRadius="10" Background="Transparent">
                                                 <StackPanel Orientation="Horizontal" Spacing="10">
-                                                    <materialIcons:MaterialIcon Kind="WindowMaximize" Width="18" Height="18"
-                                                                                Foreground="{DynamicResource MutedBrush}" />
+                                                    <Border Width="120" Height="68" CornerRadius="6" ClipToBounds="True" Background="#15161A" BorderBrush="#3A3C42" BorderThickness="1"><Grid><Image Source="{Binding Thumbnail}" Stretch="UniformToFill" IsVisible="{Binding HasThumbnail}" /><materialIcons:MaterialIcon Kind="WindowMaximize" Width="20" Height="20" Foreground="#6A6D76" IsVisible="{Binding !HasThumbnail}" /></Grid></Border>
                                                     <TextBlock Text="{Binding Name}" FontSize="13"
                                                                Foreground="{DynamicResource TextBrush}"
                                                                TextTrimming="CharacterEllipsis" />
@@ -1223,13 +1302,29 @@
                             </StackPanel>
                         </ScrollViewer>
 
-                        <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right"
-                                    Spacing="8" Margin="0,16,0,0">
-                            <Button Classes="secondary" Content="Cancel" Padding="16,8"
-                                    Command="{Binding CancelScreenPickerCommand}" />
-                            <Button Classes="primary" Content="Share" Padding="16,8"
-                                    IsEnabled="{Binding CanShareSelectedScreen}"
-                                    Command="{Binding ShareScreenCommand}" />
+                        <StackPanel Grid.Row="2" Spacing="10" Margin="0,16,0,0">
+                            <Grid ColumnDefinitions="Auto,*,Auto,*">
+                                <TextBlock Text="Quality" VerticalAlignment="Center" FontSize="12"
+                                           Foreground="{DynamicResource MutedBrush}" />
+                                <ComboBox Grid.Column="1" Margin="8,0,16,0"
+                                          ItemsSource="{Binding ScreenShareQualities}"
+                                          SelectedItem="{Binding ScreenShareQuality}" />
+                                <TextBlock Grid.Column="2" Text="FPS" VerticalAlignment="Center" FontSize="12"
+                                           Foreground="{DynamicResource MutedBrush}" />
+                                <StackPanel Grid.Column="3" Orientation="Horizontal" Margin="8,0,0,0">
+                                    <Slider Minimum="15" Maximum="60" IsSnapToTickEnabled="True" TickFrequency="5"
+                                            Width="140" Value="{Binding ScreenShareFps}" />
+                                    <TextBlock Text="{Binding ScreenShareFps}" VerticalAlignment="Center" Margin="6,0,0,0"
+                                               FontSize="12" Foreground="{DynamicResource TextBrush}" />
+                                </StackPanel>
+                            </Grid>
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+                                <Button Classes="secondary" Content="Cancel" Padding="16,8"
+                                        Command="{Binding CancelScreenPickerCommand}" />
+                                <Button Classes="primary" Content="Share" Padding="16,8"
+                                        IsEnabled="{Binding CanShareSelectedScreen}"
+                                        Command="{Binding ShareScreenCommand}" />
+                            </StackPanel>
                         </StackPanel>
                     </Grid>
                 </Border>
@@ -1398,6 +1493,39 @@
                                         <ComboBox Grid.Column="1" ItemsSource="{Binding ScreenShareQualities}"
                                                   SelectedItem="{Binding ScreenShareQuality}" />
                                     </Grid>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Padding="20" CornerRadius="14" Background="{DynamicResource SurfaceBrush}"
+                                    BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
+                                <StackPanel Spacing="10">
+                                    <TextBlock Text="Updates" FontSize="16" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource TextBrush}" />
+                                    <TextBlock Text="{Binding UpdateVersionText}" FontSize="12"
+                                               Foreground="{DynamicResource MutedBrush}" />
+                                    <CheckBox Content="Receive beta updates" IsChecked="{Binding UseBetaUpdates}"
+                                              IsEnabled="{Binding IsUpdateSupported}" />
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <Button Classes="secondary" Content="Check for updates"
+                                                IsEnabled="{Binding !UpdateBusy}"
+                                                Command="{Binding CheckForUpdatesCommand}" />
+                                        <Button Classes="primary" Content="{Binding InstallButtonText}"
+                                                IsVisible="{Binding IsUpdateInstallVisible}"
+                                                IsEnabled="{Binding !UpdateBusy}"
+                                                Command="{Binding InstallUpdateCommand}" />
+                                    </StackPanel>
+                                    <ProgressBar Height="6" Minimum="0" Maximum="100"
+                                                 Value="{Binding UpdateProgress}"
+                                                 IsVisible="{Binding IsUpdateProgressVisible}" />
+                                    <TextBlock Text="{Binding UpdateStatusText}" FontSize="12" TextWrapping="Wrap"
+                                               Foreground="{DynamicResource MutedBrush}" />
+                                    <TextBlock Text="Release notes" FontSize="12" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource TextBrush}"
+                                               IsVisible="{Binding HasUpdateNotes}" />
+                                    <TextBox Classes="field" Text="{Binding UpdateNotesText}"
+                                             IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap"
+                                             MaxHeight="420" FontSize="11"
+                                             IsVisible="{Binding HasUpdateNotes}" />
                                 </StackPanel>
                             </Border>
 

@@ -142,10 +142,11 @@ Limits fields are `maxTextLength`, `maxVoiceSeconds`, `maxCallMinutes` and `maxF
 Public media paths are served from `UPLOAD_DIR` with `Cache-Control: public, max-age=86400`:
 
 - `/media/avatars/<uuid>.<jpg|png|gif>`
+- `/media/avatars/default/<key>.png` — generated initial PNG for users without an uploaded/GitHub avatar
 - `/media/voice/<uuid>.<ext>`
 - `/media/media/<yyyy>/<mm>/<uuid>.<ext>` for chat media
 
-`avatarUrl` in responses is absolute, using `PUBLIC_BASE_URL`. GitHub users may have a GitHub avatar URL.
+`avatarUrl` in responses is absolute, using `PUBLIC_BASE_URL`. GitHub users may have a GitHub avatar URL and stays `null` when no avatar is set. `avatarDisplayUrl` is the URL clients should render: it falls back to the generated initial PNG when `avatarUrl` is `null`, so every client shows the same glyph.
 
 ## 5. Voice messages
 
@@ -296,6 +297,7 @@ The Avalonia desktop client uses `GOPING_API_URL` to select the server. With no 
 |---|---|
 | `GoPing-win-x64.zip` | In-app update payload. The updater prefers this asset and extracts `GoPing.exe`. |
 | `GoPing-win-x64.zip.sha256` | Checksum for the zip, verified before apply when present. |
-| `GoPing-Setup-v1.0.2-win-x64.exe` | Manual install. Also used by the in-app updater when a release has no zip. |
+| `GoPing-Setup-v1.0.3-win-x64.exe` | Manual install. Also used by the in-app updater when a release has no zip. |
+| `GoPing-Setup-v1.0.3-win-x64.exe.sha256` | Checksum for the installer. |
 
 The update source is hardcoded to `https://github.com/RealBibus/GoPing`. An installer update runs with `/VERYSILENT /NORESTART /NOCANCEL /CLOSEAPPLICATIONS`, then the client restarts. After a successful update the success notice and release notes are shown again.

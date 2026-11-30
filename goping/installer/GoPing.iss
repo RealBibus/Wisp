@@ -2,11 +2,11 @@
 ; GoPing Messenger — native Inno Setup installer
 ;
 ; Build with:  powershell -ExecutionPolicy Bypass -File .\build-installer.ps1
-; Manual:      ISCC.exe /dAppVersion=1.0.2 GoPing.iss
+; Manual:      ISCC.exe /dAppVersion=1.0.3 GoPing.iss
 ; ---------------------------------------------------------------------------
 
 #ifndef AppVersion
-  #define AppVersion "1.0.2"
+  #define AppVersion "1.0.3"
 #endif
 
 #define AppName "GoPing"

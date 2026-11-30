@@ -2,9 +2,9 @@
 
 GoPing is a local messenger with a cross-platform Avalonia desktop client and a Spring Boot REST server. You run the server yourself and connect over LAN or VPN. Messages are stored encrypted with GOST R 34.12-2015 (Kuznyechik) in CTR mode plus HMAC-SHA256.
 
-## 1.0.2
+## 1.0.3
 
-Adds polls, media uploads, live limits, server-side unread counts, an admin panel and a revised updater. The REST and WebSocket contract, including the new endpoints, `limits` frames and `unreadCount` field, is in [docs/API.md](../docs/API.md).
+Adds polls, media uploads, live limits, server-side unread counts, an admin panel and a revised updater. Version 1.0.3 restores the desktop updater UI in the Avalonia client and packages the native Windows installer with its checksum. The REST and WebSocket contract, including the new endpoints, `limits` frames and `unreadCount` field, is in [docs/API.md](../docs/API.md).
 
 ## Login
 

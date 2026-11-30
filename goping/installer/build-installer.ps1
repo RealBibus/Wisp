@@ -52,7 +52,7 @@ if (-not (Test-Path $project)) {
 
 [xml]$csprojXml = Get-Content $project
 $version = $csprojXml.Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1
-if (-not $version) { $version = '1.0.2' }
+if (-not $version) { $version = '1.0.3' }
 
 Write-Host "==> Publishing GoPing Messenger v$version" -ForegroundColor Cyan
 Write-Host "    Project: $project"

@@ -76,7 +76,8 @@ public final class ApiDtos {
             boolean peerOnline,
             Instant peerLastSeenAt,
             boolean peerTyping,
-            int unreadCount
+            int unreadCount,
+            String avatarDisplayUrl
     ) {
     }
 
@@ -136,7 +137,8 @@ public final class ApiDtos {
     public record VotePollRequest(String optionId) {
     }
 
-    public record MessageSenderDto(String id, String username, String nickname, String avatarUrl) {
+    public record MessageSenderDto(String id, String username, String nickname, String avatarUrl,
+                                   String avatarDisplayUrl) {
     }
 
     public record ReplyPreviewDto(String id, String text, String senderNickname) {

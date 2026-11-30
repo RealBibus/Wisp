@@ -35,6 +35,7 @@ public sealed record CallJitterPoint(long T, double Jitter, int? Rtt);
 public interface ICallWebView
 {
     event Action<string>? WebMessageReceived;
+    event Action? NavigationCompleted;
     Task<string?> InvokeScriptAsync(string script);
     void Navigate(Uri uri);
 }
@@ -43,7 +44,7 @@ public interface ICallWebView
 /// 1:1 calls via the native WebView WebRTC engine (Assets/call). Signaling uses
 /// the existing WebSocket. The UI keeps its own mic/screen permission prompts.
 /// </summary>
-public sealed class CallService
+public sealed class CallService : IDisposable
 {
     private readonly ApiClient _api;
     private readonly Func<string, Task> _sendAsync;
@@ -52,8 +53,12 @@ public sealed class CallService
     private readonly object _lock = new();
 
     private ICallWebView? _webView;
+    private LoopbackAssetServer? _callAssetServer;
+    private CancellationTokenSource? _screenCaptureCts;
+    private Task? _screenCaptureTask;
     private Task? _initTask;
     private bool _coreReady;
+    private TaskCompletionSource<bool>? _navigationReady;
     private string _iceServersJson = "{\"iceServers\":[{\"urls\":\"stun:stun.l.google.com:19302\"}]}";
 
     private CallStatus _state = CallStatus.Idle;
@@ -103,8 +108,14 @@ public sealed class CallService
     {
         if (webView is not null)
         {
-            if (_webView is not null) _webView.WebMessageReceived -= OnWebMessage;
+            if (_webView is not null)
+            {
+                _webView.WebMessageReceived -= OnWebMessage;
+                _webView.NavigationCompleted -= OnWebViewNavigationCompleted;
+            }
             _webView = webView;
+            _navigationReady = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _webView.NavigationCompleted += OnWebViewNavigationCompleted;
             _webView.WebMessageReceived += OnWebMessage;
 
             // The WebView is created on the first call to keep startup light. If the
@@ -113,6 +124,12 @@ public sealed class CallService
                 _initTask = null;
         }
         return _initTask ??= InitializeCoreAsync();
+    }
+
+    private void OnWebViewNavigationCompleted()
+    {
+        _navigationReady?.TrySetResult(true);
+        CallLogger.Info("call WebView navigation completed");
     }
 
     private async Task InitializeCoreAsync()
@@ -145,8 +162,31 @@ public sealed class CallService
                 string callHtml = Path.Combine(AppContext.BaseDirectory, "Assets", "call", "call.html");
                 if (File.Exists(callHtml))
                 {
-                    _webView!.Navigate(new Uri(callHtml));
-                    _coreReady = true;
+                    // Serve over loopback so WebView2 treats the page as a secure context.
+                    // file:// origins cannot be pre-granted via SetPermissionStateAsync,
+                    // which is why the browser kept showing its own mic prompt.
+                    _callAssetServer ??= new LoopbackAssetServer(
+                        Path.Combine(AppContext.BaseDirectory, "Assets"));
+                    await _callAssetServer.StartAsync();
+
+                    _navigationReady ??= new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    _webView!.Navigate(new Uri(_callAssetServer.BaseUri, "call/call.html"));
+                    CallLogger.Info($"call page origin: {_callAssetServer.BaseUri}");
+                    Task<bool> navTask = _navigationReady.Task;
+                    Task completed = await Task.WhenAny(navTask, Task.Delay(TimeSpan.FromSeconds(10)));
+                    if (completed != navTask)
+                    {
+                        _coreReady = false;
+                        CallLogger.Error("call.html navigation timeout");
+                        return;
+                    }
+
+                    _coreReady = await navTask;
+                    if (_coreReady)
+                    {
+                        // Give the page a short moment to finish inline script evaluation.
+                        await Task.Delay(150);
+                    }
                 }
                 else
                 {
@@ -238,7 +278,13 @@ public sealed class CallService
     private async Task EnsureEngineReadyAsync()
     {
         await InitializeAsync();
-        for (int i = 0; i < 40 && !_coreReady; i++) await Task.Delay(50);
+        if (_navigationReady is not null)
+        {
+            Task completed = await Task.WhenAny(_navigationReady.Task, Task.Delay(TimeSpan.FromSeconds(12)));
+            if (completed != _navigationReady.Task)
+                CallLogger.Error("Call engine navigation wait timed out");
+        }
+        for (int i = 0; i < 80 && !_coreReady; i++) await Task.Delay(50);
         if (!_coreReady) throw new InvalidOperationException("Call engine unavailable.");
     }
 
@@ -498,14 +544,84 @@ public sealed class CallService
         lock (_lock) current = _current;
         if (current is null) throw new InvalidOperationException("No active call.");
         await EnsureEngineReadyAsync();
-        CallLogger.Info($"Screen capture mode {ScreenCaptureMode}; using native getDisplayMedia.");
-        await ExecJsAsync("window.gopingCall && window.gopingCall.startScreenShare()");
+
+        // Wait until the peer connection exists; otherwise the JS engine throws
+        // "No active call" and the share never starts.
+        bool pcReady = false;
+        for (int i = 0; i < 30; i++)
+        {
+            string? result = await ExecJsResultAsync(
+                "window.gopingCall && window.gopingCall.hasActivePc ? window.gopingCall.hasActivePc() : false");
+            if (string.Equals(result, "true", StringComparison.OrdinalIgnoreCase)) { pcReady = true; break; }
+            await Task.Delay(100);
+        }
+        if (!pcReady) throw new InvalidOperationException("Call connection is not ready yet. Try again in a moment.");
+
+        await StopScreenCaptureLoopAsync(stopJs: false);
+
+        (int maxWidth, long jpegQuality) = ResolveScreenShareQuality(ScreenShareQuality);
+        int width = Math.Clamp(source.Width, 320, maxWidth);
+        int height = Math.Clamp(source.Height, 180, 4000);
+        int fps = Math.Clamp(ScreenShareFps, 10, 60);
+
+        CallLogger.Info($"Starting external screen share: {source.Kind} {source.Name} {width}x{height} @{fps} mode={ScreenCaptureMode}");
+        await ExecJsAsync($"window.gopingCall && window.gopingCall.startScreenShareExternal({width},{height},{fps})");
+
+        _screenCaptureCts = new CancellationTokenSource();
+        _screenCaptureTask = Task.Run(() => ScreenCaptureLoopAsync(source, maxWidth, jpegQuality, fps, _screenCaptureCts.Token));
         IsScreenSharing = true;
+        CallLogger.Info("Screen sharing started via external frames (no browser picker).");
+    }
+
+    private async Task ScreenCaptureLoopAsync(ScreenShareSource source, int maxWidth, long quality, int fps, CancellationToken token)
+    {
+        if (!OperatingSystem.IsWindows())
+            throw new PlatformNotSupportedException("Screen capture is supported on Windows only.");
+
+        int interval = Math.Max(16, 1000 / Math.Max(1, fps));
+        try
+        {
+            while (!token.IsCancellationRequested)
+            {
+                string? dataUrl = ScreenCaptureService.CaptureDataUrl(source, maxWidth, quality);
+                if (dataUrl is not null)
+                {
+                    // WebView2 COM objects are apartment-threaded: every script call
+                    // must happen on the UI thread that created the controller.
+                    await RunOnUiAsync(() => PostWebMessageAsync(new { type = "screenFrame", dataUrl }));
+                }
+                await Task.Delay(interval, token);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            CallLogger.Error("Screen capture loop failed", ex);
+            RunOnUi(() => ScreenShareStateChanged?.Invoke(false, ex.Message));
+        }
+    }
+
+    private async Task StopScreenCaptureLoopAsync(bool stopJs)
+    {
+        _screenCaptureCts?.Cancel();
+        if (_screenCaptureTask is not null)
+        {
+            try { await _screenCaptureTask.WaitAsync(TimeSpan.FromSeconds(2)); }
+            catch { }
+        }
+        _screenCaptureTask = null;
+        _screenCaptureCts?.Dispose();
+        _screenCaptureCts = null;
+
+        if (stopJs)
+        {
+            await ExecJsAsync("window.gopingCall && window.gopingCall.stopScreenShare().catch(e=>console.error(e))");
+        }
     }
 
     public async Task StopScreenShareAsync()
     {
-        await ExecJsAsync("window.gopingCall && window.gopingCall.stopScreenShare().catch(e=>console.error(e))");
+        await StopScreenCaptureLoopAsync(stopJs: true);
         IsScreenSharing = false;
     }
 
@@ -522,6 +638,7 @@ public sealed class CallService
             _pendingRemoteSignals.Clear();
         }
         IsScreenSharing = false;
+        _ = StopScreenCaptureLoopAsync(stopJs: false);
         _ = ExecJsAsync("window.gopingCall && window.gopingCall.stop()");
         Emit(CallStatus.Ended, text);
         RunOnUi(() => RemoteVideoCleared?.Invoke());
@@ -648,5 +765,12 @@ public sealed class CallService
         {
             CallLogger.Error("bridge screenState parse failed", ex);
         }
+    }
+
+    public void Dispose()
+    {
+        _ = StopScreenCaptureLoopAsync(stopJs: false);
+        _callAssetServer?.Dispose();
+        _callAssetServer = null;
     }
 }

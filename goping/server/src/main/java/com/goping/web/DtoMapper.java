@@ -3,6 +3,7 @@ package com.goping.web;
 import com.goping.domain.Chat;
 import com.goping.domain.Message;
 import com.goping.domain.User;
+import com.goping.media.DefaultAvatarService;
 import com.goping.media.MediaStore;
 import com.goping.service.AuthService;
 import com.goping.service.ChatService;
@@ -20,24 +21,31 @@ import java.time.Duration;
 public class DtoMapper {
 
     private final MediaStore media;
+    private final DefaultAvatarService defaults;
     private final PresenceService presence;
 
-    public DtoMapper(MediaStore media, PresenceService presence) {
+    public DtoMapper(MediaStore media, DefaultAvatarService defaults, PresenceService presence) {
         this.media = media;
+        this.defaults = defaults;
         this.presence = presence;
     }
 
     public UserDto user(User user) {
+        String avatarUrl = media.url(user.avatarPath(), user.avatarUrl());
+        String displayUrl = avatarUrl == null || avatarUrl.isBlank()
+                ? defaults.urlFor(user.nickname(), user.username())
+                : avatarUrl;
         return new UserDto(
                 user.id().toString(),
                 user.username(),
                 user.nickname(),
                 user.bio(),
-                media.url(user.avatarPath(), user.avatarUrl()),
+                avatarUrl,
                 user.createdAt(),
                 user.updatedAt(),
                 presence.isOnline(user.id()),
-                presence.lastSeenAt(user.id())
+                presence.lastSeenAt(user.id()),
+                displayUrl
         );
     }
 
@@ -55,12 +63,16 @@ public class DtoMapper {
 
     public ApiDtos.ChatDto chat(ChatService.EnrichedChat enriched) {
         Chat chat = enriched.chat();
+        String avatarUrl = media.url(chat.avatarPath(), chat.avatarUrl());
+        String displayUrl = avatarUrl == null || avatarUrl.isBlank()
+                ? defaults.urlFor(chat.title(), chat.username())
+                : avatarUrl;
         return new ApiDtos.ChatDto(
                 chat.id().toString(),
                 chat.kind(),
                 chat.title(),
                 chat.username(),
-                media.url(chat.avatarPath(), chat.avatarUrl()),
+                avatarUrl,
                 chat.createdAt(),
                 chat.peerUserId() == null ? null : chat.peerUserId().toString(),
                 enriched.lastMessageText(),
@@ -68,7 +80,8 @@ public class DtoMapper {
                 enriched.peerOnline(),
                 enriched.peerLastSeenAt(),
                 enriched.peerTyping(),
-                enriched.unreadCount()
+                enriched.unreadCount(),
+                displayUrl
         );
     }
 
@@ -85,6 +98,10 @@ public class DtoMapper {
         if ("voice".equals(message.kind())) {
             text = rewriteVoiceText(text);
         }
+        String senderAvatar = media.url(message.senderAvatarPath(), message.senderAvatarUrl());
+        String senderDisplayAvatar = senderAvatar == null || senderAvatar.isBlank()
+                ? defaults.urlFor(message.senderNickname(), message.senderUsername())
+                : senderAvatar;
         return new ApiDtos.MessageDto(
                 message.id().toString(),
                 message.chatId().toString(),
@@ -92,7 +109,8 @@ public class DtoMapper {
                         message.senderId().toString(),
                         message.senderUsername(),
                         message.senderNickname(),
-                        media.url(message.senderAvatarPath(), message.senderAvatarUrl())
+                        senderAvatar,
+                        senderDisplayAvatar
                 ),
                 text,
                 message.algorithm(),
