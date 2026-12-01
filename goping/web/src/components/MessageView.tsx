@@ -23,6 +23,7 @@ interface Props {
   onForward: (message: MessageDto) => void;
   onForwardTo: (chatId: string) => void;
   onVoted: (poll: PollDto) => void;
+  onOpenPeer?: () => void;
 }
 
 type MenuView = 'main' | 'delete' | 'pin' | 'forward';
@@ -75,17 +76,20 @@ export function MessageView(props: Props) {
         setMenu({ x: Math.min(event.clientX, window.innerWidth - 248), y: Math.min(event.clientY, window.innerHeight - 200), view: 'main' });
       }}
     >
-      {!own && (
-        <div className="wpf-message-sender">
-          <span className="message-avatar">
-            {message.sender?.avatarUrl
-              ? <img src={api.mediaUrl(message.sender.avatarUrl)} alt="" />
+      <div className="wpf-message-line">
+        {!own && (
+          <button
+            type="button"
+            className="message-avatar message-avatar-button"
+            title="Open profile"
+            onClick={() => props.onOpenPeer?.()}
+          >
+            {message.sender?.avatarDisplayUrl || message.sender?.avatarUrl
+              ? <img src={api.mediaUrl(message.sender.avatarDisplayUrl || message.sender.avatarUrl!)} alt="" />
               : (senderName[0] || '?').toUpperCase()}
-          </span>
-          <span>{senderName}</span>
-        </div>
-      )}
-      <div className={`wpf-message-bubble ${message.pinScope ? 'pinned' : ''}`}>
+          </button>
+        )}
+        <div className={`wpf-message-bubble ${message.pinScope ? 'pinned' : ''}`}>
         {message.forwardedFromSenderNickname && (
           <div className="wpf-forward-card">
             <div className="wpf-forward-header">
@@ -129,6 +133,7 @@ export function MessageView(props: Props) {
             {formatClock(message.createdAt)}{message.editedAt ? ' edited' : ''}
           </span>
           {own && status && <span className="wpf-message-status">  {status}</span>}
+        </div>
         </div>
       </div>
 

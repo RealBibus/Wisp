@@ -1,6 +1,8 @@
 package com.goping.media;
 
 import com.goping.config.AppProperties;
+import com.goping.domain.User;
+import com.goping.repository.UserRepository;
 import org.springframework.stereotype.Component;
 
 import javax.imageio.ImageIO;
@@ -15,21 +17,25 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
+import java.security.SecureRandom;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Generates a deterministic PNG with the initial letter for users without an avatar.
+ * Generates a real PNG for every user when the account is created.
  *
- * <p>The glyph rule lives here so every client shows the same image. The result is
- * exposed through a separate DTO field and is never written to users.avatar_path,
- * which keeps the existing "delete avatar -> avatarUrl is null" contract intact.
+ * <p>The color is assigned once at registration and stored in users.avatar_color,
+ * so every client downloads the exact same image. Favorites has its own fixed
+ * server-generated bookmark image. The result is exposed through a separate DTO
+ * field and is never written to users.avatar_path, which keeps the existing
+ * "delete avatar -> avatarUrl is null" contract intact.</p>
  */
 @Component
 public class DefaultAvatarService {
 
     private static final int SIZE = 128;
     private static final String PUBLIC_PREFIX = "/media/avatars/default/";
+    private static final String FAVORITES_FILE = "favorites.png";
     private static final Color[] BACKGROUNDS = {
             new Color(88, 101, 242),
             new Color(35, 165, 90),
@@ -38,39 +44,78 @@ public class DefaultAvatarService {
             new Color(145, 87, 205),
             new Color(194, 69, 97)
     };
+    private static final Color FAVORITES_BACKGROUND = new Color(31, 149, 208);
 
     private final Path directory;
     private final String publicBaseUrl;
+    private final UserRepository users;
+    private final SecureRandom random = new SecureRandom();
     private final Map<String, String> urls = new ConcurrentHashMap<>();
 
-    public DefaultAvatarService(AppProperties properties) throws IOException {
+    public DefaultAvatarService(AppProperties properties, UserRepository users) throws IOException {
         Path uploadRoot = Paths.get(properties.uploadDir()).toAbsolutePath().normalize();
         this.directory = uploadRoot.resolve("avatars").resolve("default");
         this.publicBaseUrl = properties.publicBaseUrl() == null ? "" : properties.publicBaseUrl();
+        this.users = users;
         Files.createDirectories(directory);
     }
 
-    /** Returns the public URL of the generated initial PNG for the given display name. */
+    /** Random palette index assigned once when a user is registered. */
+    public int randomColor() {
+        return random.nextInt(BACKGROUNDS.length);
+    }
+
+    /** Creates the PNG immediately at registration; later calls reuse the file. */
+    public String generateForUser(User user) {
+        return urlFor(user);
+    }
+
+    /** Returns the stable public URL of the generated initial PNG for a user. */
+    public String urlFor(User user) {
+        int colorIndex = colorIndex(user);
+        String file = "user-" + user.id() + "-" + colorIndex + ".png";
+        int codePoint = initialCodePoint(user.nickname(), user.username());
+        return urls.computeIfAbsent(file, key -> generateInitial(key, codePoint, colorIndex));
+    }
+
+    /** Legacy fallback for records without a peer user id. */
     public String urlFor(String displayName, String fallback) {
         String value = firstNonBlank(displayName, fallback);
         int codePoint = value.isEmpty() ? '?' : Character.toUpperCase(value.codePointAt(0));
-        String key = keyFor(codePoint);
-        return urls.computeIfAbsent(key, this::generate);
+        int colorIndex = Math.floorMod(Integer.toString(codePoint).hashCode(), BACKGROUNDS.length);
+        String file = "named-" + keyFor(codePoint) + "-" + colorIndex + ".png";
+        return urls.computeIfAbsent(file, key -> generateInitial(key, codePoint, colorIndex));
     }
 
-    private String generate(String key) {
-        String path = PUBLIC_PREFIX + key + ".png";
-        Path target = directory.resolve(key + ".png");
+    /** The server-owned image used by every Favorites row and thread header. */
+    public String favoritesUrl() {
+        return urls.computeIfAbsent(FAVORITES_FILE, this::generateFavorites);
+    }
+
+    private int colorIndex(User user) {
+        Integer stored = user.avatarColor();
+        if (stored != null && stored >= 0 && stored < BACKGROUNDS.length) {
+            return stored;
+        }
+        int derived = Math.floorMod(user.id().toString().hashCode(), BACKGROUNDS.length);
+        try {
+            users.assignAvatarColor(user.id(), derived);
+        } catch (RuntimeException ignored) {
+            // A legacy row must never break an API response; the derived color is still stable.
+        }
+        return derived;
+    }
+
+    private String generateInitial(String file, int codePoint, int colorIndex) {
+        Path target = directory.resolve(file);
         try {
             if (!Files.exists(target)) {
                 BufferedImage image = new BufferedImage(SIZE, SIZE, BufferedImage.TYPE_INT_ARGB);
                 Graphics2D g = image.createGraphics();
                 try {
-                    int colorIndex = Math.floorMod(key.hashCode(), BACKGROUNDS.length);
                     g.setColor(BACKGROUNDS[colorIndex]);
                     g.fillRect(0, 0, SIZE, SIZE);
 
-                    int codePoint = codePointFromKey(key);
                     String glyph = new String(Character.toChars(codePoint));
                     Font font = new Font("Segoe UI", Font.BOLD, 68);
                     if (!font.canDisplay(codePoint)) {
@@ -87,19 +132,52 @@ public class DefaultAvatarService {
                 } finally {
                     g.dispose();
                 }
-
-                Path temp = Files.createTempFile(directory, key + "-", ".tmp");
-                try {
-                    ImageIO.write(image, "png", temp.toFile());
-                    Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
-                } finally {
-                    Files.deleteIfExists(temp);
-                }
+                writePng(image, target, file);
             }
         } catch (IOException e) {
             // A failed glyph image should never break an API response; clients keep their text fallback.
         }
-        return publicBaseUrl + path;
+        return publicBaseUrl + PUBLIC_PREFIX + file;
+    }
+
+    private String generateFavorites(String file) {
+        Path target = directory.resolve(file);
+        try {
+            if (!Files.exists(target)) {
+                BufferedImage image = new BufferedImage(SIZE, SIZE, BufferedImage.TYPE_INT_ARGB);
+                Graphics2D g = image.createGraphics();
+                try {
+                    g.setColor(FAVORITES_BACKGROUND);
+                    g.fillRect(0, 0, SIZE, SIZE);
+                    g.setColor(Color.WHITE);
+                    g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                    int[] xs = {42, 86, 86, 64, 42};
+                    int[] ys = {26, 26, 104, 86, 104};
+                    g.fillPolygon(xs, ys, xs.length);
+                } finally {
+                    g.dispose();
+                }
+                writePng(image, target, file);
+            }
+        } catch (IOException e) {
+            // Keep the same non-fatal behavior as generated initials.
+        }
+        return publicBaseUrl + PUBLIC_PREFIX + file;
+    }
+
+    private void writePng(BufferedImage image, Path target, String file) throws IOException {
+        Path temp = Files.createTempFile(directory, file.replace(".png", "-"), ".tmp");
+        try {
+            ImageIO.write(image, "png", temp.toFile());
+            Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
+        } finally {
+            Files.deleteIfExists(temp);
+        }
+    }
+
+    private static int initialCodePoint(String displayName, String fallback) {
+        String value = firstNonBlank(displayName, fallback);
+        return value.isEmpty() ? '?' : Character.toUpperCase(value.codePointAt(0));
     }
 
     /** Safe URL key: uppercase ASCII stays readable, other code points use their hex value. */
@@ -111,18 +189,6 @@ public class DefaultAvatarService {
             return "u" + Integer.toHexString(codePoint);
         }
         return "?";
-    }
-
-    private static int codePointFromKey(String key) {
-        if (key.equals("?")) return '?';
-        if (key.startsWith("u")) {
-            try {
-                return Integer.parseInt(key.substring(1), 16);
-            } catch (NumberFormatException ignored) {
-                return '?';
-            }
-        }
-        return key.isEmpty() ? '?' : key.codePointAt(0);
     }
 
     private static String firstNonBlank(String first, String fallback) {

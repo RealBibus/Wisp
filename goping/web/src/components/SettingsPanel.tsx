@@ -17,6 +17,8 @@ interface Props {
   onLimits: (limits: LimitsDto) => void;
   onAdmin: () => void;
   onClearCache: () => void;
+  chatBg: string;
+  onChatBg: (value: string) => void;
   onClose: () => void;
 }
 
@@ -148,6 +150,15 @@ export function SettingsPanel(props: Props) {
             <input className="wpf-field" value={limitFields.maxFileBytes} onChange={(e) => setLimitFields({ ...limitFields, maxFileBytes: Number(e.target.value) })} />
             <button className="wpf-primary settings-save-limits" onClick={() => void saveLimits()}>Save limits</button>
             <p className="settings-note">{status}</p>
+          </section>
+
+          <section className="settings-card">
+            <div className="settings-card-title"><b>Chat background</b></div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+              {[['', 'None'], ['black', 'Black'], ['black-gradient', 'Black gradient'], ['white', 'White'], ['white-gradient', 'White gradient']].map(([id, label]) => (
+                <button key={id || 'none'} className={props.chatBg === id ? 'wpf-primary' : 'wpf-secondary'} onClick={() => props.onChatBg(id)}>{label}</button>
+              ))}
+            </div>
           </section>
 
           <section className="settings-card">

@@ -23,12 +23,24 @@ public class UserRepository {
             rs.getString("avatar_path"),
             rs.getString("avatar_url"),
             rs.getString("github_id"),
+            readAvatarColor(rs),
             Instant.ofEpochMilli(rs.getLong("created_at")),
             Instant.ofEpochMilli(rs.getLong("updated_at"))
     );
 
+    private static Integer readAvatarColor(java.sql.ResultSet rs) throws java.sql.SQLException {
+        Object raw = rs.getObject("avatar_color");
+        if (raw == null) return null;
+        if (raw instanceof Number n) return n.intValue();
+        try {
+            return Integer.parseInt(raw.toString().trim());
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
     private static final String COLUMNS =
-            "id, username, nickname, bio, avatar_path, avatar_url, github_id, created_at, updated_at";
+            "id, username, nickname, bio, avatar_path, avatar_url, github_id, avatar_color, created_at, updated_at";
 
     private final JdbcTemplate jdbc;
 
@@ -47,8 +59,8 @@ public class UserRepository {
             jdbc.update("""
                             INSERT INTO users
                                 (id, username, nickname, email, password_hash, bio,
-                                 avatar_path, avatar_url, github_id, created_at, updated_at)
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                 avatar_path, avatar_url, github_id, avatar_color, created_at, updated_at)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                             """,
                     user.id().toString(),
                     user.username(),
@@ -59,11 +71,18 @@ public class UserRepository {
                     user.avatarPath(),
                     user.avatarUrl(),
                     user.githubId(),
+                    user.avatarColor(),
                     user.createdAt().toEpochMilli(),
                     user.updatedAt().toEpochMilli());
         } catch (DataIntegrityViolationException e) {
             throw mapUniqueViolation(e);
         }
+    }
+
+    /** Assigns a stable avatar color to users created before the column existed. */
+    public void assignAvatarColor(UUID id, int color) {
+        jdbc.update("UPDATE users SET avatar_color = ? WHERE id = ? AND avatar_color IS NULL",
+                color, id.toString());
     }
 
     public Optional<User> findById(UUID id) {

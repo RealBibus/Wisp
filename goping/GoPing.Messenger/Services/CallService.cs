@@ -58,6 +58,7 @@ public sealed class CallService : IDisposable
     private Task? _screenCaptureTask;
     private Task? _initTask;
     private bool _coreReady;
+    private bool _navigationCompleted;
     private TaskCompletionSource<bool>? _navigationReady;
     private string _iceServersJson = "{\"iceServers\":[{\"urls\":\"stun:stun.l.google.com:19302\"}]}";
 
@@ -128,6 +129,7 @@ public sealed class CallService : IDisposable
 
     private void OnWebViewNavigationCompleted()
     {
+        _navigationCompleted = true;
         _navigationReady?.TrySetResult(true);
         CallLogger.Info("call WebView navigation completed");
     }
@@ -173,15 +175,15 @@ public sealed class CallService : IDisposable
                     _webView!.Navigate(new Uri(_callAssetServer.BaseUri, "call/call.html"));
                     CallLogger.Info($"call page origin: {_callAssetServer.BaseUri}");
                     Task<bool> navTask = _navigationReady.Task;
-                    Task completed = await Task.WhenAny(navTask, Task.Delay(TimeSpan.FromSeconds(10)));
-                    if (completed != navTask)
+                    Task completed = await Task.WhenAny(navTask, Task.Delay(TimeSpan.FromSeconds(15)));
+                    if (completed != navTask && !_navigationCompleted)
                     {
                         _coreReady = false;
                         CallLogger.Error("call.html navigation timeout");
                         return;
                     }
 
-                    _coreReady = await navTask;
+                    _coreReady = _navigationCompleted || await navTask;
                     if (_coreReady)
                     {
                         // Give the page a short moment to finish inline script evaluation.
@@ -278,13 +280,17 @@ public sealed class CallService : IDisposable
     private async Task EnsureEngineReadyAsync()
     {
         await InitializeAsync();
-        if (_navigationReady is not null)
+        if (_navigationReady is not null && !_navigationCompleted)
         {
-            Task completed = await Task.WhenAny(_navigationReady.Task, Task.Delay(TimeSpan.FromSeconds(12)));
-            if (completed != _navigationReady.Task)
+            Task completed = await Task.WhenAny(_navigationReady.Task, Task.Delay(TimeSpan.FromSeconds(15)));
+            if (completed != _navigationReady.Task && !_navigationCompleted)
                 CallLogger.Error("Call engine navigation wait timed out");
         }
-        for (int i = 0; i < 80 && !_coreReady; i++) await Task.Delay(50);
+        for (int i = 0; i < 120 && !_coreReady; i++)
+        {
+            if (_navigationCompleted) _coreReady = true;
+            await Task.Delay(50);
+        }
         if (!_coreReady) throw new InvalidOperationException("Call engine unavailable.");
     }
 

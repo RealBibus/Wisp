@@ -49,6 +49,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private string? _activeMediaUrl;
 
     private string _chatSearch = string.Empty;
+    private bool _globalSearch;
+    private bool _isSearchFiltersVisible;
     private string _emojiSearch = string.Empty;
     private CancellationTokenSource? _userSearchCts;
     private readonly ObservableCollection<UserSearchResultViewModel> _searchResults = new();
@@ -251,7 +253,10 @@ public sealed class MainViewModel : INotifyPropertyChanged
         CheckForUpdatesCommand = new RelayCommand(_ => RunUpdateCheckAsync());
         InstallUpdateCommand = new RelayCommand(_ => UpdateInstallButtonAsync());
         TogglePeerPanelCommand = new RelayCommand(_ => TogglePeerPanel());
-        ClosePeerPanelCommand = new RelayCommand(_ => IsPeerPanelVisible = false);
+        ClosePeerPanelCommand = new RelayCommand(_ => ClosePeerPanel());
+        SelectMyChatsFilterCommand = new RelayCommand(_ => SetSearchFilter(false));
+        SelectGlobalFilterCommand = new RelayCommand(_ => SetSearchFilter(true));
+        StartChatWithFirstResultCommand = new RelayCommand(_ => StartChatWithFirstResult());
         OpenProfileCommand = new RelayCommand(_ => OpenProfile());
         CloseProfileCommand = new RelayCommand(_ => CloseProfile());
         SaveProfileCommand = new RelayCommand(_ => SaveProfileAsync());
@@ -361,6 +366,9 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public ICommand SaveProfileCommand { get; }
     public ICommand RemoveAvatarCommand { get; }
     public ICommand OpenFavoritesCommand { get; }
+    public ICommand SelectMyChatsFilterCommand { get; }
+    public ICommand SelectGlobalFilterCommand { get; }
+    public ICommand StartChatWithFirstResultCommand { get; }
     public ICommand StartChatWithUserCommand { get; }
     public ICommand RetryConnectionCommand { get; }
     public ICommand DismissConnectionCommand { get; }
@@ -406,6 +414,17 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public bool ShowEmptyState { get => _showEmptyState; set => SetProperty(ref _showEmptyState, value); }
     public bool HasPinned { get => _hasPinned; set => SetProperty(ref _hasPinned, value); }
     public bool HasFavorites { get => _hasFavorites; set => SetProperty(ref _hasFavorites, value); }
+    public bool IsSearchFiltersVisible
+    {
+        get => _isSearchFiltersVisible;
+        set => SetProperty(ref _isSearchFiltersVisible, value);
+    }
+    public bool IsMyChatsFilterSelected => !_globalSearch;
+    public bool IsGlobalFilterSelected => _globalSearch;
+    public double MyChatsFilterOpacity => _globalSearch ? 0.55 : 1;
+    public double GlobalFilterOpacity => _globalSearch ? 1 : 0.55;
+    public bool IsChatListVisible => !_globalSearch;
+    public bool IsGlobalResultsVisible => _globalSearch && _searchResults.Count > 0;
     public bool IsPeerPanelVisible { get => _isPeerPanelVisible; set => SetProperty(ref _isPeerPanelVisible, value); }
     public bool IsProfileOpen { get => _isProfileOpen; set => SetProperty(ref _isProfileOpen, value); }
     public string ProfileNickname { get => _profileNickname; set => SetProperty(ref _profileNickname, value); }
@@ -638,6 +657,48 @@ public sealed class MainViewModel : INotifyPropertyChanged
         }
     }
 
+    public IReadOnlyList<string> ChatBackgrounds { get; } = new[] { "None", "black", "black-gradient", "white", "white-gradient" };
+
+    private IBrush? _chatBackgroundBrush;
+    private bool _chatBackgroundLoaded;
+
+    public string ChatBackground
+    {
+        get => string.IsNullOrEmpty(_settings.ChatBackground) ? "None" : _settings.ChatBackground;
+        set
+        {
+            string v = string.IsNullOrWhiteSpace(value) || value == "None" ? string.Empty : value;
+            _settings.ChatBackground = v;
+            AppSettingsStore.Save(_settings);
+            _chatBackgroundLoaded = false;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(ChatBackgroundBrush));
+        }
+    }
+
+    public IBrush? ChatBackgroundBrush
+    {
+        get
+        {
+            if (_chatBackgroundLoaded) return _chatBackgroundBrush;
+            _chatBackgroundLoaded = true;
+            _chatBackgroundBrush = null;
+            string name = _settings.ChatBackground;
+            if (string.IsNullOrWhiteSpace(name)) return null;
+            try
+            {
+                string path = Path.Combine(AppContext.BaseDirectory, "Assets", "backgrounds", $"messenger-bg-{name}.png");
+                if (File.Exists(path))
+                    _chatBackgroundBrush = new ImageBrush(new Bitmap(path)) { Stretch = Stretch.UniformToFill };
+            }
+            catch
+            {
+                // Missing or unreadable preset: fall back to the plain theme background.
+            }
+            return _chatBackgroundBrush;
+        }
+    }
+
     public bool RaiseOnIncomingCall
     {
         get => _settings.RaiseWindowOnIncomingCall;
@@ -692,14 +753,24 @@ public sealed class MainViewModel : INotifyPropertyChanged
         set
         {
             if (!SetProperty(ref _chatSearch, value)) return;
+            IsSearchFiltersVisible = !string.IsNullOrWhiteSpace(value) || _globalSearch;
+            if (_globalSearch)
+            {
+                _ = SearchUsersAsync(value);
+                return;
+            }
+
+            _userSearchCts?.Cancel();
+            _searchResults.Clear();
+            OnPropertyChanged(nameof(IsUserSearchVisible));
+            OnPropertyChanged(nameof(IsGlobalResultsVisible));
             ApplyChatFilter();
-            _ = SearchUsersAsync(value);
         }
     }
 
     public ObservableCollection<UserSearchResultViewModel> SearchResults => _searchResults;
 
-    public bool IsUserSearchVisible => _searchResults.Count > 0;
+    public bool IsUserSearchVisible => _globalSearch && _searchResults.Count > 0;
 
     public string DraftText
     {
@@ -883,17 +954,61 @@ public sealed class MainViewModel : INotifyPropertyChanged
         => Chats.FirstOrDefault(c => c.Model.Id == id)
            ?? Chats.FirstOrDefault(c => c.Model.Id == id);
 
+    public void ShowSearchFilters() => IsSearchFiltersVisible = true;
+
+    private void SetSearchFilter(bool global)
+    {
+        IsSearchFiltersVisible = true;
+        if (_globalSearch == global)
+        {
+            if (global && !string.IsNullOrWhiteSpace(ChatSearch))
+                _ = SearchUsersAsync(ChatSearch);
+            return;
+        }
+
+        _globalSearch = global;
+        OnPropertyChanged(nameof(IsMyChatsFilterSelected));
+        OnPropertyChanged(nameof(IsGlobalFilterSelected));
+        OnPropertyChanged(nameof(MyChatsFilterOpacity));
+        OnPropertyChanged(nameof(GlobalFilterOpacity));
+        OnPropertyChanged(nameof(IsChatListVisible));
+        OnPropertyChanged(nameof(IsGlobalResultsVisible));
+        OnPropertyChanged(nameof(IsUserSearchVisible));
+
+        _userSearchCts?.Cancel();
+        _searchResults.Clear();
+        OnPropertyChanged(nameof(IsUserSearchVisible));
+        OnPropertyChanged(nameof(IsGlobalResultsVisible));
+
+        if (global)
+        {
+            if (!string.IsNullOrWhiteSpace(ChatSearch))
+                _ = SearchUsersAsync(ChatSearch);
+        }
+        else
+        {
+            ApplyChatFilter();
+        }
+    }
+
+    private void StartChatWithFirstResult()
+    {
+        if (!_globalSearch || _searchResults.Count == 0) return;
+        _ = StartChatWithUserAsync(_searchResults[0].Model.Username);
+    }
+
     private async Task SearchUsersAsync(string query)
     {
         _userSearchCts?.Cancel();
         var cts = new CancellationTokenSource();
         _userSearchCts = cts;
-        string trimmed = query.Trim();
+        string trimmed = query.Trim().TrimStart('@').Trim();
 
-        if (trimmed.Length < 2)
+        if (trimmed.Length == 0)
         {
             _searchResults.Clear();
             OnPropertyChanged(nameof(IsUserSearchVisible));
+            OnPropertyChanged(nameof(IsGlobalResultsVisible));
             return;
         }
 
@@ -918,6 +1033,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         finally
         {
             OnPropertyChanged(nameof(IsUserSearchVisible));
+            OnPropertyChanged(nameof(IsGlobalResultsVisible));
         }
     }
 
@@ -927,9 +1043,12 @@ public sealed class MainViewModel : INotifyPropertyChanged
         try
         {
             ChatSummary chat = await _api.CreateChatAsync(username);
+            _userSearchCts?.Cancel();
+            SetSearchFilter(false);
             ChatSearch = string.Empty;
             _searchResults.Clear();
             OnPropertyChanged(nameof(IsUserSearchVisible));
+            OnPropertyChanged(nameof(IsGlobalResultsVisible));
             await RefreshChatsAsync(selectFirst: false, selectChatId: chat.Id);
             ChatViewModel? opened = Chats.FirstOrDefault(c => c.Model.Id == chat.Id);
             if (opened is not null && !ReferenceEquals(SelectedChat, opened))
@@ -1024,6 +1143,22 @@ public sealed class MainViewModel : INotifyPropertyChanged
         try
         {
             Bitmap? bitmap = await _images.LoadAsync(ResolveMediaUrl(url), 80);
+            if (bitmap is not null)
+                target.SetAvatar(bitmap);
+        }
+        catch
+        {
+            // Initial letter remains visible.
+        }
+    }
+
+    private async Task LoadUserAvatarAsync(UserSearchResultViewModel target, UserProfile user)
+    {
+        string? url = DisplayAvatar(user.AvatarDisplayUrl, user.AvatarUrl);
+        if (string.IsNullOrWhiteSpace(url)) return;
+        try
+        {
+            Bitmap? bitmap = await _images.LoadAsync(ResolveMediaUrl(url), 32);
             if (bitmap is not null)
                 target.SetAvatar(bitmap);
         }
@@ -2955,8 +3090,12 @@ public sealed class MainViewModel : INotifyPropertyChanged
         CallStatus = active ? "Sharing " + (source ?? "screen") : "Screen sharing stopped";
     }
 
-    private void OnCallPeerMediaStateChanged(bool mic, bool camera)
-        => CallStatus = mic ? "Peer microphone on" : "Peer microphone muted";
+    private void OnCallPeerMediaStateChanged(bool peerMuted, bool peerDeafened)
+    {
+        if (peerMuted) CallStatus = "Peer microphone muted";
+        else if (peerDeafened) CallStatus = "Peer audio deafened";
+        else CallStatus = "Peer microphone on";
+    }
 
     private void OnCallBusy(string message)
     {
@@ -3167,7 +3306,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
             if (refresh)
                 loadUrl += (loadUrl.Contains('?') ? "&" : "?") + "v=" + DateTime.UtcNow.Ticks;
             Bitmap? bitmap = await _images.LoadAsync(loadUrl, 80);
-            if (string.Equals(_user.AvatarUrl, url, StringComparison.Ordinal))
+            if (string.Equals(DisplayAvatar(_user.AvatarDisplayUrl, _user.AvatarUrl), url, StringComparison.Ordinal))
                 MyAvatarBitmap = bitmap;
         }
         catch
@@ -3208,17 +3347,29 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     private void TogglePeerPanel()
     {
-        IsPeerPanelVisible = !IsPeerPanelVisible;
+        if (IsPeerPanelVisible)
+        {
+            ClosePeerPanel();
+            return;
+        }
+
+        IsPeerPanelVisible = true;
         if (_window is not null)
-            _window.SetPeerPanelWidth(IsPeerPanelVisible ? 300 : 0);
+            _window.SetPeerPanelWidth(300);
+    }
+
+    private void ClosePeerPanel()
+    {
+        IsPeerPanelVisible = false;
+        if (_window is not null)
+            _window.SetPeerPanelWidth(0);
     }
 
     // ---------- Own profile (same layout as the original WPF client) ----------
 
     private void OpenProfile()
     {
-        IsPeerPanelVisible = false;
-        if (_window is not null) _window.SetPeerPanelWidth(0);
+        ClosePeerPanel();
         IsSettingsOpen = false;
         IsConsoleOpen = false;
         ProfileNickname = _user.Nickname ?? string.Empty;
@@ -3561,8 +3712,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
         catch { /* local sign-out still succeeds */ }
         SessionStore.Clear();
         StopRealtime();
-        Close();
         (global::GoPing.App.Current as global::GoPing.App)?.OpenLogin();
+        Close();
     }
 
     // ---------- Emoji catalog (Unicode text only) ----------
@@ -3911,12 +4062,15 @@ public sealed class MainViewModel : INotifyPropertyChanged
             => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
     }
 
-    public sealed class UserSearchResultViewModel
+    public sealed class UserSearchResultViewModel : INotifyPropertyChanged
     {
+        private Bitmap? _avatar;
+
         public UserSearchResultViewModel(MainViewModel owner, UserProfile user)
         {
             Model = user;
             StartCommand = new RelayCommand(_ => owner.StartChatWithUserAsync(user.Username));
+            _ = owner.LoadUserAvatarAsync(this, user);
         }
 
         public UserProfile Model { get; }
@@ -3924,6 +4078,17 @@ public sealed class MainViewModel : INotifyPropertyChanged
         public string Title => string.IsNullOrWhiteSpace(Model.Nickname) ? "@" + Model.Username : Model.Nickname;
         public string Subtitle => "@" + Model.Username;
         public string Initial => InitialFor(Title);
+        public Bitmap? Avatar => _avatar;
+        public bool HasAvatar => _avatar is not null;
+
+        public void SetAvatar(Bitmap bitmap)
+        {
+            _avatar = bitmap;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Avatar)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(HasAvatar)));
+        }
+
+        public event PropertyChangedEventHandler? PropertyChanged;
     }
 
     public sealed class MessageViewModel : INotifyPropertyChanged
@@ -4047,7 +4212,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         public bool IsGroupStart { get => _isGroupStart; set => SetProperty(ref _isGroupStart, value, nameof(IsGroupStart)); }
         public bool IsGroupEnd { get => _isGroupEnd; set => SetProperty(ref _isGroupEnd, value, nameof(IsGroupEnd)); }
 
-        public Thickness GroupMargin => new(0, IsGroupStart && !ShowDaySeparator ? 2 : 10, 0, IsGroupEnd ? 2 : 0);
+        public Thickness GroupMargin => new(0, ShowDaySeparator ? 2 : 6, 0, 0);
         public CornerRadius BubbleCornerRadius => IsMine
             ? new CornerRadius(14, 4, 14, 14)
             : new CornerRadius(4, 14, 14, 14);
@@ -4068,13 +4233,32 @@ public sealed class MainViewModel : INotifyPropertyChanged
         public string SenderInitial => InitialFor(SenderName);
         public Bitmap? SenderAvatar => _senderAvatar;
         public bool HasSenderAvatar => _senderAvatar is not null;
-        public bool ShowSenderLine => IsNotMine && !IsCall;
+        public bool ShowSenderLine => false;
+        public bool ShowPeerAvatar => IsNotMine && !IsCall;
         public string DisplayText => _owner.MessageDisplayText(Model);
         public bool IsCall => Model.IsCall;
         public bool IsMissedCall => IsCall && _call.Status is "missed" or "declined" or "cancelled";
         public string CallText => IsCall ? CallTextFor(_call) : string.Empty;
+        public string CallTitle => IsCall
+            ? (IsMissedCall ? "Missed call" : _call.Status == "declined" ? "Call declined" : "Call ended")
+            : string.Empty;
+        public string CallSubtitle
+        {
+            get
+            {
+                if (!IsCall) return string.Empty;
+                string who = SenderName;
+                if (IsMissedCall) return "From " + who;
+                if (_call.Status == "declined") return "By " + who;
+                if (_call.DurationSec > 0) return "Duration " + FormatDuration(_call.DurationSec);
+                return "With " + who;
+            }
+        }
         public MaterialIconKind CallIconKind => IsMissedCall ? MaterialIconKind.PhoneMissed : MaterialIconKind.Phone;
         public Brush CallAccentBrush => IsMissedCall ? _owner.DangerBrush : _owner.AccentBrush;
+        public Brush CallIconBackgroundBrush => IsMissedCall
+            ? new SolidColorBrush(Color.FromArgb(0x33, 0xDA, 0x37, 0x3C))
+            : new SolidColorBrush(Color.FromArgb(0x22, 0x5B, 0x9A, 0x74));
         public bool ShowText => _poll is null && _media is null && !Model.IsVoice
             && !IsCall && !string.IsNullOrWhiteSpace(Model.Text);
 
@@ -4308,6 +4492,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
             OnPropertyChanged(nameof(BubbleBorderBrush));
             OnPropertyChanged(nameof(FileBadgeBrush));
             OnPropertyChanged(nameof(CallAccentBrush));
+            OnPropertyChanged(nameof(CallIconBackgroundBrush));
         }
 
         public event PropertyChangedEventHandler? PropertyChanged;

@@ -4,6 +4,7 @@ export interface UserDto {
   nickname: string;
   bio?: string;
   avatarUrl?: string | null;
+  avatarDisplayUrl?: string | null;
   createdAt?: string;
   updatedAt?: string;
   online?: boolean;
@@ -33,6 +34,7 @@ export interface ChatDto {
   title?: string;
   username?: string | null;
   avatarUrl?: string | null;
+  avatarDisplayUrl?: string | null;
   createdAt?: string;
   peerUserId?: string | null;
   lastMessageText?: string | null;
@@ -48,6 +50,7 @@ export interface MessageSender {
   username?: string;
   nickname?: string;
   avatarUrl?: string | null;
+  avatarDisplayUrl?: string | null;
 }
 
 export interface ReplyToDto {

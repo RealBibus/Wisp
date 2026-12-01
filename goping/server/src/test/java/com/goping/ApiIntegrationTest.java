@@ -124,6 +124,7 @@ class ApiIntegrationTest {
             String username,
             String nickname,
             String avatarUrl,
+            String displayAvatarUrl,
             String accessToken,
             String refreshToken
     ) {
@@ -136,6 +137,7 @@ class ApiIntegrationTest {
                 user.get("username").asText(),
                 user.get("nickname").asText(),
                 user.hasNonNull("avatarUrl") ? user.get("avatarUrl").asText() : null,
+                user.hasNonNull("avatarDisplayUrl") ? user.get("avatarDisplayUrl").asText() : null,
                 body.get("accessToken").asText(),
                 body.get("refreshToken").asText()
         );
@@ -444,6 +446,45 @@ class ApiIntegrationTest {
 
         ResponseEntity<byte[]> gone = rest.getForEntity(mediaPath, byte[].class);
         assertThat(gone.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+    }
+
+    @Test
+    void registrationGeneratesPerUserInitialAvatarPng() {
+        AuthData first = tokenLogin(issueToken());
+        AuthData second = tokenLogin(issueToken());
+
+        assertThat(first.displayAvatarUrl())
+                .startsWith(PUBLIC_BASE + "/media/avatars/default/")
+                .endsWith(".png");
+        assertThat(second.displayAvatarUrl())
+                .startsWith(PUBLIC_BASE + "/media/avatars/default/")
+                .endsWith(".png");
+        assertThat(first.displayAvatarUrl()).isNotEqualTo(second.displayAvatarUrl());
+
+        ResponseEntity<byte[]> media = rest.getForEntity(
+                first.displayAvatarUrl().substring(PUBLIC_BASE.length()), byte[].class);
+        assertThat(media.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(media.getHeaders().getContentType()).isEqualTo(MediaType.IMAGE_PNG);
+        assertThat(media.getBody()).isNotNull();
+        assertThat(media.getBody().length).isGreaterThan(100);
+    }
+
+    @Test
+    void favoritesChatUsesServerProvidedIcon() {
+        AuthData auth = tokenLogin(issueToken());
+
+        JsonNode chats = authed(HttpMethod.GET, "/api/v1/chats", auth.accessToken(), null)
+                .getBody().get("items");
+        JsonNode favorites = chatOfKind(chats, "favorites");
+        String displayUrl = favorites.get("avatarDisplayUrl").asText();
+
+        assertThat(displayUrl).endsWith("/media/avatars/default/favorites.png");
+        ResponseEntity<byte[]> media = rest.getForEntity(
+                displayUrl.substring(PUBLIC_BASE.length()), byte[].class);
+        assertThat(media.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(media.getHeaders().getContentType()).isEqualTo(MediaType.IMAGE_PNG);
+        assertThat(media.getBody()).isNotNull();
+        assertThat(media.getBody().length).isGreaterThan(100);
     }
 
     @Test

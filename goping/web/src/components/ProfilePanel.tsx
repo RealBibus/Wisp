@@ -54,8 +54,8 @@ export function ProfilePanel({ api, user, onUser, onLogout, onClose }: Props) {
 
           <div className="profile-avatar-row">
             <span className="profile-avatar">
-              {user.avatarUrl
-                ? <img src={api.mediaUrl(user.avatarUrl)} alt="" />
+              {user.avatarDisplayUrl || user.avatarUrl
+                ? <img src={api.mediaUrl(user.avatarDisplayUrl || user.avatarUrl!)} alt="" />
                 : (user.nickname?.[0] || user.username?.[0] || '?').toUpperCase()}
             </span>
             <div className="profile-avatar-actions">

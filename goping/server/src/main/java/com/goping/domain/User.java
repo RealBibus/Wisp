@@ -18,6 +18,7 @@ public record User(
         String avatarPath,
         String avatarUrl,
         String githubId,
+        Integer avatarColor,
         Instant createdAt,
         Instant updatedAt
 ) {

@@ -32,6 +32,10 @@ export default function App() {
     try { return localStorage.getItem('goping.theme') === 'dark' ? 'dark' : 'light'; }
     catch { return 'light'; }
   });
+  const [chatBg, setChatBg] = useState<string>(() => {
+    try { return localStorage.getItem('goping.chatBg') || ''; }
+    catch { return ''; }
+  });
   const [servers, setServers] = useState<string[]>(() => loadServers());
   const [serverInput, setServerInput] = useState(() => api.server);
   const [chats, setChats] = useState<ChatDto[]>([]);
@@ -667,6 +671,11 @@ export default function App() {
     setStatus(`Active server: ${normalized}. Sign out to switch accounts between servers.`);
   };
 
+  const changeChatBg = (value: string) => {
+    setChatBg(value);
+    try { localStorage.setItem('goping.chatBg', value); } catch { /* private mode */ }
+  };
+
   const clearCache = () => {
     for (let i = localStorage.length - 1; i >= 0; i--) {
       const key = localStorage.key(i);
@@ -693,6 +702,10 @@ export default function App() {
     : socketState === 'connecting' ? 'Chats · reconnecting' : 'Chats · error';
   const connectionText = socketState === 'online' ? 'Connected' : socketState === 'connecting' ? 'Connecting…' : 'Offline';
   const chatInitial = (value: string) => (value || '?')[0]?.toUpperCase() || '?';
+  const avatarNode = (displayUrl: string | null | undefined, rawUrl: string | null | undefined, initials: string) => {
+    const url = displayUrl || rawUrl;
+    return url ? <img src={api.mediaUrl(url)} alt="" /> : chatInitial(initials);
+  };
 
   return (
     <div className="desktop-root">
@@ -704,7 +717,7 @@ export default function App() {
           </div>
           <div className="wpf-title-actions">
             <button className="wpf-title-avatar" title="Profile" onClick={() => { setShowProfile(true); setShowSettings(false); setShowPeer(false); }}>
-              <span>{chatInitial(session.user.nickname || session.user.username || '')}</span>
+              {avatarNode(session.user.avatarDisplayUrl, session.user.avatarUrl, session.user.nickname || session.user.username || '')}
             </button>
           </div>
         </div>
@@ -734,6 +747,8 @@ export default function App() {
                   onLimits={setLimits}
                   onAdmin={() => setShowAdmin(true)}
                   onClearCache={clearCache}
+                  chatBg={chatBg}
+                  onChatBg={changeChatBg}
                   onClose={() => setShowSettings(false)}
                 />
               ) : (
@@ -763,7 +778,7 @@ export default function App() {
                         <div className="wpf-global-results">
                           {searchResults.map((user) => (
                             <button key={user.id} onClick={() => void createChat(user.username)}>
-                              <span className="global-avatar">{chatInitial(user.username)}</span>
+                              <span className="global-avatar">{avatarNode(user.avatarDisplayUrl, user.avatarUrl, user.nickname || user.username)}</span>
                               <span className="global-copy">
                                 <span><i>@</i><b>{user.username}</b></span>
                                 <small>{user.nickname}</small>
@@ -776,7 +791,7 @@ export default function App() {
                           {favoritesChat && (
                             <button className="wpf-favorites-row" onClick={() => void selectChat(favoritesChat.id)}>
                               <span className="favorites-avatar">
-                                <svg width="17" height="17" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 2h12v16l-6-4.5L4 18z" fill="#fff" /></svg>
+                                {avatarNode(favoritesChat.avatarDisplayUrl, favoritesChat.avatarUrl, 'F')}
                               </span>
                               <span className="wpf-chat-copy">
                                 <b>Favorites</b>
@@ -793,7 +808,7 @@ export default function App() {
                               >
                                 <span className="wpf-select-bar" />
                                 <span className="wpf-chat-avatar">
-                                  {chat.avatarUrl ? <img src={api.mediaUrl(chat.avatarUrl)} alt="" /> : chatInitial(chat.title || chat.username || '')}
+                                  {avatarNode(chat.avatarDisplayUrl, chat.avatarUrl, chat.title || chat.username || '')}
                                   {chat.kind !== 'favorites' && <i className={presence[chat.peerUserId || ''] || chat.peerOnline ? 'presence-dot online' : 'presence-dot'} />}
                                 </span>
                                 <span className="wpf-chat-copy">
@@ -829,7 +844,7 @@ export default function App() {
                     }}
                   />
 
-                  <main className="wpf-thread-column">
+                  <main className="wpf-thread-column" style={chatBg ? { backgroundImage: `url(/backgrounds/messenger-bg-${chatBg}.png)`, backgroundSize: 'cover', backgroundPosition: 'center' } : undefined}>
                     {activeChat ? (
                       <div className="wpf-thread-panel">
                         <header className="wpf-thread-header">
@@ -839,11 +854,7 @@ export default function App() {
                             onClick={() => setShowPeer(true)}
                           >
                             <span className="wpf-thread-avatar">
-                              {activeChat.kind === 'favorites'
-                                ? <svg width="20" height="20" viewBox="0 0 20 20"><path d="M4 2h12v16l-6-4.5L4 18z" fill="#fff" /></svg>
-                                : activeChat.avatarUrl
-                                  ? <img src={api.mediaUrl(activeChat.avatarUrl)} alt="" />
-                                  : chatInitial(peerName)}
+                              {avatarNode(activeChat.avatarDisplayUrl, activeChat.avatarUrl, peerName)}
                             </span>
                           </button>
                           <div className="wpf-thread-copy">
@@ -906,6 +917,7 @@ export default function App() {
                                       onForward={setForwarding}
                                       onForwardTo={(chatId) => void forwardMessage(chatId)}
                                       onVoted={(poll) => setPolls((items) => ({ ...items, [poll.id]: poll }))}
+                                      onOpenPeer={() => setShowPeer(true)}
                                     />
                                   </div>
                                 );
@@ -1000,7 +1012,7 @@ export default function App() {
                   <button className="wpf-title-button wpf-title-close" title="Close profile" onClick={() => setShowPeer(false)}><Glyph code="\uE8BB" size={10} /></button>
                 </div>
                 <div className="wpf-peer-body">
-                  <span className="wpf-peer-avatar">{chatInitial(peerName)}</span>
+                  <span className="wpf-peer-avatar">{avatarNode(activeChat.avatarDisplayUrl, activeChat.avatarUrl, peerName)}</span>
                   <div className="wpf-peer-nickname">{peerName}</div>
                   <div className="wpf-peer-username">@{activeChat.username || 'user'}</div>
                   <div className="wpf-peer-divider" />
@@ -1041,6 +1053,7 @@ export default function App() {
           localStream={localStream}
           remoteStream={remoteStream}
           peerName={callPeerName}
+          peerAvatarUrl={callChat?.avatarDisplayUrl || callChat?.avatarUrl ? api.mediaUrl(callChat?.avatarDisplayUrl || callChat?.avatarUrl) : null}
           stats={callStats}
           onAccept={() => void acceptCall()}
           onReject={() => callManager.current?.reject()}

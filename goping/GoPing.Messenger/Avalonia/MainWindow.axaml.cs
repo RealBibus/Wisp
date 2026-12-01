@@ -265,7 +265,23 @@ public partial class MainWindow : Window
         {
             ViewModel.ChatSearch = string.Empty;
             e.Handled = true;
+            return;
         }
+
+        if (e.Key == Key.Enter)
+        {
+            ViewModel.StartChatWithFirstResultCommand.Execute(null);
+            e.Handled = true;
+        }
+    }
+
+    private void ChatSearch_GotFocus(object? sender, GotFocusEventArgs e)
+        => ViewModel.ShowSearchFilters();
+
+    private void ChatSearch_LostFocus(object? sender, RoutedEventArgs e)
+    {
+        if (!string.IsNullOrWhiteSpace(ViewModel.ChatSearch) || ViewModel.IsGlobalFilterSelected)
+            ViewModel.ShowSearchFilters();
     }
 
     private void MessageBox_KeyDown(object? sender, KeyEventArgs e)
@@ -939,12 +955,16 @@ public partial class MainWindow : Window
 
         if (!_scrollToEndPending) return;
 
-        // Clamp against the real maximum. The trailing spacer guarantees the last
-        // bubble's full card and status row can be scrolled into view.
+        // Clamp against the real maximum after late content (media cards, thumbnails,
+        // bottom margin) has been measured so the last bubble is not cut off.
         _applyingPendingScroll = true;
         try
         {
-            scroll.Offset = new Vector(scroll.Offset.X, 10_000_000d);
+            // ScrollToEnd uses the ScrollViewer's current scrollable extent. Assigning a
+            // huge Offset clamps against a stale extent before late content (media
+            // cards, thumbnails, bottom margin) is measured and leaves the last
+            // bubble cut off by the composer.
+            scroll.ScrollToEnd();
         }
         finally { _applyingPendingScroll = false; }
 
@@ -971,13 +991,19 @@ public partial class MainWindow : Window
     {
         if (MessagesScroll is not { } scroll || scroll.Viewport.Height <= 0) return true;
         double distance = scroll.Extent.Height - scroll.Viewport.Height - scroll.Offset.Y;
-        if (distance <= 2) return true;
 
         if (MessagesItemsControl is not { } items || items.Items.Count == 0) return distance <= 2;
+        // The offset can be at the old maximum while a late layout pass (media card,
+        // thumbnail, bottom margin) has already grown the extent. In that case
+        // distance is still <= 2 but the last bubble is clipped, so the realized
+        // container is the authoritative end-of-list check.
         if (items.ContainerFromIndex(items.Items.Count - 1) is not Control container) return distance <= 2;
 
+        // Bounds.Right/Bottom are parent-relative; TransformToVisual expects a point
+        // in the container's own coordinate space. Using Bounds.Bottom here made the
+        // check think every last message was thousands of pixels below the viewport.
         Point? bottom = container.TransformToVisual(scroll)?.Transform(
-            new Point(container.Bounds.Right, container.Bounds.Bottom));
+            new Point(0, container.Bounds.Height));
         if (bottom is null) return distance <= 2;
         return bottom.Value.Y <= scroll.Viewport.Height - 8;
     }

@@ -153,6 +153,34 @@
             <Setter Property="FontSize" Value="14" />
         </Style>
 
+        <Style Selector="TextBox.searchInner">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="CornerRadius" Value="0" />
+            <Setter Property="Padding" Value="0" />
+        </Style>
+        <Style Selector="TextBox.searchInner:pointerover /template/ Border#PART_BorderElement">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+        </Style>
+        <Style Selector="TextBox.searchInner:focus /template/ Border#PART_BorderElement">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+        </Style>
+        <Style Selector="TextBox.searchInner:focus-within /template/ Border#PART_BorderElement">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+        </Style>
+        <Style Selector="TextBox.searchInner /template/ Border#PART_BorderElement">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+        </Style>
+
         <Style Selector="TextBox.message">
             <Setter Property="MinHeight" Value="40" />
             <Setter Property="MaxHeight" Value="132" />
@@ -317,32 +345,53 @@
                                Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" />
                     <Border Height="36" Margin="0,10,0,0" CornerRadius="10"
                             Background="{DynamicResource SearchFieldBrush}"
-                            BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
-                        <Grid>
+                            BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
+                            ClipToBounds="True">
+                        <Grid ColumnDefinitions="28,*">
                             <materialIcons:MaterialIcon Kind="Magnify" Width="16" Height="16"
                                                         Foreground="{DynamicResource FaintBrush}"
-                                                        HorizontalAlignment="Left" VerticalAlignment="Center"
-                                                        Margin="8,0,0,0" IsHitTestVisible="False" />
-                            <TextBox Height="32" Margin="28,0,4,0" Padding="0" Background="Transparent"
-                                     BorderThickness="0" FontSize="13" Watermark="Search"
-                                     Text="{Binding ChatSearch}" KeyDown="ChatSearch_KeyDown" />
+                                                        HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                        IsHitTestVisible="False" />
+                            <TextBox Grid.Column="1" Classes="searchInner" MinHeight="34" Padding="0,0,10,0"
+                                     Background="Transparent" BorderThickness="0" BorderBrush="Transparent"
+                                     CornerRadius="0" FontSize="13" Watermark="Search"
+                                     VerticalAlignment="Stretch" VerticalContentAlignment="Center"
+                                     Text="{Binding ChatSearch}" KeyDown="ChatSearch_KeyDown"
+                                     GotFocus="ChatSearch_GotFocus" LostFocus="ChatSearch_LostFocus" />
                         </Grid>
                     </Border>
-                    <Button Classes="ghost" Height="32" Margin="0,8,0,0" Padding="8,0"
-                            HorizontalContentAlignment="Stretch" Command="{Binding OpenFavoritesCommand}"
-                            IsVisible="{Binding HasFavorites}" ToolTip.Tip="Saved messages">
-                        <Grid ColumnDefinitions="Auto,*">
-                            <materialIcons:MaterialIcon Grid.Column="0" Kind="Bookmark" Width="15" Height="15"
-                                                       Foreground="{DynamicResource FavoritesBrush}"
-                                                       VerticalAlignment="Center" Margin="0,0,10,0" />
-                            <TextBlock Grid.Column="1" Text="Favorites" FontSize="13"
-                                       Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" />
-                        </Grid>
-                    </Button>
+                    <StackPanel Orientation="Horizontal" Margin="0,8,0,0"
+                                IsVisible="{Binding IsSearchFiltersVisible}">
+                        <Button Classes="ghost" Height="28" Padding="10,0" Margin="0,0,4,0"
+                                Command="{Binding SelectMyChatsFilterCommand}" ToolTip.Tip="My chats">
+                            <StackPanel Orientation="Vertical" HorizontalAlignment="Center">
+                                <TextBlock Text="My chats" FontSize="12" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource TextBrush}"
+                                           Opacity="{Binding MyChatsFilterOpacity}"
+                                           HorizontalAlignment="Center" />
+                                <Border Height="2" Margin="0,2,0,0" CornerRadius="1"
+                                        Background="{DynamicResource AccentBrush}"
+                                        IsVisible="{Binding IsMyChatsFilterSelected}" />
+                            </StackPanel>
+                        </Button>
+                        <Button Classes="ghost" Height="28" Padding="10,0"
+                                Command="{Binding SelectGlobalFilterCommand}" ToolTip.Tip="Global">
+                            <StackPanel Orientation="Vertical" HorizontalAlignment="Center">
+                                <TextBlock Text="Global" FontSize="12" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource TextBrush}"
+                                           Opacity="{Binding GlobalFilterOpacity}"
+                                           HorizontalAlignment="Center" />
+                                <Border Height="2" Margin="0,2,0,0" CornerRadius="1"
+                                        Background="{DynamicResource AccentBrush}"
+                                        IsVisible="{Binding IsGlobalFilterSelected}" />
+                            </StackPanel>
+                        </Button>
+                    </StackPanel>
                 </StackPanel>
 
                 <Grid Grid.Row="2" RowDefinitions="Auto,*" Margin="0,12,0,0">
-                    <StackPanel Grid.Row="0" IsVisible="{Binding IsUserSearchVisible}" Margin="0,0,0,8">
+                    <StackPanel Grid.Row="0" Grid.RowSpan="2" IsVisible="{Binding IsGlobalResultsVisible}"
+                                VerticalAlignment="Top" Margin="0,0,0,8">
                         <TextBlock Text="PEOPLE" FontSize="10" FontWeight="SemiBold" Margin="4,0,0,6"
                                    Foreground="{DynamicResource FaintBrush}" />
                         <ItemsControl ItemsSource="{Binding SearchResults}">
@@ -352,10 +401,14 @@
                                             HorizontalContentAlignment="Stretch" Command="{Binding StartCommand}">
                                         <Grid ColumnDefinitions="32,*">
                                             <Border Grid.Column="0" Width="32" Height="32" CornerRadius="16"
-                                                    Background="{DynamicResource SurfaceHoverBrush}">
-                                                <TextBlock Text="{Binding Initial}" FontSize="12" FontWeight="SemiBold"
-                                                           Foreground="{DynamicResource MutedBrush}"
-                                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                    Background="{DynamicResource SurfaceHoverBrush}" ClipToBounds="True">
+                                                <Grid>
+                                                    <TextBlock Text="{Binding Initial}" FontSize="12" FontWeight="SemiBold"
+                                                               Foreground="{DynamicResource MutedBrush}"
+                                                               HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                    <Image Source="{Binding Avatar}" Stretch="UniformToFill"
+                                                           IsVisible="{Binding HasAvatar}" />
+                                                </Grid>
                                             </Border>
                                             <StackPanel Grid.Column="1" Margin="10,0,0,0" VerticalAlignment="Center">
                                                 <TextBlock Text="{Binding Title}" FontSize="13" FontWeight="SemiBold"
@@ -373,22 +426,15 @@
                     </StackPanel>
 
                     <ListBox Grid.Row="1" Classes="chatList" Background="Transparent"
+                             IsVisible="{Binding IsChatListVisible}"
                              BorderThickness="0" ItemsSource="{Binding Chats}"
                              SelectedItem="{Binding SelectedChat, Mode=TwoWay}">
                     <ListBox.ItemTemplate>
                         <DataTemplate>
                             <Grid ColumnDefinitions="40,*,Auto">
                                 <Grid Grid.Column="0" Width="40" Height="40" Margin="0,0,10,0">
-                                    <Border Width="40" Height="40" CornerRadius="20"
-                                            Background="{DynamicResource FavoritesBrush}"
-                                            IsVisible="{Binding IsFavorites}">
-                                        <materialIcons:MaterialIcon Kind="Bookmark" Width="18" Height="18"
-                                                                   Foreground="White"
-                                                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                    </Border>
                                     <Border Width="40" Height="40" CornerRadius="20" ClipToBounds="True"
-                                            Background="{DynamicResource SurfaceHoverBrush}"
-                                            IsVisible="{Binding !IsFavorites}">
+                                            Background="{DynamicResource SurfaceHoverBrush}">
                                         <Grid>
                                             <TextBlock Text="{Binding Initial}" FontSize="14" FontWeight="SemiBold"
                                                        Foreground="{DynamicResource MutedBrush}"
@@ -546,11 +592,16 @@
                     </Border>
 
                     <!-- Messages -->
-                    <ScrollViewer x:Name="MessagesScroll" Grid.Row="2" Padding="22,16,22,56"
+                    <ScrollViewer x:Name="MessagesScroll" Grid.Row="2" Padding="22,0,22,0"
+                                  Background="{Binding ChatBackgroundBrush}"
                                   HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto"
                                   BringIntoViewOnFocusChange="False">
                         <StackPanel>
-                        <ItemsControl x:Name="MessagesItemsControl" ItemsSource="{Binding Messages}">
+                        <!-- Vertical spacing lives inside the scrollable content. ScrollViewer
+                             padding shifts content down without enlarging the scroll extent,
+                             which clips the last bubble even at the maximum offset. -->
+                        <ItemsControl x:Name="MessagesItemsControl" ItemsSource="{Binding Messages}"
+                                      Margin="0,16,0,12">
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate>
                                     <StackPanel Margin="{Binding GroupMargin}">
@@ -562,11 +613,14 @@
                                                        Foreground="{DynamicResource MutedBrush}" />
                                         </Border>
 
-                                        <StackPanel HorizontalAlignment="{Binding BubbleAlignment}">
-                                            <StackPanel Orientation="Horizontal" Margin="0,0,0,4"
-                                                        IsVisible="{Binding ShowSenderLine}">
-                                                <Border Width="26" Height="26" CornerRadius="13" ClipToBounds="True"
-                                                        Margin="0,0,8,0" Background="{DynamicResource SurfaceHoverBrush}">
+                                        <Grid ColumnDefinitions="Auto,*" HorizontalAlignment="{Binding BubbleAlignment}">
+                                            <Button Grid.Column="0" Classes="avatarButton" Width="28" Height="28"
+                                                    Margin="0,0,8,2" Padding="0" VerticalAlignment="Bottom"
+                                                    IsVisible="{Binding ShowPeerAvatar}"
+                                                    Command="{Binding DataContext.TogglePeerPanelCommand, ElementName=ShellGrid}"
+                                                    ToolTip.Tip="Open profile">
+                                                <Border Width="28" Height="28" CornerRadius="14" ClipToBounds="True"
+                                                        Background="{DynamicResource SurfaceHoverBrush}">
                                                     <Grid>
                                                         <TextBlock Text="{Binding SenderInitial}" FontSize="11"
                                                                    FontWeight="SemiBold"
@@ -578,31 +632,37 @@
                                                                IsVisible="{Binding HasSenderAvatar}" />
                                                     </Grid>
                                                 </Border>
-                                                <TextBlock Text="{Binding SenderName}" FontSize="11"
-                                                           Foreground="{DynamicResource MutedBrush}"
-                                                           VerticalAlignment="Center"
-                                                           TextTrimming="CharacterEllipsis" />
-                                            </StackPanel>
+                                            </Button>
 
-                                            <Border HorizontalAlignment="Center" CornerRadius="12" Padding="14,10"
-                                                    Margin="0,4,0,10" Background="{DynamicResource SurfaceHoverBrush}"
-                                                    BorderBrush="{Binding CallAccentBrush}" BorderThickness="1"
-                                                    Classes="messageBubble" IsVisible="{Binding IsCall}">
-                                                <StackPanel Orientation="Horizontal" Spacing="10">
-                                                    <materialIcons:MaterialIcon Kind="{Binding CallIconKind}"
-                                                                               Width="18" Height="18"
-                                                                               Foreground="{Binding CallAccentBrush}" />
-                                                    <TextBlock Text="{Binding CallText}" FontSize="13"
-                                                               Foreground="{DynamicResource TextBrush}"
-                                                               VerticalAlignment="Center" />
-                                                </StackPanel>
-                                            </Border>
+                                            <StackPanel Grid.Column="1" HorizontalAlignment="{Binding BubbleAlignment}">
+                                                <Border HorizontalAlignment="Stretch" CornerRadius="12" Padding="14,10"
+                                                        Margin="0,0,0,0" Background="{DynamicResource SurfaceHoverBrush}"
+                                                        BorderBrush="Transparent" BorderThickness="0"
+                                                        Classes="messageBubble" IsVisible="{Binding IsCall}">
+                                                    <StackPanel Orientation="Horizontal" Spacing="10">
+                                                        <Border Width="32" Height="32" CornerRadius="16"
+                                                                Background="{Binding CallIconBackgroundBrush}">
+                                                            <materialIcons:MaterialIcon Kind="{Binding CallIconKind}"
+                                                                                       Width="16" Height="16"
+                                                                                       Foreground="{Binding CallAccentBrush}"
+                                                                                       HorizontalAlignment="Center"
+                                                                                       VerticalAlignment="Center" />
+                                                        </Border>
+                                                        <StackPanel VerticalAlignment="Center" Spacing="2">
+                                                            <TextBlock Text="{Binding CallTitle}" FontSize="13"
+                                                                       FontWeight="SemiBold"
+                                                                       Foreground="{DynamicResource TextBrush}" />
+                                                            <TextBlock Text="{Binding CallSubtitle}" FontSize="12"
+                                                                       Foreground="{DynamicResource MutedBrush}" />
+                                                        </StackPanel>
+                                                    </StackPanel>
+                                                </Border>
 
-                                            <Border Classes="messageBubble" Background="{Binding BubbleBrush}"
-                                                    BorderBrush="{Binding BubbleBorderBrush}" BorderThickness="1"
-                                                    CornerRadius="{Binding BubbleCornerRadius}" ClipToBounds="True"
-                                                    Padding="12,9" MaxWidth="440" MinWidth="120"
-                                                    IsVisible="{Binding !IsCall}">
+                                                <Border Classes="messageBubble" Background="{Binding BubbleBrush}"
+                                                        BorderBrush="{Binding BubbleBorderBrush}" BorderThickness="1"
+                                                        CornerRadius="{Binding BubbleCornerRadius}" ClipToBounds="True"
+                                                        Padding="12,9" MaxWidth="440" MinWidth="120"
+                                                        IsVisible="{Binding !IsCall}">
                                                 <Border.ContextMenu>
                                                     <ContextMenu>
                                                         <MenuItem Header="Reply" Command="{Binding ReplyCommand}" />
@@ -845,14 +905,13 @@
                                                                    VerticalAlignment="Center" />
                                                     </StackPanel>
                                                 </StackPanel>
-                                            </Border>
-                                        </StackPanel>
+                                                </Border>
+                                            </StackPanel>
+                                        </Grid>
                                     </StackPanel>
                                 </DataTemplate>
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
-                        <!-- Trailing spacer guarantees the last bubble's status row can always be scrolled fully into view. -->
-                        <Border Height="72" Background="Transparent" IsHitTestVisible="False" />
                         </StackPanel>
                     </ScrollViewer>
 
@@ -1481,6 +1540,12 @@
                                     <TextBlock Text="Appearance and screen sharing" FontSize="16" FontWeight="SemiBold"
                                                Foreground="{DynamicResource TextBrush}" />
                                     <CheckBox Content="Dark theme" IsChecked="{Binding DarkTheme}" />
+                                    <Grid ColumnDefinitions="160,*">
+                                        <TextBlock Text="Chat background" VerticalAlignment="Center"
+                                                   Foreground="{DynamicResource MutedBrush}" />
+                                        <ComboBox Grid.Column="1" ItemsSource="{Binding ChatBackgrounds}"
+                                                  SelectedItem="{Binding ChatBackground}" />
+                                    </Grid>
                                     <Grid ColumnDefinitions="160,*">
                                         <TextBlock Text="Capture mode" VerticalAlignment="Center"
                                                    Foreground="{DynamicResource MutedBrush}" />

@@ -29,6 +29,8 @@ public sealed class AppSettings
     public bool ExperimentalTyping { get; set; }
     public bool NativeNotifications { get; set; } = true;
     public bool DarkTheme { get; set; }
+    /// <summary>Chat background preset: empty, black, black-gradient, white or white-gradient.</summary>
+    public string ChatBackground { get; set; } = string.Empty;
     public int MaxTextLength { get; set; } = 4000;
     public int MaxVoiceSeconds { get; set; } = 300;
     public int MaxCallMinutes { get; set; }

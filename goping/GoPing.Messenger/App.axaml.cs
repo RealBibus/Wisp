@@ -33,8 +33,9 @@ public partial class App : Application
         AppLog.Info("GoPing starting (v" + UpdateService.CurrentVersion + ").");
         ApplyTheme(AppSettingsStore.Load().DarkTheme);
 
-        if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime)
+        if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
+            desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;
             _ = RestoreSessionAsync();
         }
     }

@@ -5,6 +5,7 @@ import com.goping.domain.Session;
 import com.goping.domain.User;
 import com.goping.error.ApiException;
 import com.goping.github.GitHubClient;
+import com.goping.media.DefaultAvatarService;
 import com.goping.repository.ServerTokenRepository.StoredServerToken;
 import com.goping.repository.SessionRepository;
 import com.goping.repository.UserRepository;
@@ -36,6 +37,7 @@ public class AuthService {
     private final SessionRepository sessions;
     private final TokenService tokens;
     private final ServerTokenService serverTokens;
+    private final DefaultAvatarService avatars;
     private final Duration refreshTtl;
     private final SecureRandom random = new SecureRandom();
     private final ConcurrentHashMap<UUID, Object> activationLocks = new ConcurrentHashMap<>();
@@ -53,11 +55,13 @@ public class AuthService {
                        SessionRepository sessions,
                        TokenService tokens,
                        ServerTokenService serverTokens,
+                       DefaultAvatarService avatars,
                        AppProperties properties) {
         this.users = users;
         this.sessions = sessions;
         this.tokens = tokens;
         this.serverTokens = serverTokens;
+        this.avatars = avatars;
         this.refreshTtl = properties.refreshTokenTtl();
     }
 
@@ -112,6 +116,7 @@ public class AuthService {
                 return issue(users.findById(bound.userId())
                         .orElseThrow(ApiException::invalidServerToken), meta);
             }
+            avatars.generateForUser(created);
             serverTokens.touch(fresh.id());
             return issue(created, meta);
         }
@@ -136,6 +141,7 @@ public class AuthService {
             }
             throw e;
         }
+        avatars.generateForUser(created);
         return issue(created, meta);
     }
 
@@ -200,7 +206,8 @@ public class AuthService {
         String username = uniqueUsername("ping_" + randomLower(8));
         String nickname = "Ping " + randomUpper(4);
         Instant now = Instant.now();
-        return new User(UUID.randomUUID(), username, nickname, "", null, null, null, now, now);
+        return new User(UUID.randomUUID(), username, nickname, "", null, null, null,
+                avatars.randomColor(), now, now);
     }
 
     private User newGithubUser(GitHubClient.Profile profile) {
@@ -212,7 +219,7 @@ public class AuthService {
                 : null;
         Instant now = Instant.now();
         return new User(UUID.randomUUID(), username, nickname, "", null, avatarUrl,
-                Long.toString(profile.id()), now, now);
+                Long.toString(profile.id()), avatars.randomColor(), now, now);
     }
 
     private String uniqueUsername(String base) {

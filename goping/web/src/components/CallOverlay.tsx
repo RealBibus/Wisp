@@ -8,6 +8,7 @@ interface Props {
   localStream: MediaStream | null;
   remoteStream: MediaStream | null;
   peerName: string;
+  peerAvatarUrl?: string | null;
   stats: CallStats | null;
   onAccept: () => void;
   onReject: () => void;
@@ -78,7 +79,7 @@ export function CallOverlay(props: Props) {
           onClick={() => setVolumeOpen((value) => !value)}
         >
           <div className="call-avatar-ring">
-            <div className="call-avatar"><Glyph code="\uE77B" size={56} /></div>
+            <div className="call-avatar">{props.peerAvatarUrl ? <img src={props.peerAvatarUrl} alt="" /> : <Glyph code="\uE77B" size={56} />}</div>
           </div>
           <div className="call-peer-name">{props.peerName || 'GoPing call'}</div>
           <div className="call-status">{status}</div>
