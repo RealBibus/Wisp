@@ -23,7 +23,11 @@ public partial class LoginWindow : Window
     {
         InitializeComponent();
         _api = api;
-        Opened += (_, _) => TokenBox.Focus();
+        Opened += (_, _) =>
+        {
+            TokenBox.Focus();
+            RefreshThemeIcon();
+        };
         Closing += (_, _) => _cts.Cancel();
         KeyDown += (_, e) =>
         {
@@ -162,5 +166,29 @@ public partial class LoginWindow : Window
         StatusText.Foreground = new SolidColorBrush(isError
             ? Color.Parse(dark ? "#E87979" : "#C43C3C")
             : Color.Parse(dark ? "#9B9BA3" : "#6B6B74"));
+    }
+
+    // Placeholder: Telegram login is not wired to a backend yet.
+    private void TelegramButton_Click(object? sender, RoutedEventArgs e)
+        => SetStatus("Telegram login is coming soon.", false);
+
+    private void ThemeToggleButton_Click(object? sender, RoutedEventArgs e)
+    {
+        bool dark = Application.Current?.RequestedThemeVariant
+                    == global::Avalonia.Styling.ThemeVariant.Dark;
+        App.ApplyTheme(!dark);
+        AppSettings settings = AppSettingsStore.Load();
+        settings.DarkTheme = !dark;
+        AppSettingsStore.Save(settings);
+        RefreshThemeIcon();
+    }
+
+    private void RefreshThemeIcon()
+    {
+        bool dark = Application.Current?.RequestedThemeVariant
+                    == global::Avalonia.Styling.ThemeVariant.Dark;
+        ThemeToggleIcon.Kind = dark
+            ? Material.Icons.MaterialIconKind.WhiteBalanceSunny
+            : Material.Icons.MaterialIconKind.WeatherNight;
     }
 }

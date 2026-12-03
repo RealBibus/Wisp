@@ -1,0 +1,26 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; width: 100%; height: 100%; background: #181C24; overflow: hidden; }
+  video { width: 100%; height: 100%; display: block; object-fit: cover; }
+</style>
+</head>
+<body>
+<video id="v" muted loop autoplay playsinline preload="auto"></video>
+<script>
+  const v = document.getElementById('v');
+  const post = (m) => { try { window.chrome.webview.postMessage(m); } catch (e) { } };
+  const url = new URLSearchParams(location.search).get('url');
+  if (url) {
+    v.src = url;
+    v.play().catch(() => { /* autoplay blocked: poster stays */ });
+  }
+  v.addEventListener('playing', () => post('playing'));
+  v.addEventListener('error', () => post('error'));
+  // Click anywhere on the video opens the full media preview.
+  document.addEventListener('pointerdown', () => post('open'));
+</script>
+</body>
+</html>

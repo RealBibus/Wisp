@@ -4,12 +4,17 @@ using System.Runtime.Versioning;
 using System.Text;
 using System.Text.Json;
 using Avalonia;
+using Avalonia.Animation;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Media.Imaging;
 using Avalonia.Platform;
 using Avalonia.Platform.Storage;
+using Avalonia.Styling;
 using Avalonia.Threading;
 using GoPing.Models;
 using GoPing.Services;
@@ -22,16 +27,15 @@ public partial class MainWindow : Window
     private readonly RealtimeClient _realtime;
     private readonly CallService _calls;
     private readonly DispatcherTimer _refreshTimer;
-    private NativeWebView? _mediaWebView;
+    private readonly Services.VideoPosterService _videoPosters = new();
     private NativeWebView? _callWebView;
     private NativeWebView? _voiceWebView;
+
     private IVoiceRecorderWebView? _voiceRecorderBridge;
     private object? _voiceCoreWebView2;
     // Keep the managed CoreWebView2 wrapper alive: the PermissionRequested sink is
     // released when the wrapper is collected, and WebView2 falls back to its own UI.
     private object? _callCoreWebView2;
-    private bool _mediaPlayerReady;
-    private string? _pendingPlayerUrl;
     private bool _scrollToEndPending;
     private bool _scrollToEndLayoutSettled;
     private int _scrollToEndAttempts;
@@ -64,6 +68,24 @@ public partial class MainWindow : Window
         ViewModel.CallWebViewFactory = CreateCallWebView;
         ViewModel.VoiceRecorderWebViewFactory = CreateVoiceRecorderWebView;
         ViewModel.ScreenSourceProvider = EnumerateScreenSources;
+        ViewModel.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(MainViewModel.ChatBackgroundBrush)
+                || args.PropertyName == nameof(MainViewModel.ChatBackgroundMotion))
+            {
+                StartParallaxLoop();
+            }
+            else if (args.PropertyName == nameof(MainViewModel.IsMessageMenuOpen))
+            {
+                if (ViewModel.IsMessageMenuOpen) PlayMessageMenuOpenAnimation();
+            }
+            else if (args.PropertyName == nameof(MainViewModel.IsMediaPreviewOpen)
+                     && !ViewModel.IsMediaPreviewOpen)
+            {
+                // The player overlay is gone — drop its right-click popup too.
+                ClosePlayerMenu();
+            }
+        };
         MessagesScroll.LayoutUpdated += MessagesScroll_LayoutUpdated;
         MessagesScroll.ScrollChanged += MessagesScroll_ScrollChanged;
         MessagesScroll.AddHandler(PointerWheelChangedEvent, MessagesScroll_PointerWheelChanged,
@@ -89,6 +111,9 @@ public partial class MainWindow : Window
 
     private MainViewModel ViewModel => (MainViewModel)DataContext!;
 
+    /// <summary>Poster frame for a video message, or null when unavailable.</summary>
+    public Task<Bitmap?> GetVideoPosterAsync(string url) => _videoPosters.GetPosterAsync(url);
+
     private async void MainWindow_Loaded(object? sender, RoutedEventArgs e)
     {
         Loaded -= MainWindow_Loaded;
@@ -100,6 +125,8 @@ public partial class MainWindow : Window
         {
             _refreshTimer.Start();
             ViewModel.StartRealtime();
+            _parallaxWindowHandle = TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
+            StartParallaxLoop();
         }
     }
 
@@ -111,14 +138,13 @@ public partial class MainWindow : Window
         MessagesScroll.RemoveHandler(PointerWheelChangedEvent, MessagesScroll_PointerWheelChanged);
         MessagesScroll.RemoveHandler(PointerPressedEvent, MessagesScroll_PointerPressed);
         ViewModel.Dispose();
+        _videoPosters.Dispose();
         ReleaseWebView(CallWebViewHost);
         ReleaseWebView(CallSelfPreviewHost);
         ReleaseWebView(CallVideoHost);
-        ReleaseWebView(MediaWebViewHost);
         ReleaseWebView(VoiceRecorderWebViewHost);
         _callWebView = null;
         _callCoreWebView2 = null;
-        _mediaWebView = null;
         _voiceWebView = null;
         _voiceRecorderBridge = null;
     }
@@ -192,6 +218,12 @@ public partial class MainWindow : Window
         if (e.Key != Key.Escape) return;
 
         MainViewModel vm = ViewModel;
+        if (vm.IsMessageMenuOpen)
+        {
+            vm.CloseMessageMenu();
+            e.Handled = true;
+            return;
+        }
         if (vm.IsPermissionPromptVisible)
         {
             vm.DenyPermissionCommand.Execute(null);
@@ -685,119 +717,383 @@ public partial class MainWindow : Window
         return _voiceRecorderBridge;
     }
 
-    private NativeWebView EnsureMediaWebView()
-    {
-        if (_mediaWebView is not null) return _mediaWebView;
+    // Right-click on the player video opens a small custom popup: Loop + playback speed.
 
-        _mediaWebView = new NativeWebView();
-        _mediaWebView.WebMessageReceived += (_, e) => OnMediaWebViewMessage(e.Body ?? string.Empty);
-        _mediaWebView.NavigationCompleted += (_, _) => Dispatcher.UIThread.Post(ArmMediaPlayer);
-        MediaWebViewHost.Content = _mediaWebView;
-        _mediaPlayerReady = false;
-        return _mediaWebView;
+
+    private void PlayerOverlay_ContextRequested(object? sender, ContextRequestedEventArgs e)
+    {
+        if (!ViewModel.PreviewIsVideo) return;
+        if (sender is not Control anchor) return;
+        OpenPlayerMenu(anchor);
+        e.Handled = true;
     }
 
-    // ---------- Media preview player bridge ----------
-
-    public void ShowMediaPlayer(string url)
+    // The "Playback speed" button in the player controls opens the same menu.
+    private void PlayerSpeedButton_Click(object? sender, RoutedEventArgs e)
     {
-        _pendingPlayerUrl = url;
-        if (_mediaPlayerReady)
-        {
-            InvokeMediaLoad(url);
-            return;
-        }
+        if (!ViewModel.PreviewIsVideo) return;
+        if (sender is not Control anchor) return;
+        OpenPlayerMenu(anchor);
+        e.Handled = true;
+    }
 
-        string page = ViewModel.MediaPlayerPageUri;
-        if (string.IsNullOrWhiteSpace(page))
+    private void OpenPlayerMenu(Control anchor)
+    {
+        MainViewModel vm = ViewModel;
+
+        var canvas = this.FindControl<Canvas>("PlayerMenuCanvas");
+        var shell = this.FindControl<Border>("PlayerMenuCard");
+        if (canvas is null || shell is null) return;
+
+        shell.Child = BuildPlayerMenuContent(vm);
+
+        // Place the card right under the player, aligned to the anchor's right edge.
+        Point below = anchor.TranslatePoint(
+            new Point(anchor.Bounds.Width, anchor.Bounds.Height), canvas)
+            ?? new Point(0, 0);
+        double x = Math.Max(8, below.X - shell.Width + anchor.Bounds.Width);
+        vm.PlayerMenuX = x;
+        vm.PlayerMenuY = below.Y + 8;
+        vm.IsPlayerMenuOpen = true;
+    }
+
+    // Same look as the message actions popup: themed card, border, soft shadow,
+    // menu-action rows. Styles for these classes live in App.axaml.
+    internal StackPanel BuildPlayerMenuContent(MainViewModel vm)
+    {
+        var loopIcon = new Material.Icons.Avalonia.MaterialIcon
         {
-            string player = Path.Combine(AppContext.BaseDirectory, "Assets", "media", "player.html");
-            if (!File.Exists(player))
+            Kind = vm.PreviewLoopEnabled ? Material.Icons.MaterialIconKind.Repeat
+                : Material.Icons.MaterialIconKind.RepeatOff,
+            Width = 15, Height = 15,
+        };
+        var loopState = new TextBlock
+        {
+            Text = vm.PreviewLoopEnabled ? "On" : "Off",
+            FontSize = 12,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        var loopRow = new Button
+        {
+            Classes = { "messageMenuAction" },
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+        };
+        var loopLabel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
+        loopLabel.Children.Add(loopIcon);
+        loopLabel.Children.Add(new TextBlock { Text = "Loop", VerticalAlignment = VerticalAlignment.Center });
+        var loopPanel = new DockPanel { LastChildFill = false };
+        DockPanel.SetDock(loopState, Dock.Right);
+        loopPanel.Children.Add(loopState);
+        DockPanel.SetDock(loopLabel, Dock.Left);
+        loopPanel.Children.Add(loopLabel);
+        loopRow.Content = loopPanel;
+        loopRow.Click += (_, _) =>
+        {
+            bool enabled = !vm.PreviewLoopEnabled;
+            vm.PreviewLoopEnabled = enabled;
+            loopIcon.Kind = enabled ? Material.Icons.MaterialIconKind.Repeat : Material.Icons.MaterialIconKind.RepeatOff;
+            loopState.Text = enabled ? "On" : "Off";
+        };
+
+        var speedRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, Margin = new Thickness(8, 2, 8, 4) };
+        foreach (double rate in new[] { 0.75, 1.0, 1.25, 1.5, 2.0 })
+        {
+            double value = rate;
+            string label = value.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+            var button = new Button
             {
-                ViewModel.StatusText = "Media player asset is missing.";
-                return;
+                Classes = { "ghost" },
+                Height = 28,
+                Padding = new Thickness(7, 0),
+                FontSize = 12,
+                Content = label + "×",
+            };
+            if (string.Equals(vm.PreviewSpeedText, label + "×", StringComparison.Ordinal))
+            {
+                button.FontWeight = FontWeight.SemiBold;
+                button.Foreground = (IBrush)(this.Resources["AccentBrush"]
+                    ?? new SolidColorBrush(Color.FromRgb(0x3F, 0x7A, 0x5C)));
             }
-            page = new Uri(player).ToString();
+            button.Click += (_, _) =>
+            {
+                vm.SetVideoSpeed(label);
+                ClosePlayerMenu();
+            };
+            speedRow.Children.Add(button);
         }
-        EnsureMediaWebView().Navigate(new Uri(page));
-    }
 
-    public void HideMediaPlayer()
-    {
-        _pendingPlayerUrl = null;
-        if (_mediaWebView is null) return;
-        RunMediaPlayerScript("window.gopingPlayer.pause();");
-        // The native WebView is a real child window. Leaving it attached while the
-        // preview overlay is hidden can swallow clicks in the chat below.
-        ReleaseWebView(MediaWebViewHost);
-        _mediaWebView = null;
-        _mediaPlayerReady = false;
-    }
-
-    public void RunMediaPlayerScript(string script)
-    {
-        if (!_mediaPlayerReady || _mediaWebView is null) return;
-        try
+        var panel = new StackPanel();
+        panel.Children.Add(loopRow);
+        panel.Children.Add(new Border
         {
-            _ = _mediaWebView.InvokeScript(script);
-        }
-        catch
+            Height = 1,
+            Margin = new Thickness(8, 2, 8, 4),
+            Child = new Border(),
+        });
+        panel.Children.Add(new TextBlock
         {
-            // The WebView may be navigating; the next command retries cleanly.
-        }
+            Text = "Playback speed",
+            Margin = new Thickness(14, 2, 0, 2),
+            FontSize = 11,
+            FontWeight = FontWeight.SemiBold,
+        });
+        panel.Children.Add(speedRow);
+        var divider = (Border)panel.Children[1];
+        divider.Bind(Border.BackgroundProperty, this.GetResourceObservable("BorderBrush"));
+        ((TextBlock)panel.Children[2]).Bind(TextBlock.ForegroundProperty, this.GetResourceObservable("FaintBrush"));
+        loopState.Bind(TextBlock.ForegroundProperty, this.GetResourceObservable("FaintBrush"));
+        return panel;
     }
 
-    private void InvokeMediaLoad(string url)
-        => RunMediaPlayerScript("window.gopingPlayer.load(" + JsonSerializer.Serialize(url) + ");");
-
-    private void ArmMediaPlayer()
+    private void PlayerMenuBackdrop_PointerPressed(object? sender, PointerPressedEventArgs e)
     {
-        if (_mediaPlayerReady) return;
-        _mediaPlayerReady = true;
-        if (_pendingPlayerUrl is not null)
+        ClosePlayerMenu();
+        e.Handled = true;
+    }
+
+    private void PlayerMenuCard_PointerPressed(object? sender, PointerPressedEventArgs e)
+        => e.Handled = true;
+
+    private void ClosePlayerMenu()
+    {
+        ViewModel.IsPlayerMenuOpen = false;
+    }
+
+    // ---- Theme switching with a radial "ripple" reveal from the toggle button ----
+
+    private bool _themeAnimating;
+
+    private void ThemeToggle_Click(object? sender, RoutedEventArgs e)
+    {
+        if (_themeAnimating) return;
+        if (Content is not Panel root) { ViewModel.DarkTheme = !ViewModel.DarkTheme; return; }
+
+        Visual anchor = sender as Visual ?? root;
+        bool toDark = !ViewModel.DarkTheme;
+        IBrush overlayBrush = GetThemeBackground(toDark);
+        Point center = anchor.TranslatePoint(
+            new Point(anchor.Bounds.Width / 2, anchor.Bounds.Height / 2), root)
+            ?? new Point(0, 0);
+        double maxR = Math.Ceiling(Math.Max(
+            Math.Max(center.X, root.Bounds.Width - center.X),
+            Math.Max(center.Y, root.Bounds.Height - center.Y))) + 2;
+
+        // ScaleTransform is animated on the ellipse itself (a Visual); scaling is
+        // centered via RenderTransformOrigin, positioning via Canvas offsets.
+        var ellipse = new global::Avalonia.Controls.Shapes.Ellipse
         {
-            string url = _pendingPlayerUrl;
-            _pendingPlayerUrl = null;
-            InvokeMediaLoad(url);
-        }
-    }
+            Width = maxR * 2,
+            Height = maxR * 2,
+            Fill = overlayBrush,
+            IsHitTestVisible = false,
+            RenderTransformOrigin = new RelativePoint(0.5, 0.5, RelativeUnit.Relative),
+            RenderTransform = new ScaleTransform(0, 0),
+        };
+        var overlay = new Canvas { IsHitTestVisible = false, ZIndex = 200 };
+        Canvas.SetLeft(ellipse, center.X - maxR);
+        Canvas.SetTop(ellipse, center.Y - maxR);
+        overlay.Children.Add(ellipse);
+        root.Children.Add(overlay);
 
-    private void OnMediaWebViewMessage(string body)
-    {
-        if (GetMediaChannel(body) == "ready") ArmMediaPlayer();
-        ViewModel.HandleMediaPlayerMessage(body);
-    }
-
-    private static string GetMediaChannel(string body)
-    {
-        try
+        var animation = new global::Avalonia.Animation.Animation
         {
-            using JsonDocument document = JsonDocument.Parse(body);
-            return document.RootElement.TryGetProperty("channel", out JsonElement channel)
-                   && channel.ValueKind == JsonValueKind.String
-                ? channel.GetString() ?? string.Empty
-                : string.Empty;
-        }
-        catch (JsonException)
-        {
-            return string.Empty;
-        }
+            Duration = TimeSpan.FromMilliseconds(500),
+            Easing = new global::Avalonia.Animation.Easings.CubicEaseInOut(),
+            Children =
+            {
+                new KeyFrame
+                {
+                    Cue = new Cue(0.0),
+                    Setters =
+                    {
+                        new Setter(ScaleTransform.ScaleXProperty, 0.0),
+                        new Setter(ScaleTransform.ScaleYProperty, 0.0),
+                    },
+                },
+                new KeyFrame
+                {
+                    Cue = new Cue(1.0),
+                    Setters =
+                    {
+                        new Setter(ScaleTransform.ScaleXProperty, 1.0),
+                        new Setter(ScaleTransform.ScaleYProperty, 1.0),
+                    },
+                },
+            },
+        };
+
+        _themeAnimating = true;
+        _ = animation.RunAsync(ellipse)
+            .ContinueWith(_ => Dispatcher.UIThread.Post(() =>
+            {
+                // The new theme fills everything under the circle: switch and drop it.
+                ViewModel.DarkTheme = toDark;
+                root.Children.Remove(overlay);
+                _themeAnimating = false;
+            }));
     }
 
-    private void PreviewSeekSlider_PointerReleased(object? sender, PointerReleasedEventArgs e)
-    {
-        if (sender is Slider slider) ViewModel.SeekCommand.Execute(slider.Value);
-    }
+    // Theme palette BgBrush values from App.axaml (light #F7F7F8, dark #0C0C0E).
+    private static IBrush GetThemeBackground(bool dark)
+        => new SolidColorBrush(dark ? Color.FromRgb(0x0C, 0x0C, 0x0E) : Color.FromRgb(0xF7, 0xF7, 0xF8));
 
-    private void PreviewVolumeSlider_PointerReleased(object? sender, PointerReleasedEventArgs e)
+    // Left click on an inline chat video opens the full player.
+    private void InlineVideo_PointerReleased(object? sender, PointerReleasedEventArgs e)
     {
-        if (sender is Slider slider) ViewModel.SetVolumeCommand.Execute(slider.Value);
+        if (sender is not Visual visual) return;
+        if (visual.DataContext is not MainViewModel.MessageViewModel vm || !vm.IsVideo) return;
+        if (e.InitialPressMouseButton != MouseButton.Left) return;
+        vm.OpenMediaCommand.Execute(null);
+        e.Handled = true;
     }
 
     // ---------- Small UI bridge methods ----------
 
     public void SetPeerPanelWidth(double width)
         => ShellGrid.ColumnDefinitions[3].Width = new GridLength(width);
+
+    private void MessageBubble_ContextRequested(object? sender, ContextRequestedEventArgs e)
+    {
+        if (sender is not Control control) return;
+        if (control.DataContext is not MainViewModel.MessageViewModel message) return;
+        if (!e.TryGetPosition(ShellGrid, out global::Avalonia.Point position)) return;
+        double width = Math.Max(1, ShellGrid.Bounds.Width);
+        double height = Math.Max(1, ShellGrid.Bounds.Height);
+        double x = Math.Clamp(position.X, 8, Math.Max(8, width - 248));
+        double y = Math.Clamp(position.Y, 8, Math.Max(8, height - 360));
+        ViewModel.OpenMessageMenu(message, x, y);
+        e.Handled = true;
+    }
+
+    private void MessageMenuBackdrop_PointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (!ReferenceEquals(e.Source, sender)) return;
+        ViewModel.CloseMessageMenu();
+        e.Handled = true;
+    }
+
+    private void MessageMenuPopup_PointerPressed(object? sender, PointerPressedEventArgs e)
+        => e.Handled = true;
+
+    // Fade + grow-in for the message actions popup, like a native context menu.
+    private void PlayMessageMenuOpenAnimation()
+    {
+        Animation animation = new()
+        {
+            Duration = TimeSpan.FromMilliseconds(140),
+            Easing = new global::Avalonia.Animation.Easings.CubicEaseOut(),
+            Children =
+            {
+                new KeyFrame
+                {
+                    Cue = new Cue(0.0),
+                    Setters =
+                    {
+                        new Setter(Visual.OpacityProperty, 0d),
+                        new Setter(ScaleTransform.ScaleXProperty, 0.96d),
+                        new Setter(ScaleTransform.ScaleYProperty, 0.96d),
+                    },
+                },
+                new KeyFrame
+                {
+                    Cue = new Cue(1.0),
+                    Setters =
+                    {
+                        new Setter(Visual.OpacityProperty, 1d),
+                        new Setter(ScaleTransform.ScaleXProperty, 1d),
+                        new Setter(ScaleTransform.ScaleYProperty, 1d),
+                    },
+                },
+            },
+        };
+        _ = animation.RunAsync(MessageMenuCard);
+    }
+
+    // Wallpaper parallax. The cursor position is polled globally (Win32) once per
+    // compositor frame, so the background keeps following the pointer even when it
+    // crosses panels, popups or embedded WebViews, and the exponential easing keeps
+    // the motion smooth instead of snapping back. RequestAnimationFrame runs on the
+    // compositor clock, i.e. at the monitor refresh rate (60/144/240 Hz alike).
+    private bool _parallaxLoopActive;
+    private IntPtr _parallaxWindowHandle;
+    private double _parallaxCurrentX;
+    private double _parallaxCurrentY;
+    private long _parallaxLastFrame;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct POINT
+    {
+        public int X;
+        public int Y;
+    }
+
+    [DllImport("user32.dll")]
+    [SupportedOSPlatform("windows")]
+    private static extern bool GetCursorPos(out POINT point);
+
+    [DllImport("user32.dll")]
+    [SupportedOSPlatform("windows")]
+    private static extern bool ScreenToClient(IntPtr hWnd, ref POINT point);
+
+    private void StartParallaxLoop()
+    {
+        if (_parallaxLoopActive) return;
+        _parallaxLoopActive = true;
+        _parallaxLastFrame = 0;
+        RequestAnimationFrame(OnParallaxFrame);
+    }
+
+    private void OnParallaxFrame(TimeSpan timestamp)
+    {
+        if (DataContext is not MainViewModel vm)
+        {
+            _parallaxLoopActive = false;
+            return;
+        }
+        if (!vm.HasChatBackground || !vm.ChatBackgroundMotion)
+        {
+            vm.ChatBackgroundTransform.X = 0;
+            vm.ChatBackgroundTransform.Y = 0;
+            _parallaxCurrentX = _parallaxCurrentY = 0;
+            _parallaxLoopActive = false;
+            return;
+        }
+
+        double dt = _parallaxLastFrame == 0
+            ? 1.0 / 60.0
+            : Math.Clamp((timestamp.Ticks - _parallaxLastFrame) / 10_000_000.0, 0.001, 0.05);
+        _parallaxLastFrame = timestamp.Ticks;
+
+        double targetX = 0;
+        double targetY = 0;
+        if (IsActive
+            && OperatingSystem.IsWindows()
+            && _parallaxWindowHandle != IntPtr.Zero
+            && GetCursorPos(out POINT cursor)
+            && ScreenToClient(_parallaxWindowHandle, ref cursor))
+        {
+            double scaling = RenderScaling;
+            Point windowPoint = new(cursor.X / scaling, cursor.Y / scaling);
+            if (this.TranslatePoint(windowPoint, ConversationSurface) is { } surfacePoint)
+            {
+                double width = Math.Max(1, ConversationSurface.Bounds.Width);
+                double height = Math.Max(1, ConversationSurface.Bounds.Height);
+                double nx = Math.Clamp((surfacePoint.X / width - 0.5) * 2, -1, 1);
+                double ny = Math.Clamp((surfacePoint.Y / height - 0.5) * 2, -1, 1);
+                targetX = -nx * 16;
+                targetY = -ny * 12;
+            }
+        }
+
+        // Exponential smoothing is frame-rate independent: the same feel at 60, 144 or 240 Hz.
+        double ease = 1 - Math.Exp(-10 * dt);
+        _parallaxCurrentX += (targetX - _parallaxCurrentX) * ease;
+        _parallaxCurrentY += (targetY - _parallaxCurrentY) * ease;
+
+        vm.ChatBackgroundTransform.X = _parallaxCurrentX;
+        vm.ChatBackgroundTransform.Y = _parallaxCurrentY;
+        RequestAnimationFrame(OnParallaxFrame);
+    }
 
     private void SidebarSplitter_PointerPressed(object? sender, PointerPressedEventArgs e)
     {

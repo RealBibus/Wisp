@@ -240,8 +240,13 @@ public sealed record ChatMessage(
             JsonElement root = doc.RootElement;
             if (root.ValueKind == JsonValueKind.String)
             {
+                // A bare string payload is only media when it is a media path. Any
+                // user text parses as a JSON string too — a message that is just a
+                // link must stay a text message, not become an empty media tile.
                 string raw = root.GetString() ?? string.Empty;
-                return string.IsNullOrWhiteSpace(raw) ? null : BuildMedia(raw, null, null, null, null);
+                if (string.IsNullOrWhiteSpace(raw)) return null;
+                if (!LooksLikeMediaPath(raw)) return null;
+                return BuildMedia(raw, null, null, null, null);
             }
             if (root.ValueKind != JsonValueKind.Object) return null;
 
@@ -261,6 +266,19 @@ public sealed record ChatMessage(
         {
             return null;
         }
+    }
+
+    private static bool LooksLikeMediaPath(string raw)
+    {
+        if (raw.StartsWith("uploads/", StringComparison.OrdinalIgnoreCase)
+            || raw.StartsWith("/uploads/", StringComparison.OrdinalIgnoreCase)
+            || raw.StartsWith("media/", StringComparison.OrdinalIgnoreCase)
+            || raw.StartsWith("/media/", StringComparison.OrdinalIgnoreCase))
+            return true;
+        // The server may hand out absolute media URLs — those carry the /media/ path.
+        return Uri.TryCreate(raw, UriKind.Absolute, out Uri? uri)
+            && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps)
+            && uri.AbsolutePath.StartsWith("/media/", StringComparison.OrdinalIgnoreCase);
     }
 
     private static MediaPayload BuildMedia(

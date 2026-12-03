@@ -135,6 +135,17 @@ public class ChatService {
         if ("voice".equals(message.kind())) {
             return "Voice message";
         }
+        // Media payloads carry a JSON blob in text; show a short label instead
+        // of the raw "media/..." url in the chat list preview.
+        if ("photo".equals(message.kind())) {
+            return "Photo";
+        }
+        if ("video".equals(message.kind())) {
+            return "Video";
+        }
+        if ("file".equals(message.kind())) {
+            return "File";
+        }
         return previewText(message.text());
     }
 

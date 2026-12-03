@@ -26,7 +26,7 @@
   --primary-hover: #2C2C32;
   --primary-press: #0E0E10;
   --primary-fg: #FFFFFF;
-  --favorites: #1F95D0;
+  --favorites: #2FA6E0;
   --radius: 10px;
   font-family: 'Segoe UI Variable Display', 'Segoe UI', Arial, sans-serif;
   font-size: 14px;
@@ -273,7 +273,7 @@ textarea { min-height: 40px; padding-top: 9px; line-height: 1.35; resize: none; 
 }
 .wpf-favorites-row:hover { background: var(--hover); }
 .wpf-favorites-row:active { background: var(--selected); }
-.favorites-avatar { width: 40px; height: 40px; flex: none; display: grid; place-items: center; border-radius: 50%; background: var(--favorites); overflow: hidden; }
+.favorites-avatar { width: 40px; height: 40px; flex: none; display: grid; place-items: center; border-radius: 50%; background: linear-gradient(180deg, #2FA6E0, #1B7AB8); color: #fff; font-size: 16px; line-height: 1; overflow: hidden; }
 .favorites-avatar img, .global-avatar img, .wpf-peer-avatar img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; }
 .wpf-chat-copy { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 2px; }
 .wpf-chat-copy b { color: var(--text); font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -469,7 +469,7 @@ textarea { min-height: 40px; padding-top: 9px; line-height: 1.35; resize: none; 
 .media-card:hover { border-color: var(--accent); }
 .media-photo { padding: 0; border: 0; border-radius: 0; background: transparent; }
 .media-photo:hover { border: 0; }
-.media-card img { display: block; width: 300px; max-width: 100%; height: 190px; border-radius: 10px; background: var(--surface-hover); object-fit: contain; }
+.media-card img { display: block; width: 300px; max-width: 100%; height: 190px; border-radius: 10px; background: var(--surface-hover); object-fit: cover; }
 .media-photo img { border-radius: 10px; }
 .media-video-stage { position: relative; display: block; width: 300px; max-width: 100%; height: 190px; overflow: hidden; border-radius: 10px; background: #111214; }
 .media-video-stage video { width: 100%; height: 100%; display: block; object-fit: cover; }
@@ -539,7 +539,7 @@ textarea { min-height: 40px; padding-top: 9px; line-height: 1.35; resize: none; 
 .wpf-peer-divider { height: 1px; margin-top: 18px; background: var(--line); }
 .wpf-peer-label { margin-top: 16px; margin-bottom: 6px; color: var(--faint); font-size: 11px; font-weight: 600; text-align: left; }
 .wpf-peer-bio { color: var(--text); font-size: 13px; line-height: 1.4; text-align: left; overflow-wrap: anywhere; }
-.wpf-quick-actions { position: absolute; left: 14px; bottom: 14px; z-index: 10; display: flex; }
+.wpf-quick-actions { position: absolute; left: 14px; bottom: 6px; z-index: 10; display: flex; }
 .wpf-quick-actions .wpf-composer-icon { width: 30px; height: 30px; margin-right: 4px; }
 .wpf-console-panel { position: absolute; inset: 16px; z-index: 200; display: flex; padding: 18px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); box-shadow: 0 8px 24px rgba(0, 0, 0, .2); }
 .wpf-console-heading { color: var(--text); font-size: 17px; font-weight: 600; }
@@ -589,6 +589,20 @@ textarea { min-height: 40px; padding-top: 9px; line-height: 1.35; resize: none; 
 .settings-card-title .muted-glyph { color: var(--muted); }
 .wpf-check { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; color: var(--text); font-size: 13px; cursor: pointer; }
 .wpf-check input { width: 16px; height: 16px; flex: none; margin: 0; padding: 0; accent-color: var(--accent); }
+.bg-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 12px; }
+.bg-tile { display: flex; flex-direction: column; gap: 6px; padding: 6px; border: 2px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--text); cursor: pointer; }
+.bg-tile:hover { border-color: var(--muted); }
+.bg-tile.active { border-color: var(--accent); }
+.bg-thumb { display: block; height: 72px; border-radius: 8px; background: var(--bg) center / cover no-repeat; border: 1px solid var(--line); }
+.bg-label { font-size: 12px; text-align: center; }
+.bg-controls { display: flex; flex-direction: column; gap: 6px; margin-top: 14px; }
+.settings-range { width: 100%; accent-color: var(--accent); }
+.wpf-thread-column { position: relative; contain: paint; isolation: isolate; }
+.wpf-chat-bg { position: absolute; inset: 0; z-index: 0; pointer-events: none; background: center / cover no-repeat; opacity: 0; transform: translate(var(--bg-x, 0px), var(--bg-y, 0px)) scale(1.06); transition: opacity .25s ease, transform .18s ease-out; overflow: hidden; filter: blur(var(--bg-blur, 0px)); }
+.wpf-chat-bg::after { content: ''; position: absolute; inset: 0; background: rgba(0, 0, 0, var(--bg-dim, .18)); }
+.wpf-chat-bg[data-on="1"] { opacity: 1; }
+.wpf-thread-column > .wpf-thread-panel { position: relative; z-index: 1; }
+.wpf-thread-column > .wpf-empty-state { position: relative; z-index: 1; }
 .settings-note { margin: 4px 0 0; color: var(--muted); font-size: 12px; line-height: 1.4; }
 .settings-muted { margin: 0 0 12px; color: var(--muted); font-size: 13px; }
 .settings-label { margin: 0 0 8px; color: var(--text); font-size: 13px; }

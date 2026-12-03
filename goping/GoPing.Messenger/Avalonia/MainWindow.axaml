@@ -1,5 +1,6 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:behaviors="clr-namespace:GoPing.Avalonia"
         xmlns:materialIcons="clr-namespace:Material.Icons.Avalonia;assembly=Material.Icons.Avalonia"
         x:Class="GoPing.Avalonia.MainWindow"
         Title="GoPing"
@@ -43,23 +44,7 @@
             <Setter Property="Foreground" Value="{DynamicResource DangerBrush}" />
         </Style>
 
-        <Style Selector="Button.ghost">
-            <Setter Property="Height" Value="34" />
-            <Setter Property="Padding" Value="10,0" />
-            <Setter Property="Background" Value="Transparent" />
-            <Setter Property="Foreground" Value="{DynamicResource MutedBrush}" />
-            <Setter Property="BorderThickness" Value="0" />
-            <Setter Property="CornerRadius" Value="8" />
-            <Setter Property="FontSize" Value="13" />
-            <Setter Property="Cursor" Value="Hand" />
-        </Style>
-        <Style Selector="Button.ghost:pointerover">
-            <Setter Property="Background" Value="{DynamicResource SurfaceHoverBrush}" />
-            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
-        </Style>
-        <Style Selector="Button.ghost:pressed">
-            <Setter Property="Background" Value="{DynamicResource SelectedBrush}" />
-        </Style>
+        <!-- Button.ghost lives in App.axaml so popups get it too. -->
 
         <Style Selector="Button.glyph">
             <Setter Property="FontFamily" Value="Segoe MDL2 Assets, Segoe UI Symbol, Arial" />
@@ -76,7 +61,22 @@
             <Setter Property="VerticalContentAlignment" Value="Center" />
         </Style>
 
-        <Style Selector="Ellipse.recording-dot">
+        <Style Selector="Button.bgTile">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
+            <Setter Property="BorderThickness" Value="2" />
+            <Setter Property="CornerRadius" Value="12" />
+            <Setter Property="Padding" Value="6" />
+        </Style>
+        <Style Selector="Button.bgTile:pointerover">
+            <Setter Property="BorderBrush" Value="{DynamicResource MutedBrush}" />
+        </Style>
+        <Style Selector="Button.bgTile.active">
+            <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+            <Setter Property="Background" Value="{DynamicResource SurfaceBrush}" />
+        </Style>
+
+                <Style Selector="Ellipse.recording-dot">
             <Style.Animations>
                 <Animation Duration="0:0:1.1" IterationCount="INFINITE">
                     <KeyFrame Cue="0%">
@@ -282,8 +282,7 @@
         </Style>
     </Window.Styles>
 
-    <Border CornerRadius="16" Background="{DynamicResource BgBrush}"
-            BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
+    <Grid Background="{DynamicResource BgBrush}">
         <Grid RowDefinitions="40,*">
         <!-- Original compact title bar -->
         <Border x:Name="TitleBar" Grid.Row="0" Background="Transparent" Padding="12,0"
@@ -339,7 +338,7 @@
             </Grid.ColumnDefinitions>
 
             <!-- Chat list -->
-            <Grid Grid.Column="0" Margin="14,18,14,14" RowDefinitions="Auto,Auto,*,12,42">
+            <Grid Grid.Column="0" Margin="14,18,14,8" RowDefinitions="Auto,Auto,*,12,42">
                 <StackPanel>
                     <TextBlock Text="{Binding ChatsTitle}" FontSize="16" FontWeight="SemiBold"
                                Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" />
@@ -436,9 +435,15 @@
                                     <Border Width="40" Height="40" CornerRadius="20" ClipToBounds="True"
                                             Background="{DynamicResource SurfaceHoverBrush}">
                                         <Grid>
+                                            <Border Background="#2FA6E0" IsVisible="{Binding IsFavorites}" />
                                             <TextBlock Text="{Binding Initial}" FontSize="14" FontWeight="SemiBold"
                                                        Foreground="{DynamicResource MutedBrush}"
+                                                       IsVisible="{Binding !IsFavorites}"
                                                        HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                            <Path Data="M6,3 L18,3 L18,21 L12,16.5 L6,21 Z" Fill="#FFFFFF"
+                                                  Width="13" Height="16" Stretch="Uniform"
+                                                  IsVisible="{Binding IsFavorites}"
+                                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
                                             <Image Source="{Binding Avatar}" Stretch="UniformToFill"
                                                    IsVisible="{Binding HasAvatar}" />
                                         </Grid>
@@ -453,10 +458,16 @@
                                     <TextBlock Text="{Binding Title}" FontSize="13" FontWeight="SemiBold"
                                                Foreground="{DynamicResource TextBrush}"
                                                TextTrimming="CharacterEllipsis" />
-                                    <TextBlock Text="{Binding PreviewLine}" FontSize="12" Margin="0,2,0,0"
-                                               Foreground="{Binding PreviewBrush}"
-                                               TextTrimming="CharacterEllipsis"
-                                               IsVisible="{Binding !IsTyping}" />
+                                    <StackPanel Orientation="Horizontal" Spacing="4" Margin="0,2,0,0"
+                                                IsVisible="{Binding !IsTyping}">
+                                        <materialIcons:MaterialIcon Kind="{Binding PreviewIconKind}" Width="13" Height="13"
+                                                                    Foreground="{Binding PreviewBrush}"
+                                                                    VerticalAlignment="Center"
+                                                                    IsVisible="{Binding HasPreviewIcon}" />
+                                        <TextBlock Text="{Binding PreviewLine}" FontSize="12"
+                                                   Foreground="{Binding PreviewBrush}"
+                                                   TextTrimming="CharacterEllipsis" />
+                                    </StackPanel>
                                     <TextBlock Text="typing…" FontSize="12" Margin="0,2,0,0"
                                                Foreground="{DynamicResource AccentBrush}"
                                                IsVisible="{Binding IsTyping}" />
@@ -474,7 +485,7 @@
                     </ListBox>
                 </Grid>
 
-                <StackPanel Grid.Row="4" Orientation="Horizontal" VerticalAlignment="Bottom" Margin="0,0,0,14">
+                <StackPanel Grid.Row="4" Orientation="Horizontal" VerticalAlignment="Bottom" Margin="0,0,0,2">
                     <Button Classes="ghost icon" Width="30" Height="30" Margin="0,0,4,0"
                             ToolTip.Tip="{Binding UpdateAvailableTooltip}"
                             IsVisible="{Binding IsUpdateAvailable}" Command="{Binding OpenSettingsCommand}">
@@ -489,7 +500,7 @@
                         <materialIcons:MaterialIcon Kind="Console" Width="17" Height="17" />
                     </Button>
                     <Button Classes="ghost icon" Width="30" Height="30" ToolTip.Tip="Toggle theme"
-                            Command="{Binding ToggleThemeCommand}">
+                            Click="ThemeToggle_Click">
                         <Panel>
                             <materialIcons:MaterialIcon Kind="WhiteBalanceSunny" Width="17" Height="17"
                                                         IsVisible="{Binding DarkTheme}" />
@@ -514,13 +525,14 @@
                     <Border Width="52" Height="52" CornerRadius="12" Background="{DynamicResource SurfaceBrush}"
                             BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
                             HorizontalAlignment="Center">
-                        <TextBlock Text="✉" FontSize="20" Foreground="{DynamicResource MutedBrush}"
-                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        <materialIcons:MaterialIcon Kind="EmailOutline" Width="22" Height="22"
+                                                    Foreground="{DynamicResource MutedBrush}"
+                                                    HorizontalAlignment="Center" VerticalAlignment="Center" />
                     </Border>
-                    <TextBlock Text="No chats yet" FontSize="21" FontWeight="SemiBold"
+                    <TextBlock Text="{Binding EmptyStateTitle}" FontSize="21" FontWeight="SemiBold"
                                Foreground="{DynamicResource TextBrush}" TextAlignment="Center"
                                Margin="0,18,0,0" />
-                    <TextBlock Text="Search for a friend in the field above to start a conversation."
+                    <TextBlock Text="{Binding EmptyStateText}"
                                FontSize="14" Foreground="{DynamicResource MutedBrush}" TextAlignment="Center"
                                TextWrapping="Wrap" MaxWidth="320" Margin="0,8,0,0" />
                 </StackPanel>
@@ -535,10 +547,15 @@
                                 <Border Width="44" Height="44" CornerRadius="22" ClipToBounds="True"
                                         Background="{DynamicResource SurfaceHoverBrush}">
                                     <Grid>
+                                        <Border Background="#2FA6E0" IsVisible="{Binding SelectedChat.IsFavorites}" />
                                         <TextBlock Text="{Binding PeerInitial}" FontSize="18" FontWeight="SemiBold"
                                                    Foreground="{DynamicResource MutedBrush}"
                                                    HorizontalAlignment="Center" VerticalAlignment="Center"
                                                    IsVisible="{Binding !SelectedChat.HasAvatar}" />
+                                        <Path Data="M6,3 L18,3 L18,21 L12,16.5 L6,21 Z" Fill="#FFFFFF"
+                                              Width="16" Height="20" Stretch="Uniform"
+                                              IsVisible="{Binding SelectedChat.IsFavorites}"
+                                              HorizontalAlignment="Center" VerticalAlignment="Center" />
                                         <Image Source="{Binding SelectedChat.Avatar}" Stretch="UniformToFill"
                                                IsVisible="{Binding SelectedChat.HasAvatar}" />
                                     </Grid>
@@ -592,10 +609,17 @@
                     </Border>
 
                     <!-- Messages -->
-                    <ScrollViewer x:Name="MessagesScroll" Grid.Row="2" Padding="22,0,22,0"
-                                  Background="{Binding ChatBackgroundBrush}"
-                                  HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto"
-                                  BringIntoViewOnFocusChange="False">
+                    <Grid Grid.Row="2" x:Name="ConversationSurface" ClipToBounds="True">
+                        <Border Margin="-30" IsHitTestVisible="False"
+                                Background="{Binding ChatBackgroundBrush}"
+                                RenderTransform="{Binding ChatBackgroundTransform}" />
+                        <Border Background="#000000" IsHitTestVisible="False"
+                                Opacity="{Binding ChatBackgroundDim}"
+                                IsVisible="{Binding HasChatBackground}" />
+                        <ScrollViewer x:Name="MessagesScroll" Padding="22,0,22,0"
+                                      Background="Transparent"
+                                      HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto"
+                                      BringIntoViewOnFocusChange="False">
                         <StackPanel>
                         <!-- Vertical spacing lives inside the scrollable content. ScrollViewer
                              padding shifts content down without enlarging the scroll extent,
@@ -613,7 +637,8 @@
                                                        Foreground="{DynamicResource MutedBrush}" />
                                         </Border>
 
-                                        <Grid ColumnDefinitions="Auto,*" HorizontalAlignment="{Binding BubbleAlignment}">
+                                        <Grid ColumnDefinitions="Auto,*" HorizontalAlignment="{Binding BubbleAlignment}"
+                                              ContextRequested="MessageBubble_ContextRequested">
                                             <Button Grid.Column="0" Classes="avatarButton" Width="28" Height="28"
                                                     Margin="0,0,8,2" Padding="0" VerticalAlignment="Bottom"
                                                     IsVisible="{Binding ShowPeerAvatar}"
@@ -635,13 +660,14 @@
                                             </Button>
 
                                             <StackPanel Grid.Column="1" HorizontalAlignment="{Binding BubbleAlignment}">
-                                                <Border HorizontalAlignment="Stretch" CornerRadius="12" Padding="14,10"
-                                                        Margin="0,0,0,0" Background="{DynamicResource SurfaceHoverBrush}"
-                                                        BorderBrush="Transparent" BorderThickness="0"
+                                                <Border HorizontalAlignment="Stretch"
+                                                        CornerRadius="{Binding BubbleCornerRadius}" Padding="12,9"
+                                                        Margin="0,0,0,0" Background="{DynamicResource SurfaceBrush}"
+                                                        BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
                                                         Classes="messageBubble" IsVisible="{Binding IsCall}">
                                                     <StackPanel Orientation="Horizontal" Spacing="10">
                                                         <Border Width="32" Height="32" CornerRadius="16"
-                                                                Background="{Binding CallIconBackgroundBrush}">
+                                                                Background="{DynamicResource SurfaceHoverBrush}">
                                                             <materialIcons:MaterialIcon Kind="{Binding CallIconKind}"
                                                                                        Width="16" Height="16"
                                                                                        Foreground="{Binding CallAccentBrush}"
@@ -661,25 +687,8 @@
                                                 <Border Classes="messageBubble" Background="{Binding BubbleBrush}"
                                                         BorderBrush="{Binding BubbleBorderBrush}" BorderThickness="1"
                                                         CornerRadius="{Binding BubbleCornerRadius}" ClipToBounds="True"
-                                                        Padding="12,9" MaxWidth="440" MinWidth="120"
+                                                        Padding="12,9" MaxWidth="440"
                                                         IsVisible="{Binding !IsCall}">
-                                                <Border.ContextMenu>
-                                                    <ContextMenu>
-                                                        <MenuItem Header="Reply" Command="{Binding ReplyCommand}" />
-                                                        <MenuItem Header="Edit" Command="{Binding EditCommand}"
-                                                                  IsVisible="{Binding CanEdit}" />
-                                                        <MenuItem Header="Pin" Command="{Binding PinCommand}"
-                                                                  IsVisible="{Binding CanPin}" />
-                                                        <MenuItem Header="Unpin" Command="{Binding UnpinCommand}"
-                                                                  IsVisible="{Binding IsPinned}" />
-                                                        <MenuItem Header="Forward" Command="{Binding ForwardCommand}" />
-                                                        <MenuItem Header="Copy text" Command="{Binding CopyCommand}"
-                                                                  IsVisible="{Binding ShowText}" />
-                                                        <MenuItem Header="Delete" Command="{Binding DeleteCommand}"
-                                                                  IsVisible="{Binding CanDelete}" />
-                                                    </ContextMenu>
-                                                </Border.ContextMenu>
-
                                                 <StackPanel Spacing="6">
                                                     <Border CornerRadius="8" Padding="9,7" Margin="0,0,0,8"
                                                             BorderThickness="1" Background="{DynamicResource SurfaceBrush}"
@@ -733,7 +742,7 @@
                                                     <Button Classes="ghost" Padding="0" Margin="0"
                                                             Height="NaN" HorizontalContentAlignment="Stretch"
                                                             VerticalContentAlignment="Stretch" Cursor="Hand"
-                                                            IsVisible="{Binding HasMedia}" Command="{Binding OpenMediaCommand}">
+                                                            IsVisible="{Binding HasMediaAndNotVideo}" Command="{Binding OpenMediaCommand}">
                                                         <Grid Width="392" MaxWidth="392" HorizontalAlignment="Stretch">
                                                             <Border Height="190" CornerRadius="10" ClipToBounds="True"
                                                                     HorizontalAlignment="Stretch"
@@ -747,23 +756,6 @@
                                                                                HorizontalAlignment="Center"
                                                                                VerticalAlignment="Center"
                                                                                IsVisible="{Binding HasNoThumbnail}" />
-                                                                </Grid>
-                                                            </Border>
-                                                            <Border Height="190" CornerRadius="10" ClipToBounds="True"
-                                                                    HorizontalAlignment="Stretch"
-                                                                    Background="#181C24" IsVisible="{Binding IsVideo}">
-                                                                <Grid>
-                                                                    <Image Source="{Binding Thumbnail}" Stretch="UniformToFill"
-                                                                           IsVisible="{Binding HasThumbnail}" />
-                                                                    <TextBlock Text="▶" FontSize="26" Foreground="White"
-                                                                               HorizontalAlignment="Center"
-                                                                               VerticalAlignment="Center"
-                                                                               IsVisible="{Binding HasNoThumbnail}" />
-                                                                    <Border Background="#B3000000" CornerRadius="18"
-                                                                            Padding="12,6" HorizontalAlignment="Center"
-                                                                            VerticalAlignment="Center">
-                                                                        <TextBlock Text="▶" FontSize="14" Foreground="White" />
-                                                                    </Border>
                                                                 </Grid>
                                                             </Border>
                                                             <Border Padding="10" CornerRadius="14"
@@ -795,6 +787,16 @@
                                                             </Border>
                                                         </Grid>
                                                     </Button>
+                                                    <Border Height="190" CornerRadius="10" ClipToBounds="True"
+                                                            HorizontalAlignment="Stretch"
+                                                            Background="#181C24" IsVisible="{Binding IsVideo}">
+                                                        <behaviors:VideoSurface
+                                                            SourcePath="{Binding InlineVideoUrl}"
+                                                            PlaybackEnabled="{Binding InlinePreviewsEnabled}"
+                                                            Stretch="UniformToFill"
+                                                            PointerReleased="InlineVideo_PointerReleased"
+                                                            Cursor="Hand" />
+                                                    </Border>
                                                     <StackPanel IsVisible="{Binding IsPhoto}">
                                                         <TextBlock Text="{Binding MediaFileName}" FontSize="12"
                                                                    FontWeight="SemiBold" Margin="4,6,4,0" MaxWidth="392"
@@ -878,9 +880,50 @@
                                                         </StackPanel>
                                                     </Grid>
 
-                                                    <TextBlock Text="{Binding DisplayText}" FontSize="14"
+                                                    <TextBlock FontSize="14"
                                                                Foreground="{Binding BubbleForegroundBrush}"
-                                                               TextWrapping="Wrap" IsVisible="{Binding ShowText}" />
+                                                               TextWrapping="Wrap" IsVisible="{Binding ShowText}"
+                                                               behaviors:MessageTextBehavior.LinkBrush="{Binding BubbleAccentBrush}"
+                                                               behaviors:MessageTextBehavior.MentionCommand="{Binding OpenMentionCommand}"
+                                                               behaviors:MessageTextBehavior.LinkCommand="{Binding OpenLinkCommand}"
+                                                               behaviors:MessageTextBehavior.Segments="{Binding TextSegments}" />
+
+                                                    <!-- No Button.ghost here: it forces Height=34 and
+                                                         clips the embed card. -->
+                                                    <Button Padding="0" Margin="0,2,0,0"
+                                                            Background="Transparent" BorderThickness="0"
+                                                            HorizontalContentAlignment="Stretch"
+                                                            HorizontalAlignment="Stretch"
+                                                            Cursor="Hand"
+                                                            IsVisible="{Binding HasLinkPreview}"
+                                                            Command="{Binding OpenLinkCommand}"
+                                                            CommandParameter="{Binding LinkPreview.Url}">
+                                                        <!-- Embed card tinted from the bubble itself so it
+                                                             blends with both light and dark bubbles. -->
+                                                        <Border Padding="10,8" CornerRadius="8"
+                                                                HorizontalAlignment="Stretch"
+                                                                Background="{Binding BubbleEmbedBrush}"
+                                                                BorderBrush="{Binding BubbleEmbedBorderBrush}"
+                                                                BorderThickness="1">
+                                                            <StackPanel Spacing="4">
+                                                                <Border CornerRadius="6" ClipToBounds="True"
+                                                                        IsVisible="{Binding HasPreviewThumbnail}">
+                                                                    <Image Source="{Binding PreviewThumbnail}"
+                                                                           MaxHeight="150" Stretch="Uniform"
+                                                                           HorizontalAlignment="Stretch" />
+                                                                </Border>
+                                                                <TextBlock Text="{Binding LinkPreview.Host}"
+                                                                           FontSize="11" FontWeight="SemiBold"
+                                                                           Foreground="{Binding BubbleMutedBrush}" />
+                                                                <TextBlock Text="{Binding LinkPreview.Title}"
+                                                                           FontSize="13" TextWrapping="Wrap"
+                                                                           MaxLines="3"
+                                                                           TextTrimming="CharacterEllipsis"
+                                                                           IsVisible="{Binding HasLinkPreviewTitle}"
+                                                                           Foreground="{Binding BubbleForegroundBrush}" />
+                                                            </StackPanel>
+                                                        </Border>
+                                                    </Button>
 
                                                     <StackPanel Spacing="4" IsVisible="{Binding IsUploading}">
                                                         <ProgressBar Height="3" Minimum="0" Maximum="1"
@@ -914,6 +957,7 @@
                         </ItemsControl>
                         </StackPanel>
                     </ScrollViewer>
+                    </Grid>
 
                     <!-- Composer -->
                     <Border Grid.Row="3" Padding="16,12" BorderBrush="{DynamicResource BorderBrush}"
@@ -1107,10 +1151,15 @@
                             <Border Width="76" Height="76" CornerRadius="38" ClipToBounds="True"
                                     HorizontalAlignment="Center" Background="{DynamicResource SurfaceHoverBrush}">
                                 <Grid>
+                                    <Border Background="#2FA6E0" IsVisible="{Binding SelectedChat.IsFavorites}" />
                                     <TextBlock Text="{Binding PeerInitial}" FontSize="28" FontWeight="SemiBold"
                                                Foreground="{DynamicResource MutedBrush}"
                                                HorizontalAlignment="Center" VerticalAlignment="Center"
                                                IsVisible="{Binding !SelectedChat.HasAvatar}" />
+                                    <Path Data="M6,3 L18,3 L18,21 L12,16.5 L6,21 Z" Fill="#FFFFFF"
+                                          Width="22" Height="28" Stretch="Uniform"
+                                          IsVisible="{Binding SelectedChat.IsFavorites}"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
                                     <Image Source="{Binding SelectedChat.Avatar}" Stretch="UniformToFill"
                                            IsVisible="{Binding SelectedChat.HasAvatar}" />
                                 </Grid>
@@ -1401,12 +1450,13 @@
                         </Button>
                     </Grid>
                     <Grid Grid.Row="1">
-                        <ScrollViewer IsVisible="{Binding PreviewIsImage}">
-                            <Image Source="{Binding PreviewBitmap}" Stretch="Uniform"
-                                   MaxWidth="1600" MaxHeight="900" />
-                        </ScrollViewer>
-                        <ContentControl x:Name="MediaWebViewHost" Background="#080A0E"
-                                        IsVisible="{Binding PreviewIsVideo}" />
+                        <Image Source="{Binding PreviewBitmap}" Stretch="Uniform" Margin="0,10"
+                               HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                               IsVisible="{Binding PreviewIsImage}" />
+                        <behaviors:VideoSurface Player="{Binding PreviewPlayer}"
+                                                Stretch="Uniform"
+                                                ContextRequested="PlayerOverlay_ContextRequested"
+                                                IsVisible="{Binding PreviewIsVideo}" />
                         <TextBlock Text="Preview is unavailable for this file." FontSize="14"
                                    Foreground="#B5BAC1" HorizontalAlignment="Center" VerticalAlignment="Center"
                                    IsVisible="{Binding PreviewIsFallback}" />
@@ -1415,24 +1465,19 @@
                                 Margin="0,12,0,0" IsVisible="{Binding PreviewIsVideo}">
                         <Button Classes="ghost" Foreground="White" ToolTip.Tip="Play or pause"
                                 Command="{Binding TogglePlayCommand}">
-                            <StackPanel Orientation="Horizontal" Spacing="6">
-                                <materialIcons:MaterialIcon Kind="PlayPause" Width="16" Height="16" />
-                                <TextBlock Text="Play / Pause" VerticalAlignment="Center" />
-                            </StackPanel>
+                            <materialIcons:MaterialIcon Kind="{Binding PreviewPlayPauseIconKind}" Width="16" Height="16" />
                         </Button>
                         <TextBlock Text="{Binding PreviewPositionText}" FontSize="11" VerticalAlignment="Center"
                                    Foreground="White" />
                         <Slider x:Name="PreviewSeekSlider" Width="300" Minimum="0" Maximum="1000"
-                                Value="{Binding PreviewSeekValue, Mode=TwoWay}"
-                                PointerReleased="PreviewSeekSlider_PointerReleased" />
+                                Value="{Binding PreviewSeekValue, Mode=TwoWay}" />
                         <TextBlock Text="{Binding PreviewDurationText}" FontSize="11" VerticalAlignment="Center"
                                    Foreground="#B5BAC1" />
                         <Button Classes="ghost" Foreground="White" ToolTip.Tip="Playback speed"
-                                Command="{Binding CycleSpeedCommand}" Content="{Binding PreviewSpeedText}" />
+                                Click="PlayerSpeedButton_Click" Content="{Binding PreviewSpeedText}" />
                         <TextBlock Text="Volume" FontSize="11" VerticalAlignment="Center" Foreground="#B5BAC1" />
                         <Slider x:Name="PreviewVolumeSlider" Width="100" Minimum="0" Maximum="1"
-                                Value="{Binding PreviewVolume, Mode=TwoWay}"
-                                PointerReleased="PreviewVolumeSlider_PointerReleased" />
+                                Value="{Binding PreviewVolume, Mode=TwoWay}" />
                     </StackPanel>
                     <StackPanel Grid.Row="3" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right"
                                 Margin="0,12,0,0">
@@ -1443,6 +1488,18 @@
                     </StackPanel>
                 </Grid>
             </Grid>
+
+            <!-- Player settings menu: same overlay pattern as the message actions popup -->
+            <Canvas x:Name="PlayerMenuCanvas" Grid.ColumnSpan="4" ZIndex="46" Background="Transparent"
+                    IsVisible="{Binding IsPlayerMenuOpen}"
+                    PointerPressed="PlayerMenuBackdrop_PointerPressed">
+                <Border x:Name="PlayerMenuCard" Canvas.Left="{Binding PlayerMenuX}" Canvas.Top="{Binding PlayerMenuY}"
+                        Width="240" Padding="0,6" CornerRadius="10"
+                        Background="{DynamicResource BgBrush}"
+                        BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
+                        BoxShadow="0 8 24 0 #66000000"
+                        PointerPressed="PlayerMenuCard_PointerPressed" />
+            </Canvas>
 
             <!-- Forward dialog -->
             <Border Grid.ColumnSpan="4" Background="#99000000" IsVisible="{Binding IsForwardOpen}" ZIndex="25">
@@ -1502,35 +1559,28 @@
                             <Border Padding="20" CornerRadius="14" Background="{DynamicResource SurfaceBrush}"
                                     BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
                                 <StackPanel Spacing="10">
-                                    <TextBlock Text="My profile" FontSize="16" FontWeight="SemiBold"
-                                               Foreground="{DynamicResource TextBrush}" />
-                                    <StackPanel Orientation="Horizontal" Spacing="12">
-                                        <Border Width="56" Height="56" CornerRadius="28" ClipToBounds="True"
-                                                Background="{DynamicResource SurfaceHoverBrush}">
-                                            <Grid>
-                                                <TextBlock Text="{Binding MyAvatarInitial}" FontSize="22"
-                                                           FontWeight="SemiBold" Foreground="{DynamicResource MutedBrush}"
-                                                           HorizontalAlignment="Center" VerticalAlignment="Center"
-                                                           IsVisible="{Binding HasNoMyAvatar}" />
-                                                <Image Source="{Binding MyAvatarBitmap}" Stretch="UniformToFill"
-                                                       IsVisible="{Binding HasMyAvatar}" />
-                                            </Grid>
-                                        </Border>
-                                        <Button Classes="secondary" Content="Upload avatar"
-                                                Command="{Binding UploadAvatarCommand}" />
-                                    </StackPanel>
-                                </StackPanel>
-                            </Border>
-
-                            <Border Padding="20" CornerRadius="14" Background="{DynamicResource SurfaceBrush}"
-                                    BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
-                                <StackPanel Spacing="10">
                                     <TextBlock Text="Notifications" FontSize="16" FontWeight="SemiBold"
                                                Foreground="{DynamicResource TextBrush}" />
-                                    <CheckBox Content="Raise window on incoming call" IsChecked="{Binding RaiseOnIncomingCall}" />
                                     <CheckBox Content="Message notifications" IsChecked="{Binding ShowMessageNotifications}" />
-                                    <CheckBox Content="Native notifications" IsChecked="{Binding NativeNotifications}" />
-                                    <CheckBox Content="Typing indicators" IsChecked="{Binding ExperimentalTyping}" />
+                                    <CheckBox Content="Raise window on incoming call" IsChecked="{Binding RaiseOnIncomingCall}" />
+                                    <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                                        <TextBlock Text="Style:" VerticalAlignment="Center"
+                                                   Foreground="{DynamicResource MutedBrush}" />
+                                        <RadioButton Content="Native (bottom right)" GroupName="notificationStyle"
+                                                     IsChecked="{Binding NotificationIsNative}" />
+                                        <RadioButton Content="System" GroupName="notificationStyle"
+                                                     IsChecked="{Binding NotificationIsSystem}" />
+                                    </StackPanel>
+                                    <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                                        <TextBlock Text="Max visible at once:" VerticalAlignment="Center"
+                                                   Foreground="{DynamicResource MutedBrush}" />
+                                        <ComboBox ItemsSource="{Binding NotificationLimitOptions}"
+                                                  SelectedItem="{Binding SelectedNotificationLimit}" Width="80" />
+                                    </StackPanel>
+                                    <CheckBox Content="Hide message text (show &quot;Text&quot;)"
+                                              IsChecked="{Binding HideMessageTextInNotifications}" />
+                                    <Button Classes="secondary" Content="Test notification"
+                                            Command="{Binding TestNotificationCommand}" />
                                 </StackPanel>
                             </Border>
 
@@ -1540,12 +1590,44 @@
                                     <TextBlock Text="Appearance and screen sharing" FontSize="16" FontWeight="SemiBold"
                                                Foreground="{DynamicResource TextBrush}" />
                                     <CheckBox Content="Dark theme" IsChecked="{Binding DarkTheme}" />
-                                    <Grid ColumnDefinitions="160,*">
-                                        <TextBlock Text="Chat background" VerticalAlignment="Center"
+                                    <TextBlock Text="Chat background" Foreground="{DynamicResource MutedBrush}" />
+                                    <ItemsControl ItemsSource="{Binding ChatBackgroundOptions}">
+                                        <ItemsControl.ItemsPanel>
+                                            <ItemsPanelTemplate>
+                                                <WrapPanel />
+                                            </ItemsPanelTemplate>
+                                        </ItemsControl.ItemsPanel>
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Button Classes="bgTile" Classes.active="{Binding IsSelected}"
+                                                        Margin="0,0,10,10" Width="120"
+                                                        Command="{Binding $parent[Window].DataContext.SelectChatBackgroundCommand}"
+                                                        CommandParameter="{Binding Id}">
+                                                    <StackPanel Spacing="6">
+                                                        <Border Height="72" CornerRadius="8" Background="{Binding Preview}"
+                                                                BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" />
+                                                        <TextBlock Text="{Binding Label}" FontSize="12" HorizontalAlignment="Center"
+                                                                   Foreground="{DynamicResource TextBrush}" />
+                                                    </StackPanel>
+                                                </Button>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                    <Grid ColumnDefinitions="160,*" Margin="0,4,0,0">
+                                        <TextBlock Text="Dim" VerticalAlignment="Center"
                                                    Foreground="{DynamicResource MutedBrush}" />
-                                        <ComboBox Grid.Column="1" ItemsSource="{Binding ChatBackgrounds}"
-                                                  SelectedItem="{Binding ChatBackground}" />
+                                        <Slider Grid.Column="1" Minimum="0" Maximum="0.8" TickFrequency="0.05"
+                                                Value="{Binding ChatBackgroundDim, Mode=TwoWay}"
+                                                VerticalAlignment="Center" />
                                     </Grid>
+                                    <Grid ColumnDefinitions="160,*">
+                                        <TextBlock Text="Blur" VerticalAlignment="Center"
+                                                   Foreground="{DynamicResource MutedBrush}" />
+                                        <Slider Grid.Column="1" Minimum="0" Maximum="40" TickFrequency="1"
+                                                Value="{Binding ChatBackgroundBlurAmount, Mode=TwoWay}"
+                                                VerticalAlignment="Center" />
+                                    </Grid>
+                                    <CheckBox Content="Follow the cursor" IsChecked="{Binding ChatBackgroundMotion}" />
                                     <Grid ColumnDefinitions="160,*">
                                         <TextBlock Text="Capture mode" VerticalAlignment="Center"
                                                    Foreground="{DynamicResource MutedBrush}" />
@@ -1641,6 +1723,7 @@
                                     <Button Classes="secondary" Content="Upload avatar" HorizontalAlignment="Left"
                                             IsEnabled="{Binding !ProfileBusy}" Command="{Binding UploadAvatarCommand}" />
                                     <Button Classes="ghost" Content="Remove avatar" HorizontalAlignment="Left"
+                                            IsVisible="{Binding HasUploadedAvatar}"
                                             IsEnabled="{Binding !ProfileBusy}" Command="{Binding RemoveAvatarCommand}" />
                                 </StackPanel>
                             </Grid>
@@ -1701,7 +1784,164 @@
                     </StackPanel>
                 </Border>
             </Border>
+            <!-- Message actions popup -->
+            <Canvas Grid.ColumnSpan="4" ZIndex="45" Background="Transparent"
+                    IsVisible="{Binding IsMessageMenuOpen}"
+                    PointerPressed="MessageMenuBackdrop_PointerPressed">
+                <Border x:Name="MessageMenuCard" Canvas.Left="{Binding MessageMenuX}" Canvas.Top="{Binding MessageMenuY}"
+                        Width="240" Padding="0,6" CornerRadius="10"
+                        Background="{DynamicResource BgBrush}"
+                        BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
+                        BoxShadow="0 8 24 0 #66000000"
+                        RenderTransformOrigin="50%,0%"
+                        PointerPressed="MessageMenuPopup_PointerPressed">
+                    <Border.RenderTransform>
+                        <ScaleTransform ScaleX="1" ScaleY="1" />
+                    </Border.RenderTransform>
+                    <StackPanel>
+                        <Grid Height="36" ColumnDefinitions="*,Auto">
+                            <TextBlock Text="{Binding MessageMenuHeader}" Margin="12,0,0,0"
+                                       VerticalAlignment="Center" FontSize="11" FontWeight="SemiBold"
+                                       LetterSpacing="0.44"
+                                       Foreground="{DynamicResource FaintBrush}" />
+                            <Button Grid.Column="1" Classes="ghost icon" Width="26" Height="26"
+                                    Margin="0,0,6,0" Padding="0"
+                                    Command="{Binding CloseMessageMenuCommand}">
+                                <materialIcons:MaterialIcon Kind="Close" Width="12" Height="12" />
+                            </Button>
+                        </Grid>
+                        <Border Height="1" Margin="8,0,8,6" Background="{DynamicResource BorderBrush}" />
+
+                        <StackPanel IsVisible="{Binding IsMessageMenuMain}">
+                            <Button Classes="messageMenuAction"
+                                    Command="{Binding MessageMenuTarget.ReplyCommand}">
+                                <StackPanel Orientation="Horizontal" Spacing="12">
+                                    <materialIcons:MaterialIcon Kind="Reply" Width="15" Height="15" />
+                                    <TextBlock Text="Reply" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                            <Button Classes="messageMenuAction"
+                                    IsVisible="{Binding MessageMenuTarget.CanEdit}"
+                                    Command="{Binding MessageMenuTarget.EditCommand}">
+                                <StackPanel Orientation="Horizontal" Spacing="12">
+                                    <materialIcons:MaterialIcon Kind="Pencil" Width="15" Height="15" />
+                                    <TextBlock Text="Edit" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                            <Button Classes="messageMenuAction"
+                                    Command="{Binding MessageMenuViewCommand}" CommandParameter="forward">
+                                <StackPanel Orientation="Horizontal" Spacing="12">
+                                    <materialIcons:MaterialIcon Kind="Share" Width="15" Height="15" />
+                                    <TextBlock Text="Forward" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                            <Button Classes="messageMenuAction"
+                                    Command="{Binding MessageMenuViewCommand}" CommandParameter="pin">
+                                <StackPanel Orientation="Horizontal" Spacing="12">
+                                    <materialIcons:MaterialIcon Kind="Pin" Width="15" Height="15" />
+                                    <TextBlock Text="Pin" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                            <Button Classes="messageMenuAction danger"
+                                    Command="{Binding MessageMenuViewCommand}" CommandParameter="delete">
+                                <StackPanel Orientation="Horizontal" Spacing="12">
+                                    <materialIcons:MaterialIcon Kind="Delete" Width="15" Height="15" />
+                                    <TextBlock Text="Delete" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                        </StackPanel>
+
+                        <StackPanel IsVisible="{Binding IsMessageMenuDelete}">
+                            <Button Classes="messageMenuAction"
+                                    Command="{Binding MessageMenuDeleteCommand}" CommandParameter="me">
+                                <StackPanel Orientation="Horizontal" Spacing="12">
+                                    <materialIcons:MaterialIcon Kind="Delete" Width="15" Height="15" />
+                                    <TextBlock Text="Delete for me" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                            <Button Classes="messageMenuAction danger"
+                                    IsVisible="{Binding MessageMenuTarget.CanDeleteForEveryone}"
+                                    Command="{Binding MessageMenuDeleteCommand}" CommandParameter="all">
+                                <StackPanel Orientation="Horizontal" Spacing="12">
+                                    <materialIcons:MaterialIcon Kind="Delete" Width="15" Height="15" />
+                                    <TextBlock Text="Delete for everyone" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                            <Button Classes="messageMenuAction"
+                                    Command="{Binding MessageMenuViewCommand}" CommandParameter="main">
+                                <StackPanel Orientation="Horizontal" Spacing="12">
+                                    <materialIcons:MaterialIcon Kind="ArrowLeft" Width="15" Height="15" />
+                                    <TextBlock Text="Back" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                        </StackPanel>
+
+                        <StackPanel IsVisible="{Binding IsMessageMenuPin}">
+                            <Button Classes="messageMenuAction"
+                                    Command="{Binding MessageMenuPinCommand}" CommandParameter="me">
+                                <StackPanel Orientation="Horizontal" Spacing="12">
+                                    <materialIcons:MaterialIcon Kind="Pin" Width="15" Height="15" />
+                                    <TextBlock Text="Pin for me" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                            <Button Classes="messageMenuAction"
+                                    Command="{Binding MessageMenuPinCommand}" CommandParameter="chat">
+                                <StackPanel Orientation="Horizontal" Spacing="12">
+                                    <materialIcons:MaterialIcon Kind="Pin" Width="15" Height="15" />
+                                    <TextBlock Text="Pin for me and peer" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                            <Button Classes="messageMenuAction"
+                                    IsVisible="{Binding MessageMenuTarget.IsPinned}"
+                                    Command="{Binding MessageMenuPinCommand}" CommandParameter="remove">
+                                <StackPanel Orientation="Horizontal" Spacing="12">
+                                    <materialIcons:MaterialIcon Kind="Pin" Width="15" Height="15" />
+                                    <TextBlock Text="{Binding MessageMenuPinRemoveLabel}" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                            <Button Classes="messageMenuAction"
+                                    Command="{Binding MessageMenuViewCommand}" CommandParameter="main">
+                                <StackPanel Orientation="Horizontal" Spacing="12">
+                                    <materialIcons:MaterialIcon Kind="ArrowLeft" Width="15" Height="15" />
+                                    <TextBlock Text="Back" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                        </StackPanel>
+
+                        <StackPanel IsVisible="{Binding IsMessageMenuForward}">
+                            <TextBlock Text="Select chat" Margin="12,4,0,4" FontSize="11"
+                                       Foreground="{DynamicResource FaintBrush}" />
+                            <TextBlock Text="No other chats to forward to." Margin="12,4,12,8"
+                                       FontSize="12" TextWrapping="Wrap"
+                                       Foreground="{DynamicResource MutedBrush}"
+                                       IsVisible="{Binding !HasForwardTargets}" />
+                            <ScrollViewer MaxHeight="168" HorizontalScrollBarVisibility="Disabled"
+                                          VerticalScrollBarVisibility="Auto">
+                                <ItemsControl ItemsSource="{Binding ForwardTargets}" Margin="0,0,0,2">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Button Classes="messageMenuAction" Height="32"
+                                                    Command="{Binding SelectCommand}">
+                                                <TextBlock Text="{Binding Title}" FontSize="12"
+                                                           TextTrimming="CharacterEllipsis" />
+                                            </Button>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </ScrollViewer>
+                            <Button Classes="messageMenuAction"
+                                    Command="{Binding MessageMenuViewCommand}" CommandParameter="main">
+                                <StackPanel Orientation="Horizontal" Spacing="12">
+                                    <materialIcons:MaterialIcon Kind="ArrowLeft" Width="15" Height="15" />
+                                    <TextBlock Text="Back" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+            </Canvas>
+
         </Grid>
         </Grid>
-    </Border>
+    </Grid>
 </Window>

@@ -1,0 +1,286 @@
+using System.Runtime.InteropServices;
+using Avalonia;
+using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Avalonia.Threading;
+using LibVLCSharp.Shared;
+
+namespace GoPing.Avalonia;
+
+/// <summary>
+/// Fully native video playback (LibVLC) rendered by Avalonia itself: VLC decodes
+/// frames into a managed buffer through SetVideoCallbacks and the buffer is blitted
+/// into a WriteableBitmap that controls draw in their OnRender. There is no native
+/// child window, so mouse input, overlays and scrolling all behave like any other
+/// Avalonia control.
+/// </summary>
+public sealed class NativeVideoPlayer : IDisposable
+{
+    private static LibVLC? _sharedLibVlc;
+
+    private readonly MediaPlayer _player;
+    private Media? _currentMedia;
+    private GCHandle _bufferPin;
+    private byte[]? _buffer;
+    private WriteableBitmap? _bitmap;
+    private uint _bufferWidth;
+    private uint _bufferHeight;
+    private uint _bufferStride;
+    private int _blitPending;
+    private bool _bitmapSizeDirty = true;
+    private bool _loop;
+    private bool _muted;
+    private int _volumePercent = 100;
+    private bool _disposed;
+
+    /// <summary>Upper bound for the decoded frame width; VLC scales the video down.</summary>
+    private readonly uint _maxDecodeWidth;
+
+    public event Action<bool>? PlayStateChanged;
+    public event Action<long>? DurationSecondsChanged;
+    public event Action? Ended;
+    /// <summary>A new frame was written to <see cref="Bitmap"/>; repaint now.</summary>
+    public event Action? FrameInvalidated;
+
+    public NativeVideoPlayer(uint maxDecodeWidth = 1600, bool muted = false)
+    {
+        _maxDecodeWidth = maxDecodeWidth;
+        _muted = muted;
+        if (_sharedLibVlc is null)
+        {
+            Core.Initialize();
+            _sharedLibVlc = new LibVLC("--no-video-title-show");
+        }
+
+        _player = new MediaPlayer(_sharedLibVlc)
+        {
+            EnableHardwareDecoding = true,
+            EnableMouseInput = false,
+            EnableKeyInput = false,
+            Mute = muted,
+            Volume = muted ? 0 : _volumePercent,
+        };
+        _player.SetVideoFormatCallbacks(OnVideoFormat, OnVideoCleanup);
+        _player.SetVideoCallbacks(OnVideoLock, OnVideoUnlock, OnVideoDisplay);
+
+        _player.LengthChanged += (_, e) =>
+        {
+            long seconds = Math.Max(0, e.Length / 1000);
+            Dispatcher.UIThread.Post(() => DurationSecondsChanged?.Invoke(seconds));
+        };
+        _player.Playing += (_, _) =>
+        {
+            // VLC applies mute/volume only when its audio output is created, which
+            // can drop the values set before playback started — reassert them.
+            _player.Mute = _muted;
+            _player.Volume = _muted ? 0 : _volumePercent;
+            Dispatcher.UIThread.Post(() => PlayStateChanged?.Invoke(true));
+        };
+        _player.Paused += (_, _) => Dispatcher.UIThread.Post(() => PlayStateChanged?.Invoke(false));
+        _player.Stopped += (_, _) => Dispatcher.UIThread.Post(() => PlayStateChanged?.Invoke(false));
+        _player.EncounteredError += (_, _) => Dispatcher.UIThread.Post(() => PlayStateChanged?.Invoke(false));
+        _player.EndReached += (_, _) => Dispatcher.UIThread.Post(ReplayOrEnd);
+    }
+
+    /// <summary>The latest decoded frame; drawn by <c>VideoSurface</c>.</summary>
+    public WriteableBitmap? Bitmap => _bitmap;
+
+    public bool IsPlaying => _player.State == VLCState.Playing;
+
+    /// <summary>Current playback position in milliseconds (for the smooth seek slider).</summary>
+    public long CurrentTimeMs => _player.Time;
+
+    public bool Loop
+    {
+        get => _loop;
+        set => _loop = value;
+    }
+
+    public void Play(string localPath)
+    {
+        _player.Stop();
+        _currentMedia?.Dispose();
+        _bitmapSizeDirty = true;
+        _currentMedia = new Media(_sharedLibVlc!, new Uri(localPath));
+        _player.Media = _currentMedia;
+        _player.Play();
+    }
+
+    public void TogglePlay()
+    {
+        switch (_player.State)
+        {
+            case VLCState.Playing:
+                _player.Pause();
+                break;
+            case VLCState.Paused:
+                _player.Play();
+                break;
+            // Ended (or otherwise idle) with media loaded: VLC cannot resume from
+            // the end — restart the media from the beginning.
+            case VLCState.Ended:
+            case VLCState.Stopped:
+            case VLCState.NothingSpecial:
+                if (_player.Media is not null)
+                {
+                    _player.Stop();
+                    _player.Play();
+                }
+                break;
+            default:
+                if (_player.Media is not null) _player.Play();
+                break;
+        }
+    }
+
+    public void Stop()
+    {
+        _loop = false;
+        _player.Stop();
+        _player.Media = null;
+        _currentMedia?.Dispose();
+        _currentMedia = null;
+    }
+
+    public void Pause() => _player.Pause();
+
+    public void SetTimeMs(long ms) => _player.Time = Math.Max(0, ms);
+
+    public void SetRate(float rate) => _player.SetRate(rate);
+
+    public void SetVolumePercent(double percent)
+    {
+        int clamped = Math.Clamp((int)Math.Round(percent), 0, 125);
+        _volumePercent = clamped;
+        _muted = clamped <= 0;
+        _player.Volume = clamped;
+        _player.Mute = _muted;
+    }
+
+    // ---------- VLC video callbacks (VLC threads) ----------
+
+    private uint OnVideoFormat(ref IntPtr opaque, IntPtr chroma, ref uint width, ref uint height,
+        ref uint pitches, ref uint lines)
+    {
+        // RV32 = BGRA, matching Avalonia's Bgra8888 pixel format.
+        byte[] chromaBytes = { (byte)'R', (byte)'V', (byte)'3', (byte)'2', (byte)0 };
+        Marshal.Copy(chromaBytes, 0, chroma, chromaBytes.Length);
+
+        uint targetWidth = Math.Min(width, _maxDecodeWidth);
+        if (targetWidth == 0) targetWidth = 320;
+        uint targetHeight = Math.Max(1u, height * targetWidth / Math.Max(1u, width));
+
+        width = targetWidth;
+        height = targetHeight;
+        pitches = targetWidth * 4;
+        lines = targetHeight;
+
+        _bufferWidth = targetWidth;
+        _bufferHeight = targetHeight;
+        _bufferStride = pitches;
+        _buffer = new byte[pitches * lines];
+        if (_bufferPin.IsAllocated) _bufferPin.Free();
+        _bufferPin = GCHandle.Alloc(_buffer, GCHandleType.Pinned);
+
+        int bitmapWidth = (int)targetWidth;
+        int bitmapHeight = (int)targetHeight;
+        // Avalonia bitmaps must be created on the UI thread; creating one on the VLC
+        // format thread deadlocks the render interface and freezes the whole app.
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_disposed) return;
+            _bitmap = new WriteableBitmap(
+                new PixelSize(bitmapWidth, bitmapHeight),
+                new Vector(96, 96),
+                global::Avalonia.Platform.PixelFormat.Bgra8888);
+            _bitmapSizeDirty = false;
+            FrameInvalidated?.Invoke();
+        });
+        return 1;
+    }
+
+    private void OnVideoCleanup(ref IntPtr opaque)
+    {
+    }
+
+    private IntPtr OnVideoLock(IntPtr opaque, IntPtr planes)
+    {
+        if (_buffer is not null && _bufferPin.IsAllocated)
+            Marshal.WriteIntPtr(planes, _bufferPin.AddrOfPinnedObject());
+        return IntPtr.Zero;
+    }
+
+    private void OnVideoUnlock(IntPtr opaque, IntPtr picture, IntPtr planes)
+    {
+    }
+
+    private void OnVideoDisplay(IntPtr opaque, IntPtr picture)
+    {
+        if (_bitmap is null || _buffer is null) return;
+        if (Interlocked.Exchange(ref _blitPending, 1) == 1) return;
+        byte[] buffer = _buffer;
+        uint stride = _bufferStride;
+        uint height = _bufferHeight;
+        WriteableBitmap bitmap = _bitmap;
+        Dispatcher.UIThread.Post(() =>
+        {
+            try
+            {
+                BlitFrame(bitmap, buffer, stride, height);
+                FrameInvalidated?.Invoke();
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _blitPending, 0);
+            }
+        });
+    }
+
+    private static unsafe void BlitFrame(WriteableBitmap bitmap, byte[] buffer, uint stride, uint height)
+    {
+        using global::Avalonia.Platform.ILockedFramebuffer fb = bitmap.Lock();
+        int copyPerRow = Math.Min((int)stride, fb.RowBytes);
+        fixed (byte* src = buffer)
+        {
+            byte* dst = (byte*)fb.Address;
+            for (uint y = 0; y < height; y++)
+            {
+                Buffer.MemoryCopy(src + y * stride, dst + (long)y * fb.RowBytes, copyPerRow, copyPerRow);
+            }
+        }
+    }
+
+    private async void ReplayOrEnd()
+    {
+        if (!_loop || _player.Media is null)
+        {
+            PlayStateChanged?.Invoke(false);
+            Ended?.Invoke();
+            return;
+        }
+        // VLC cannot be restarted synchronously from EndReached; a full Stop+Play
+        // cycle after a beat is the only reliable way to replay the same media.
+        await Task.Delay(80);
+        if (_disposed || !_loop || _player.Media is null) return;
+        _player.Stop();
+        _player.Play();
+        PlayStateChanged?.Invoke(true);
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        try
+        {
+            _player.Stop();
+            _player.Dispose();
+            _currentMedia?.Dispose();
+        }
+        catch
+        {
+            // Native teardown during shutdown can fail; nothing to recover.
+        }
+        if (_bufferPin.IsAllocated) _bufferPin.Free();
+    }
+}

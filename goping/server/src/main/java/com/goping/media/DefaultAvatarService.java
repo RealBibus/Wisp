@@ -9,8 +9,10 @@ import javax.imageio.ImageIO;
 import java.awt.Color;
 import java.awt.Font;
 import java.awt.FontMetrics;
+import java.awt.GradientPaint;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
+import java.awt.geom.Path2D;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -35,7 +37,7 @@ public class DefaultAvatarService {
 
     private static final int SIZE = 128;
     private static final String PUBLIC_PREFIX = "/media/avatars/default/";
-    private static final String FAVORITES_FILE = "favorites.png";
+    private static final String FAVORITES_FILE = "favorites-v3.png";
     private static final Color[] BACKGROUNDS = {
             new Color(88, 101, 242),
             new Color(35, 165, 90),
@@ -44,7 +46,9 @@ public class DefaultAvatarService {
             new Color(145, 87, 205),
             new Color(194, 69, 97)
     };
-    private static final Color FAVORITES_BACKGROUND = new Color(31, 149, 208);
+    private static final Color FAVORITES_TOP = new Color(47, 166, 224);
+    private static final Color FAVORITES_BOTTOM = new Color(27, 122, 184);
+    private static final Color FAVORITES_ICON = new Color(255, 255, 255);
 
     private final Path directory;
     private final String publicBaseUrl;
@@ -147,13 +151,29 @@ public class DefaultAvatarService {
                 BufferedImage image = new BufferedImage(SIZE, SIZE, BufferedImage.TYPE_INT_ARGB);
                 Graphics2D g = image.createGraphics();
                 try {
-                    g.setColor(FAVORITES_BACKGROUND);
+                    // Light blue tile with a slightly deeper bottom, like the original look.
+                    g.setPaint(new GradientPaint(0, 0, FAVORITES_TOP, 0, SIZE, FAVORITES_BOTTOM));
                     g.fillRect(0, 0, SIZE, SIZE);
-                    g.setColor(Color.WHITE);
                     g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-                    int[] xs = {42, 86, 86, 64, 42};
-                    int[] ys = {26, 26, 104, 86, 104};
-                    g.fillPolygon(xs, ys, xs.length);
+                    g.setColor(FAVORITES_ICON);
+                    // Same bookmark as before, slightly smaller and with rounded top corners.
+                    double left = 47;
+                    double right = 81;
+                    double top = 34;
+                    double bottom = 95;
+                    double notch = 81;
+                    double radius = 5;
+                    Path2D.Double bookmark = new Path2D.Double();
+                    bookmark.moveTo(left + radius, top);
+                    bookmark.lineTo(right - radius, top);
+                    bookmark.quadTo(right, top, right, top + radius);
+                    bookmark.lineTo(right, bottom);
+                    bookmark.lineTo(64, notch);
+                    bookmark.lineTo(left, bottom);
+                    bookmark.lineTo(left, top + radius);
+                    bookmark.quadTo(left, top, left + radius, top);
+                    bookmark.closePath();
+                    g.fill(bookmark);
                 } finally {
                     g.dispose();
                 }

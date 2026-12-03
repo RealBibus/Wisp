@@ -92,8 +92,7 @@
         </Style>
     </Window.Styles>
 
-    <Border CornerRadius="16" Background="{DynamicResource BgBrush}"
-            BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
+    <Grid Background="{DynamicResource BgBrush}">
         <Grid RowDefinitions="40,*">
             <Border x:Name="TitleBar" Grid.Row="0" Background="Transparent" Padding="14,0"
                     PointerPressed="TitleBar_PointerPressed">
@@ -105,6 +104,10 @@
                                    Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" />
                     </StackPanel>
                     <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,0,6,0">
+                        <Button x:Name="ThemeToggleButton" Classes="titlebar" Margin="0,0,2,0"
+                                ToolTip.Tip="Toggle theme" Click="ThemeToggleButton_Click">
+                            <materialIcons:MaterialIcon x:Name="ThemeToggleIcon" Kind="WeatherSunny" Width="14" Height="14" />
+                        </Button>
                         <Button x:Name="MinimizeButton" Classes="titlebar" ToolTip.Tip="Minimize"
                                 Click="MinimizeButton_Click">
                             <materialIcons:MaterialIcon Kind="WindowMinimize" Width="14" Height="14" />
@@ -128,10 +131,22 @@
                             HorizontalAlignment="Center" HorizontalContentAlignment="Center">
                         <StackPanel Orientation="Horizontal">
                             <Viewbox Width="16" Height="16" Margin="0,0,10,0">
-                                <Path Fill="White" Stretch="Uniform"
+                                <Path Fill="{DynamicResource PrimaryForegroundBrush}" Stretch="Uniform"
                                       Data="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.012 8.012 0 0016 8c0-4.42-3.58-8-8-8z" />
                             </Viewbox>
                             <TextBlock Text="Continue with GitHub" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+
+                    <Button Name="TelegramButton" Classes="primary" Margin="0,10,0,0" Width="240"
+                            HorizontalAlignment="Center" HorizontalContentAlignment="Center"
+                            Click="TelegramButton_Click">
+                        <StackPanel Orientation="Horizontal">
+                            <Viewbox Width="16" Height="16" Margin="0,0,10,0">
+                                <Path Fill="#229ED9" Stretch="Uniform"
+                                      Data="M15.96 2.27 13.7 13.68c-.17.75-.61.93-1.24.58l-3.42-2.52-1.65 1.59c-.18.18-.34.34-.69.34l.25-3.49 6.36-5.74c.28-.25-.06-.39-.43-.14L5.05 9.33 1.65 8.27c-.74-.23-.75-.74.15-1.09l13.16-5.08c.61-.22 1.15.15.95 1.07z" />
+                            </Viewbox>
+                            <TextBlock Text="Continue with Telegram" VerticalAlignment="Center" />
                         </StackPanel>
                     </Button>
 
@@ -160,5 +175,5 @@
                            TextAlignment="Center" />
             </Grid>
         </Grid>
-    </Border>
+    </Grid>
 </Window>

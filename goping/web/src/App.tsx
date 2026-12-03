@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react';
 import {
   ApiClient, ApiError, DEFAULT_SERVER, loadServers, loadSession, saveServers,
 } from './api';
@@ -21,6 +22,17 @@ import { MessageView } from './components/MessageView';
 import { ProfilePanel } from './components/ProfilePanel';
 import { VoiceRecorder } from './components/VoiceRecorder';
 
+/** Short chat-list label for non-text messages instead of the raw payload. */
+const lastMessagePreview = (message: MessageDto): string => {
+  switch (message.kind) {
+    case 'photo': return 'Photo';
+    case 'video': return 'Video';
+    case 'file': return 'File';
+    case 'voice': return 'Voice message';
+    default: return message.text;
+  }
+};
+
 export default function App() {
   const [api] = useState(() => {
     const fromQuery = new URLSearchParams(window.location.search).get('server');
@@ -35,7 +47,26 @@ export default function App() {
   const [chatBg, setChatBg] = useState<string>(() => {
     try { return localStorage.getItem('goping.chatBg') || ''; }
     catch { return ''; }
+  });  const [chatBgDim, setChatBgDim] = useState<number>(() => {
+    try {
+      const stored = localStorage.getItem('goping.chatBgDim');
+      const raw = stored === null ? 0.18 : Number(stored);
+      return Number.isFinite(raw) ? Math.min(0.8, Math.max(0, raw)) : 0.18;
+    } catch { return 0.18; }
   });
+  const [chatBgBlur, setChatBgBlur] = useState<number>(() => {
+    try {
+      const stored = localStorage.getItem('goping.chatBgBlur');
+      if (stored === null) return 0;
+      if (stored === '1') return 16;
+      const raw = Number(stored);
+      return Number.isFinite(raw) ? Math.min(40, Math.max(0, raw)) : 0;
+    } catch { return 0; }
+  });
+  const [chatBgMotion, setChatBgMotion] = useState<boolean>(() => {
+    try { return localStorage.getItem('goping.chatBgMotion') !== '0'; } catch { return true; }
+  });
+  const chatBgRef = useRef<HTMLDivElement | null>(null);
   const [servers, setServers] = useState<string[]>(() => loadServers());
   const [serverInput, setServerInput] = useState(() => api.server);
   const [chats, setChats] = useState<ChatDto[]>([]);
@@ -240,7 +271,7 @@ export default function App() {
         } else {
           setChats((items) => items.map((item) => item.id === message.chatId ? {
             ...item,
-            lastMessageText: message.text,
+            lastMessageText: lastMessagePreview(message),
             lastMessageAt: message.createdAt,
             unreadCount: message.sender.id === me ? 0 : (item.unreadCount || 0) + 1,
           } : item));
@@ -676,6 +707,40 @@ export default function App() {
     try { localStorage.setItem('goping.chatBg', value); } catch { /* private mode */ }
   };
 
+  const changeChatBgDim = (value: number) => {
+    const next = Math.min(0.8, Math.max(0, value));
+    setChatBgDim(next);
+    try { localStorage.setItem('goping.chatBgDim', String(next)); } catch { /* private mode */ }
+  };
+
+  const changeChatBgBlur = (value: number) => {
+    const next = Math.min(40, Math.max(0, value));
+    setChatBgBlur(next);
+    try { localStorage.setItem('goping.chatBgBlur', String(next)); } catch { /* private mode */ }
+  };
+
+  const changeChatBgMotion = (value: boolean) => {
+    setChatBgMotion(value);
+    try { localStorage.setItem('goping.chatBgMotion', value ? '1' : '0'); } catch { /* private mode */ }
+    if (!value) {
+      const node = chatBgRef.current;
+      node?.style.setProperty('--bg-x', '0px');
+      node?.style.setProperty('--bg-y', '0px');
+    }
+  };
+
+  const moveChatBg = (event: ReactPointerEvent<HTMLElement>) => {
+    if (!chatBgMotion || !chatBg) return;
+    const node = chatBgRef.current;
+    if (!node) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    if (rect.width < 40 || rect.height < 40) return;
+    const nx = Math.max(-1, Math.min(1, ((event.clientX - rect.left) / rect.width - 0.5) * 2));
+    const ny = Math.max(-1, Math.min(1, ((event.clientY - rect.top) / rect.height - 0.5) * 2));
+    node.style.setProperty('--bg-x', `${-nx * 16}px`);
+    node.style.setProperty('--bg-y', `${-ny * 12}px`);
+  };
+
   const clearCache = () => {
     for (let i = localStorage.length - 1; i >= 0; i--) {
       const key = localStorage.key(i);
@@ -749,6 +814,12 @@ export default function App() {
                   onClearCache={clearCache}
                   chatBg={chatBg}
                   onChatBg={changeChatBg}
+                  chatBgDim={chatBgDim}
+                  onChatBgDim={changeChatBgDim}
+                  chatBgBlur={chatBgBlur}
+                  onChatBgBlur={changeChatBgBlur}
+                  chatBgMotion={chatBgMotion}
+                  onChatBgMotion={changeChatBgMotion}
                   onClose={() => setShowSettings(false)}
                 />
               ) : (
@@ -791,7 +862,13 @@ export default function App() {
                           {favoritesChat && (
                             <button className="wpf-favorites-row" onClick={() => void selectChat(favoritesChat.id)}>
                               <span className="favorites-avatar">
-                                {avatarNode(favoritesChat.avatarDisplayUrl, favoritesChat.avatarUrl, 'F')}
+                                {favoritesChat.avatarDisplayUrl || favoritesChat.avatarUrl ? (
+                                  <img src={api.mediaUrl(favoritesChat.avatarDisplayUrl || favoritesChat.avatarUrl!)} alt="" />
+                                ) : (
+                                  <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+                                    <path fill="currentColor" d="M7 3h10a2 2 0 0 1 2 2v16l-7-4.2L5 21V5a2 2 0 0 1 2-2z" />
+                                  </svg>
+                                )}
                               </span>
                               <span className="wpf-chat-copy">
                                 <b>Favorites</b>
@@ -813,7 +890,14 @@ export default function App() {
                                 </span>
                                 <span className="wpf-chat-copy">
                                   <b>{chat.title || chat.username || 'Chat'}</b>
-                                  {typing[chat.peerUserId || ''] ? <small className="typing">typing…</small> : <small>{chat.lastMessageText || 'No messages yet'}</small>}
+                                  {typing[chat.peerUserId || ''] ? <small className="typing">typing…</small> : (
+                                    <small>
+                                      {/^(Photo|Video|File)$/.test(chat.lastMessageText || '') && (
+                                        <Glyph code={chat.lastMessageText === 'Video' ? '\uE714' : chat.lastMessageText === 'File' ? '\uE8E5' : '\uE91B'} size={11} />
+                                      )}
+                                      {' '}{chat.lastMessageText || 'No messages yet'}
+                                    </small>
+                                  )}
                                 </span>
                                 {(chat.unreadCount || 0) > 0 && <span className="wpf-unread">{chat.unreadCount}</span>}
                               </button>
@@ -844,7 +928,18 @@ export default function App() {
                     }}
                   />
 
-                  <main className="wpf-thread-column" style={chatBg ? { backgroundImage: `url(/backgrounds/messenger-bg-${chatBg}.png)`, backgroundSize: 'cover', backgroundPosition: 'center' } : undefined}>
+                  <main className="wpf-thread-column" onPointerMove={moveChatBg}>
+                    <div
+                      ref={chatBgRef}
+                      className="wpf-chat-bg"
+                      aria-hidden="true"
+                      data-on={chatBg ? '1' : '0'}
+                      style={chatBg ? {
+                        backgroundImage: `url(/backgrounds/messenger-bg-${chatBg}.png)`,
+                        '--bg-dim': String(chatBgDim),
+                        '--bg-blur': `${chatBgBlur}px`,
+                      } as CSSProperties : undefined}
+                    />
                     {activeChat ? (
                       <div className="wpf-thread-panel">
                         <header className="wpf-thread-header">
@@ -1017,7 +1112,11 @@ export default function App() {
                   <div className="wpf-peer-username">@{activeChat.username || 'user'}</div>
                   <div className="wpf-peer-divider" />
                   <div className="wpf-peer-label">ABOUT</div>
-                  <div className="wpf-peer-bio">No bio yet.</div>
+                  <div className="wpf-peer-bio">
+                    {activeChat.kind === 'favorites'
+                      ? 'This is your Favorites. Save messages, links and photos here so you can find them later. Only you can see this chat.'
+                      : 'No bio yet.'}
+                  </div>
                 </div>
               </aside>
             )}

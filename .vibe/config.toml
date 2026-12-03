@@ -1,0 +1,10 @@
+default_agent = "auto-approve"
+
+[tools.bash]
+allowlist_extra = [
+    "cd /c/GoPing/GoPing && grep -n \"LastMessageText\" goping/GoPing.Messenger/Avalonia/MainViewModel.cs | head && grep -rn \"LastMessageText\" goping/GoPing.Messenger/Avalonia/MainWindow.axaml | head",
+    "cd /c/GoPing/GoPing && grep -rn \"LastMessage\\|lastPreview\\|ChatPreview\" goping/GoPing.Messenger/Avalonia/MainWindow.axaml | head && grep -n \"ChatSummary\\|LastMessage\" goping/GoPing.Messenger/Avalonia/MainViewModel.cs | sed -n '1,30p'",
+    "cd /c/GoPing/GoPing && grep -rn \"PreviewLine\" goping --include=*.cs -l | grep -v obj | grep -v bin && grep -rn \"PreviewLine\" goping/GoPing/Models/*.cs goping/GoPing/Services/*.cs 2>/dev/null | head",
+    "sed -n '336,368p' goping/web/src/styles.css",
+    "sed -n '85,160p' goping/GoPing.Messenger/Models/ApiModels.cs",
+]

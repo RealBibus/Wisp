@@ -27,10 +27,22 @@ public sealed class AppSettings
     public List<ServerEntry> Servers { get; set; } = new();
     public string ActiveServerId { get; set; } = string.Empty;
     public bool ExperimentalTyping { get; set; }
+    /// <summary>Legacy toggle kept for settings-file compatibility; superseded by NotificationStyle.</summary>
     public bool NativeNotifications { get; set; } = true;
+    /// <summary>"Native" — own toast cards bottom-right; "System" — Windows notifications.</summary>
+    public string NotificationStyle { get; set; } = "Native";
+    /// <summary>Max toast cards visible at once; extra notifications are dropped.</summary>
+    public int MaxVisibleNotifications { get; set; } = 3;
+    /// <summary>When true, toast bodies show "Text" instead of the message content.</summary>
+    public bool HideMessageTextInNotifications { get; set; }
     public bool DarkTheme { get; set; }
     /// <summary>Chat background preset: empty, black, black-gradient, white or white-gradient.</summary>
     public string ChatBackground { get; set; } = string.Empty;
+    /// <summary>Black overlay opacity on top of the chat wallpaper, 0..0.8.</summary>
+    public double ChatBackgroundDim { get; set; } = 0.18;
+    /// <summary>Wallpaper blur radius in pixels, 0 means no blur.</summary>
+    public int ChatBackgroundBlurAmount { get; set; }
+    public bool ChatBackgroundMotion { get; set; } = true;
     public int MaxTextLength { get; set; } = 4000;
     public int MaxVoiceSeconds { get; set; } = 300;
     public int MaxCallMinutes { get; set; }

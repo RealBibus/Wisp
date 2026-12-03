@@ -19,7 +19,27 @@ interface Props {
   onClearCache: () => void;
   chatBg: string;
   onChatBg: (value: string) => void;
+  chatBgDim: number;
+  onChatBgDim: (value: number) => void;
+  chatBgBlur: number;
+  onChatBgBlur: (value: number) => void;
+  chatBgMotion: boolean;
+  onChatBgMotion: (value: boolean) => void;
   onClose: () => void;
+}
+
+const BG_PRESETS = [
+  { id: '', label: 'None' },
+  { id: 'black', label: 'Black' },
+  { id: 'black-gradient', label: 'Black gradient' },
+  { id: 'white', label: 'White' },
+  { id: 'white-gradient', label: 'White gradient' },
+];
+
+if (typeof Image !== 'undefined') {
+  for (const p of BG_PRESETS) {
+    if (p.id) { const img = new Image(); img.src = `/backgrounds/messenger-bg-${p.id}.png`; }
+  }
 }
 
 export function SettingsPanel(props: Props) {
@@ -154,11 +174,42 @@ export function SettingsPanel(props: Props) {
 
           <section className="settings-card">
             <div className="settings-card-title"><b>Chat background</b></div>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-              {[['', 'None'], ['black', 'Black'], ['black-gradient', 'Black gradient'], ['white', 'White'], ['white-gradient', 'White gradient']].map(([id, label]) => (
-                <button key={id || 'none'} className={props.chatBg === id ? 'wpf-primary' : 'wpf-secondary'} onClick={() => props.onChatBg(id)}>{label}</button>
+            <div className="bg-grid">
+              {BG_PRESETS.map((p) => (
+                <button key={p.id || 'none'} type="button" className={'bg-tile' + (props.chatBg === p.id ? ' active' : '')} onClick={() => { if (props.chatBg !== p.id) props.onChatBg(p.id); }}>
+                  <span className="bg-thumb" style={p.id ? { backgroundImage: `url(/backgrounds/messenger-bg-${p.id}.png)` } : undefined} />
+                  <span className="bg-label">{p.label}</span>
+                </button>
               ))}
             </div>
+            {props.chatBg && (
+              <div className="bg-controls">
+                <div className="settings-label">Dim</div>
+                <input
+                  type="range"
+                  className="settings-range"
+                  min={0}
+                  max={0.8}
+                  step={0.05}
+                  value={props.chatBgDim}
+                  onChange={(e) => props.onChatBgDim(Number(e.target.value))}
+                />
+                <div className="settings-label">Blur</div>
+                <input
+                  type="range"
+                  className="settings-range"
+                  min={0}
+                  max={40}
+                  step={1}
+                  value={props.chatBgBlur}
+                  onChange={(e) => props.onChatBgBlur(Number(e.target.value))}
+                />
+                <label className="wpf-check">
+                  <input type="checkbox" checked={props.chatBgMotion} onChange={(e) => props.onChatBgMotion(e.target.checked)} />
+                  <span>Follow the cursor</span>
+                </label>
+              </div>
+            )}
           </section>
 
           <section className="settings-card">

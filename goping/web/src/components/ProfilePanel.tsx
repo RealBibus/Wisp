@@ -66,12 +66,14 @@ export function ProfilePanel({ api, user, onUser, onLogout, onClose }: Props) {
                   if (file) void upload(file);
                 }} />
               </label>
-              <button className="wpf-danger-ghost" onClick={() => {
-                void api.deleteAvatar().then((response) => {
-                  onUser(response.user);
-                  setStatus('Avatar removed.');
-                }).catch((e) => setStatus(e instanceof Error ? e.message : String(e)));
-              }}>Remove avatar</button>
+              {user.avatarUrl && (
+                <button className="wpf-danger-ghost" onClick={() => {
+                  void api.deleteAvatar().then((response) => {
+                    onUser(response.user);
+                    setStatus('Avatar removed.');
+                  }).catch((e) => setStatus(e instanceof Error ? e.message : String(e)));
+                }}>Remove avatar</button>
+              )}
             </div>
           </div>
 

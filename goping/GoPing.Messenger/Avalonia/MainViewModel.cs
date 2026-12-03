@@ -1,13 +1,17 @@
+using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
-using Avalonia;
+using System.Net;
+using System.Net.Http;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Windows.Input;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
@@ -16,14 +20,21 @@ using Avalonia.Threading;
 using GoPing.Models;
 using GoPing.Services;
 using Material.Icons;
+using SkiaSharp;
 
 namespace GoPing.Avalonia;
+
+/// <summary>A piece of message text: plain run, @mention or link.</summary>
+public sealed record MessageSegment(string Kind, string Text, string Value);
+
+/// <summary>Fetched open-graph info for a link inside a message.</summary>
+public sealed record LinkPreviewInfo(string Url, string Host, string Title, string? ThumbnailUrl = null);
 
 /// <summary>
 /// Observable state and commands for the native Avalonia main window.
 /// All service calls stay here; the window only owns native dialogs and the web view.
 /// </summary>
-public sealed class MainViewModel : INotifyPropertyChanged
+public sealed partial class MainViewModel : INotifyPropertyChanged
 {
     private readonly MainWindow _window;
     private readonly ApiClient _api;
@@ -76,6 +87,10 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private bool _isSettingsOpen;
     private bool _isConsoleOpen;
     private bool _isForwardOpen;
+    private MessageViewModel? _messageMenuTarget;
+    private string _messageMenuView = "main";
+    private double _messageMenuX;
+    private double _messageMenuY;
     private bool _isEmojiOpen;
     private bool _isPollComposerOpen;
     private bool _isMediaPreviewOpen;
@@ -96,7 +111,6 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     private IVoiceRecorderWebView? _voiceRecorder;
     private LoopbackAssetServer? _voiceAssetServer;
-    private LoopbackMediaServer? _mediaAssetServer;
     private bool _voiceRecorderReady;
     private bool _voiceRecorderInitializing;
     private bool _voiceRecording;
@@ -165,6 +179,36 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private double _previewVolume = 1;
     private string _previewSpeedText = "1×";
     private double _previewDurationSeconds;
+    private NativeVideoPlayer? _videoPlayer;
+    private bool _previewIsPlaying;
+    private bool _previewLoopEnabled = true;
+    private DispatcherTimer? _seekTimer;
+
+    /// <summary>Native LibVLC player for the video preview; frames are rendered by VideoSurface.</summary>
+    public NativeVideoPlayer? PreviewPlayer => _videoPlayer;
+
+    public bool PreviewIsPlaying
+    {
+        get => _previewIsPlaying;
+        private set
+        {
+            if (SetProperty(ref _previewIsPlaying, value))
+                OnPropertyChanged(nameof(PreviewPlayPauseIconKind));
+        }
+    }
+
+    public string PreviewPlayPauseIconKind => PreviewIsPlaying ? "Pause" : "Play";
+
+    /// <summary>Loop toggle shown in the player's right-click menu. Loop is on by default.</summary>
+    public bool PreviewLoopEnabled
+    {
+        get => _previewLoopEnabled;
+        set
+        {
+            if (SetProperty(ref _previewLoopEnabled, value) && _videoPlayer is not null)
+                _videoPlayer.Loop = value;
+        }
+    }
 
     private string _callPeerName = string.Empty;
     private Bitmap? _callPeerAvatar;
@@ -228,6 +272,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         PrimaryBrush = ThemeBrush(_darkTheme, 0xED, 0xED, 0xEF, 0x1A, 0x1A, 0x1E);
         PrimaryForegroundBrush = ThemeBrush(_darkTheme, 0x14, 0x14, 0x17, 0xFF, 0xFF, 0xFF);
         DangerBrush = ThemeBrush(_darkTheme, 0xE8, 0x79, 0x79, 0xC4, 0x3C, 0x3C);
+        RefreshEmbedBrushes(_darkTheme);
 
         ScreenCaptureModes = new[] { "Auto", "WGC", "GDI" };
         ScreenShareQualities = new[] { "HD", "FHD", "Native" };
@@ -287,13 +332,29 @@ public sealed class MainViewModel : INotifyPropertyChanged
         SaveMediaCommand = new RelayCommand(_ => SaveMediaAsync());
         OpenMediaExternallyCommand = new RelayCommand(_ => OpenMediaExternallyAsync());
         OpenFolderCommand = new RelayCommand(_ => OpenFolderAsync());
-        TogglePlayCommand = new RelayCommand(_ => MediaScript("toggle"));
-        SeekCommand = new RelayCommand(p => SeekMedia(p));
-        SetVolumeCommand = new RelayCommand(p => SetMediaVolume(p));
+        TogglePlayCommand = new RelayCommand(_ => ToggleVideoPlay());
+        SetVideoSpeedCommand = new RelayCommand(p => SetVideoSpeed(p));
         CycleSpeedCommand = new RelayCommand(_ => CycleMediaSpeed());
         CancelForwardCommand = new RelayCommand(_ => IsForwardOpen = false);
+        CloseMessageMenuCommand = new RelayCommand(_ => CloseMessageMenu());
+        OpenMentionCommand = new RelayCommand(p => _ = OpenMentionProfileAsync(p as string));
+        OpenLinkCommand = new RelayCommand(p => OpenExternalLink(p as string));
+        MessageMenuViewCommand = new RelayCommand(p => SetMessageMenuView(p as string));
+        MessageMenuPinCommand = new RelayCommand(p => MenuPinAsync(p as string));
+        MessageMenuDeleteCommand = new RelayCommand(p => MenuDeleteAsync(string.Equals(p as string, "all", StringComparison.Ordinal)));
+        SelectChatBackgroundCommand = new RelayCommand(p => { if (p is string id && ChatBackground != id) ChatBackground = id; });
+        SyncBackgroundSelection();
+        TestNotificationCommand = new RelayCommand(_ => TestNotification());
+        NotificationService.Style = _settings.NotificationStyle;
+        NotificationService.MaxVisible = Math.Clamp(_settings.MaxVisibleNotifications, 1, 5);
 
         _callDurationTimer.Tick += (_, _) => UpdateCallDuration();
+        _chatBackgroundBlurTimer.Tick += (_, _) =>
+        {
+            _chatBackgroundBlurTimer.Stop();
+            AppSettingsStore.Save(_settings);
+            ReloadChatBackground();
+        };
         _voiceRecordTimer.Tick += (_, _) =>
         {
             if (!_voiceRecording) return;
@@ -340,6 +401,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public Brush PrimaryForegroundBrush { get; private set; }
     public Brush DangerBrush { get; private set; }
 
+    public ICommand SelectChatBackgroundCommand { get; }
     public ICommand SendCommand { get; }
     public ICommand AttachCommand { get; }
     public ICommand AttachVoiceCommand { get; }
@@ -395,10 +457,16 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public ICommand OpenMediaExternallyCommand { get; }
     public ICommand OpenFolderCommand { get; }
     public ICommand TogglePlayCommand { get; }
-    public ICommand SeekCommand { get; }
-    public ICommand SetVolumeCommand { get; }
-    public ICommand CycleSpeedCommand { get; }
-    public ICommand CancelForwardCommand { get; }
+    public ICommand SetVideoSpeedCommand { get; }
+    public ICommand CycleSpeedCommand { get; }    public ICommand CancelForwardCommand { get; }
+    public ICommand CloseMessageMenuCommand { get; }
+
+    public ICommand TestNotificationCommand { get; }
+    public ICommand OpenMentionCommand { get; }
+    public ICommand OpenLinkCommand { get; }
+    public ICommand MessageMenuViewCommand { get; }
+    public ICommand MessageMenuPinCommand { get; }
+    public ICommand MessageMenuDeleteCommand { get; }
 
     public UserProfile User => _user;
 
@@ -412,6 +480,11 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public string ThemeIcon { get => _themeIcon; set => SetProperty(ref _themeIcon, value); }
     public bool HasChat { get => _hasChat; set => SetProperty(ref _hasChat, value); }
     public bool ShowEmptyState { get => _showEmptyState; set => SetProperty(ref _showEmptyState, value); }
+    public bool HasAnyChats => _allChats.Count > 0;
+    public string EmptyStateTitle => HasAnyChats ? "Open a chat" : "No chats yet";
+    public string EmptyStateText => HasAnyChats
+        ? "Choose a conversation on the left or search for a friend to start one."
+        : "Search for a friend above to start a conversation.";
     public bool HasPinned { get => _hasPinned; set => SetProperty(ref _hasPinned, value); }
     public bool HasFavorites { get => _hasFavorites; set => SetProperty(ref _hasFavorites, value); }
     public bool IsSearchFiltersVisible
@@ -437,8 +510,23 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public bool IsForwardOpen { get => _isForwardOpen; set => SetProperty(ref _isForwardOpen, value); }
     public bool IsEmojiOpen { get => _isEmojiOpen; set => SetProperty(ref _isEmojiOpen, value); }
     public bool IsPollComposerOpen { get => _isPollComposerOpen; set => SetProperty(ref _isPollComposerOpen, value); }
-    public bool IsMediaPreviewOpen { get => _isMediaPreviewOpen; set => SetProperty(ref _isMediaPreviewOpen, value); }
-    public string MediaPlayerPageUri { get; private set; } = string.Empty;
+    public bool IsMediaPreviewOpen
+    {
+        get => _isMediaPreviewOpen;
+        set
+        {
+            if (!SetProperty(ref _isMediaPreviewOpen, value)) return;
+            // Message templates bind to their own view model, so push the gate down.
+            OnPropertyChanged(nameof(InlinePreviewsEnabled));
+            foreach (MessageViewModel message in Messages)
+                message.OnPropertyChangedPublic(nameof(MessageViewModel.InlinePreviewsEnabled));
+            foreach (MessageViewModel message in PinnedMessages)
+                message.OnPropertyChangedPublic(nameof(MessageViewModel.InlinePreviewsEnabled));
+        }
+    }
+
+    /// <summary>False while the full player is open so inline previews stay silent.</summary>
+    public bool InlinePreviewsEnabled => !_isMediaPreviewOpen;
     public bool IsConnectionFailed { get => _isConnectionFailed; set => SetProperty(ref _isConnectionFailed, value); }
     public bool IsUploading { get => _isUploading; set => SetProperty(ref _isUploading, value); }
     public double UploadProgress { get => _uploadProgress; set => SetProperty(ref _uploadProgress, value); }
@@ -495,6 +583,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public string MyAvatarInitial { get => _myAvatarInitial; set => SetProperty(ref _myAvatarInitial, value); }
     public bool HasMyAvatar => _myAvatarBitmap is not null;
     public bool HasNoMyAvatar => _myAvatarBitmap is null;
+    /// <summary>True only for a user-uploaded avatar; generated initials cannot be removed.</summary>
+    public bool HasUploadedAvatar => !string.IsNullOrWhiteSpace(_user.AvatarUrl);
 
     public Bitmap? PreviewBitmap
     {
@@ -527,11 +617,33 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public bool PreviewIsFallback => _previewLoadFailed || (!_previewIsImage && !_previewIsVideo);
     public string PreviewPositionText { get => _previewPositionText; set => SetProperty(ref _previewPositionText, value); }
     public string PreviewDurationText { get => _previewDurationText; set => SetProperty(ref _previewDurationText, value); }
-    public double PreviewSeekValue { get => _previewSeekValue; set => SetProperty(ref _previewSeekValue, value); }
+
+    /// <summary>
+    /// Seek position in 1/1000 of the duration. The slider binds TwoWay: a value
+    /// written by the user seeks immediately (live scrubbing); values written by
+    /// the player update the backing field only, so playback never fights the drag.
+    /// </summary>
+    public double PreviewSeekValue
+    {
+        get => _previewSeekValue;
+        set
+        {
+            if (!SetProperty(ref _previewSeekValue, value)) return;
+            if (_videoPlayer is null || _previewDurationSeconds <= 0) return;
+            double seconds = value / 1000.0 * _previewDurationSeconds;
+            _videoPlayer.SetTimeMs((long)Math.Round(seconds * 1000));
+            PreviewPositionText = FormatDuration((int)Math.Round(seconds));
+        }
+    }
     public double PreviewVolume
     {
         get => _previewVolume;
-        set => SetProperty(ref _previewVolume, Math.Clamp(value, 0, 1));
+        set
+        {
+            // Applied immediately so dragging the slider is audible in real time.
+            if (SetProperty(ref _previewVolume, Math.Clamp(value, 0, 1)))
+                _videoPlayer?.SetVolumePercent(_previewVolume * 100);
+        }
     }
     public string PreviewSpeedText { get => _previewSpeedText; set => SetProperty(ref _previewSpeedText, value); }
 
@@ -651,6 +763,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
             PrimaryBrush = ThemeBrush(value, 0xED, 0xED, 0xEF, 0x1A, 0x1A, 0x1E);
             PrimaryForegroundBrush = ThemeBrush(value, 0x14, 0x14, 0x17, 0xFF, 0xFF, 0xFF);
             DangerBrush = ThemeBrush(value, 0xE8, 0x79, 0x79, 0xC4, 0x3C, 0x3C);
+            RefreshEmbedBrushes(value);
             global::GoPing.App.ApplyTheme(value);
             RefreshBubbleBrushes();
             foreach (ChatViewModel chat in Chats) chat.RefreshTheme();
@@ -659,8 +772,108 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     public IReadOnlyList<string> ChatBackgrounds { get; } = new[] { "None", "black", "black-gradient", "white", "white-gradient" };
 
+    public sealed class ChatBackgroundOption : INotifyPropertyChanged
+    {
+        public ChatBackgroundOption(string id, string label, IBrush? preview)
+        {
+            Id = id;
+            Label = label;
+            Preview = preview;
+        }
+
+        public string Id { get; }
+        public string Label { get; }
+        public IBrush? Preview { get; }
+
+        private bool _isSelected;
+        public bool IsSelected
+        {
+            get => _isSelected;
+            set
+            {
+                if (_isSelected == value) return;
+                _isSelected = value;
+                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsSelected)));
+            }
+        }
+
+        public event PropertyChangedEventHandler? PropertyChanged;
+    }
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, IBrush> BackgroundBrushCache = new();
+
+    private static string BackgroundPath(string id)
+        => Path.Combine(AppContext.BaseDirectory, "Assets", "backgrounds", $"messenger-bg-{id}.png");
+
+    private static IBrush? LoadBackgroundBrush(string id, int blurAmount = 0, bool fill = true)
+    {
+        if (string.IsNullOrWhiteSpace(id)) return null;
+        blurAmount = Math.Clamp(blurAmount, 0, 40);
+        string key = $"{id}|{blurAmount}|{(fill ? "fill" : "fit")}";
+        try
+        {
+            if (BackgroundBrushCache.TryGetValue(key, out IBrush? cached)) return cached;
+            string path = BackgroundPath(id);
+            if (!File.Exists(path)) return null;
+            Bitmap bitmap = blurAmount > 0
+                ? BlurBitmap(path, blurAmount) ?? new Bitmap(path)
+                : new Bitmap(path);
+            IBrush brush = new ImageBrush(bitmap)
+            {
+                Stretch = fill ? Stretch.UniformToFill : Stretch.Uniform
+            };
+            if (BackgroundBrushCache.Count > 10) BackgroundBrushCache.Clear();
+            BackgroundBrushCache[key] = brush;
+            return brush;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Pre-blurs the wallpaper once so the brush stays cheap to paint.</summary>
+    private static Bitmap? BlurBitmap(string path, float sigma)
+    {
+        try
+        {
+            using SKBitmap? source = SKBitmap.Decode(path);
+            if (source is null) return null;
+            var info = new SKImageInfo(source.Width, source.Height, SKColorType.Bgra8888, SKAlphaType.Premul);
+            using SKSurface? surface = SKSurface.Create(info);
+            if (surface is null) return null;
+            SKCanvas canvas = surface.Canvas;
+            canvas.Clear(SKColors.Black);
+            // Slight overscan hides the soft transparent edge produced by the blur.
+            canvas.Scale(1.12f, 1.12f, source.Width / 2f, source.Height / 2f);
+            using var paint = new SKPaint { ImageFilter = SKImageFilter.CreateBlur(sigma, sigma) };
+            canvas.DrawBitmap(source, 0, 0, paint);
+            using SKImage? image = surface.Snapshot();
+            using SKData? data = image.Encode(SKEncodedImageFormat.Png, 92);
+            if (data is null) return null;
+            using var stream = new MemoryStream(data.ToArray());
+            return new Bitmap(stream);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public IReadOnlyList<ChatBackgroundOption> ChatBackgroundOptions { get; } = new[]
+    {
+        new ChatBackgroundOption("None", "None", null),
+        new ChatBackgroundOption("black", "Black", LoadBackgroundBrush("black")),
+        new ChatBackgroundOption("black-gradient", "Black gradient", LoadBackgroundBrush("black-gradient")),
+        new ChatBackgroundOption("white", "White", LoadBackgroundBrush("white")),
+        new ChatBackgroundOption("white-gradient", "White gradient", LoadBackgroundBrush("white-gradient")),
+    };
+
     private IBrush? _chatBackgroundBrush;
     private bool _chatBackgroundLoaded;
+    private readonly DispatcherTimer _chatBackgroundBlurTimer = new() { Interval = TimeSpan.FromMilliseconds(180) };
+
+    public TranslateTransform ChatBackgroundTransform { get; } = new();
 
     public string ChatBackground
     {
@@ -671,9 +884,92 @@ public sealed class MainViewModel : INotifyPropertyChanged
             _settings.ChatBackground = v;
             AppSettingsStore.Save(_settings);
             _chatBackgroundLoaded = false;
+            SyncBackgroundSelection();
             OnPropertyChanged();
             OnPropertyChanged(nameof(ChatBackgroundBrush));
+            OnPropertyChanged(nameof(HasChatBackground));
         }
+    }
+
+    public bool HasChatBackground => !string.IsNullOrWhiteSpace(_settings.ChatBackground);
+
+    private void SyncBackgroundSelection()
+    {
+        string current = _settings.ChatBackground;
+        foreach (ChatBackgroundOption option in ChatBackgroundOptions)
+        {
+            string id = option.Id == "None" ? string.Empty : option.Id;
+            option.IsSelected = string.Equals(id, current, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    public double ChatBackgroundDim
+    {
+        get => _settings.ChatBackgroundDim;
+        set
+        {
+            double v = Math.Clamp(value, 0, 0.8);
+            if (Math.Abs(v - _settings.ChatBackgroundDim) < 0.001) return;
+            _settings.ChatBackgroundDim = v;
+            AppSettingsStore.Save(_settings);
+            OnPropertyChanged();
+        }
+    }
+
+    public bool ChatBackgroundBlur
+    {
+        get => _settings.ChatBackgroundBlurAmount > 0;
+        set
+        {
+            int amount = value ? Math.Max(18, _settings.ChatBackgroundBlurAmount) : 0;
+            if (amount == _settings.ChatBackgroundBlurAmount) return;
+            _settings.ChatBackgroundBlurAmount = amount;
+            AppSettingsStore.Save(_settings);
+            _chatBackgroundBlurTimer.Stop();
+            _chatBackgroundBlurTimer.Start();
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(ChatBackgroundBlurAmount));
+        }
+    }
+
+    public int ChatBackgroundBlurAmount
+    {
+        get => Math.Clamp(_settings.ChatBackgroundBlurAmount, 0, 40);
+        set
+        {
+            int amount = Math.Clamp(value, 0, 40);
+            if (amount == _settings.ChatBackgroundBlurAmount) return;
+            _settings.ChatBackgroundBlurAmount = amount;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(ChatBackgroundBlur));
+            // Re-blurring the wallpaper is expensive: debounce it so dragging the
+            // slider stays smooth, and persist once the dragging settles.
+            _chatBackgroundBlurTimer.Stop();
+            _chatBackgroundBlurTimer.Start();
+        }
+    }
+
+    public bool ChatBackgroundMotion
+    {
+        get => _settings.ChatBackgroundMotion;
+        set
+        {
+            if (_settings.ChatBackgroundMotion == value) return;
+            _settings.ChatBackgroundMotion = value;
+            AppSettingsStore.Save(_settings);
+            if (!value)
+            {
+                ChatBackgroundTransform.X = 0;
+                ChatBackgroundTransform.Y = 0;
+            }
+            OnPropertyChanged();
+        }
+    }
+
+    private void ReloadChatBackground()
+    {
+        _chatBackgroundLoaded = false;
+        OnPropertyChanged(nameof(ChatBackgroundBrush));
     }
 
     public IBrush? ChatBackgroundBrush
@@ -685,16 +981,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
             _chatBackgroundBrush = null;
             string name = _settings.ChatBackground;
             if (string.IsNullOrWhiteSpace(name)) return null;
-            try
-            {
-                string path = Path.Combine(AppContext.BaseDirectory, "Assets", "backgrounds", $"messenger-bg-{name}.png");
-                if (File.Exists(path))
-                    _chatBackgroundBrush = new ImageBrush(new Bitmap(path)) { Stretch = Stretch.UniformToFill };
-            }
-            catch
-            {
-                // Missing or unreadable preset: fall back to the plain theme background.
-            }
+            _chatBackgroundBrush = LoadBackgroundBrush(name, _settings.ChatBackgroundBlurAmount, fill: true);
             return _chatBackgroundBrush;
         }
     }
@@ -715,6 +1002,55 @@ public sealed class MainViewModel : INotifyPropertyChanged
     {
         get => _settings.NativeNotifications;
         set { _settings.NativeNotifications = value; AppSettingsStore.Save(_settings); OnPropertyChanged(); }
+    }
+
+    /// <summary>Own bottom-right toast cards (the native style).</summary>
+    public bool NotificationIsNative
+    {
+        get => !string.Equals(_settings.NotificationStyle, "System", StringComparison.OrdinalIgnoreCase);
+        set
+        {
+            _settings.NotificationStyle = value ? "Native" : "System";
+            AppSettingsStore.Save(_settings);
+            NotificationService.Style = _settings.NotificationStyle;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(NotificationIsSystem));
+        }
+    }
+
+    /// <summary>Windows system notifications.</summary>
+    public bool NotificationIsSystem
+    {
+        get => string.Equals(_settings.NotificationStyle, "System", StringComparison.OrdinalIgnoreCase);
+        set
+        {
+            _settings.NotificationStyle = value ? "System" : "Native";
+            AppSettingsStore.Save(_settings);
+            NotificationService.Style = _settings.NotificationStyle;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(NotificationIsNative));
+        }
+    }
+
+    public int[] NotificationLimitOptions { get; } = { 1, 2, 3, 4, 5 };
+
+    public int SelectedNotificationLimit
+    {
+        get => Math.Clamp(_settings.MaxVisibleNotifications, 1, 5);
+        set
+        {
+            _settings.MaxVisibleNotifications = Math.Clamp(value, 1, 5);
+            AppSettingsStore.Save(_settings);
+            NotificationService.MaxVisible = _settings.MaxVisibleNotifications;
+            OnPropertyChanged();
+        }
+    }
+
+    /// <summary>When on, toast bodies show "Text" instead of the message content.</summary>
+    public bool HideMessageTextInNotifications
+    {
+        get => _settings.HideMessageTextInNotifications;
+        set { _settings.HideMessageTextInNotifications = value; AppSettingsStore.Save(_settings); OnPropertyChanged(); }
     }
 
     public bool ExperimentalTyping
@@ -792,6 +1128,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         {
             if (SetProperty(ref _selectedChat, value))
             {
+                CloseMessageMenu();
                 HasChat = value is not null;
                 ShowEmptyState = value is null;
                 UpdateThreadInfo();
@@ -897,8 +1234,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
         catch { }
         _voiceAssetServer?.Dispose();
         _voiceAssetServer = null;
-        _mediaAssetServer?.Dispose();
-        _mediaAssetServer = null;
+        _videoPlayer?.Dispose();
+        _videoPlayer = null;
         _calls?.Dispose();
         AppLog.Added -= OnAppLogAdded;
         CacheService.InMemoryCleanup = null;
@@ -937,6 +1274,9 @@ public sealed class MainViewModel : INotifyPropertyChanged
         OnPropertyChanged(nameof(HasFavorites));
 
         ApplyChatFilter();
+        OnPropertyChanged(nameof(HasAnyChats));
+        OnPropertyChanged(nameof(EmptyStateTitle));
+        OnPropertyChanged(nameof(EmptyStateText));
 
         ChatSummary? selected = _allChats.FirstOrDefault(c =>
             c.Id == (selectChatId ?? previousId));
@@ -1289,7 +1629,11 @@ public sealed class MainViewModel : INotifyPropertyChanged
             if (!string.IsNullOrWhiteSpace(senderAvatar))
                 _ = LoadSenderAvatarAsync(vm, ResolveMediaUrl(senderAvatar));
             if (!message.IsVoice && message.ParseMedia() is MediaPayload media && IsMediaKind(media.Kind))
-                _ = LoadMessageThumbnailAsync(vm, ResolveMediaUrl(media.Url));
+            {
+                _ = LoadMessageThumbnailAsync(vm, ResolveMediaUrl(media.Url), video: vm.IsVideo);
+                if (vm.IsVideo) _ = LoadInlineVideoAsync(vm, ResolveMediaUrl(media.Url), media.FileName);
+            }
+            RequestLinkPreview(vm);
         }
         // Applied after layout, otherwise ScrollToEnd clamps against the old Extent.
         if (wasNearEnd) _window.ScrollToMessagesEnd();
@@ -1303,11 +1647,29 @@ public sealed class MainViewModel : INotifyPropertyChanged
         return await _images.LoadAsync(url, maxDimension);
     }
 
-    private async Task LoadMessageThumbnailAsync(MessageViewModel target, string url)
+    /// <summary>Downloads the video into the local cache for the inline native preview.
+    /// LibVLC reads the local file directly; null until the download is ready.</summary>
+    private async Task LoadInlineVideoAsync(MessageViewModel target, string url, string fileName)
     {
         try
         {
-            Bitmap? bitmap = await LoadBitmapFromUrlAsync(url, 640);
+            string local = _images.TryGetCachedFilePath(url, fileName)
+                ?? await _images.DownloadToFileAsync(url, fileName).ConfigureAwait(true);
+            await Dispatcher.UIThread.InvokeAsync(() => target.InlineVideoUrl = local);
+        }
+        catch
+        {
+            // The inline player stays on its poster fallback.
+        }
+    }
+
+    private async Task LoadMessageThumbnailAsync(MessageViewModel target, string url, bool video = false)
+    {
+        try
+        {
+            Bitmap? bitmap = video
+                ? await _window.GetVideoPosterAsync(url)
+                : await LoadBitmapFromUrlAsync(url, 640);
             if (bitmap is not null)
             {
                 target.SetThumbnail(bitmap);
@@ -1352,10 +1714,12 @@ public sealed class MainViewModel : INotifyPropertyChanged
             ? "Saved messages"
             : chat.PeerTyping ? "typing…" : chat.PeerOnline ? "online" : PresenceText(chat.PeerLastSeenAt);
 
-        PeerInitial = InitialFor(chat.Title);
+        PeerInitial = chat.IsFavorites ? string.Empty : InitialFor(chat.Title);
         PeerName = chat.Title;
         PeerHandle = string.IsNullOrWhiteSpace(chat.Username) ? string.Empty : "@" + chat.Username;
-        PeerBio = string.Empty;
+        PeerBio = chat.IsFavorites
+            ? "This is your Favorites. Save messages, links and photos here so you can find them later. Only you can see this chat."
+            : string.Empty;
         PeerPresence = chat.PeerTyping ? "typing…" : PresenceText(chat.PeerLastSeenAt);
         UpdateCallButtonState();
 
@@ -1398,6 +1762,29 @@ public sealed class MainViewModel : INotifyPropertyChanged
         if (!string.Equals(previous.Sender.Id, current.Sender.Id, StringComparison.Ordinal)) return false;
         if (previous.CreatedAt.ToLocalTime().Date != current.CreatedAt.ToLocalTime().Date) return false;
         return Math.Abs((current.CreatedAt - previous.CreatedAt).TotalMinutes) <= 3;
+    }
+
+    private async Task OpenChatFromNotificationAsync(string chatId)
+    {
+        try
+        {
+            if (_window.WindowState == WindowState.Minimized)
+                _window.WindowState = WindowState.Normal;
+            _window.Show();
+            _window.Activate();
+            ChatViewModel? chat = FindChatViewModel(chatId);
+            if (chat is null)
+            {
+                await RefreshChatsAsync(selectFirst: false, selectChatId: chatId);
+                chat = FindChatViewModel(chatId);
+            }
+            if (chat is not null)
+                SelectedChat = chat;
+        }
+        catch
+        {
+            // Opening a chat from a toast must never crash the client.
+        }
     }
 
     private async Task OpenFavoritesAsync()
@@ -1477,6 +1864,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
             // RenderMessages() re-evaluates "near end" from a scroll offset that may
             // not have settled yet, so force the final position explicitly.
             _window.ScrollToMessagesEnd();
+            SoundService.Play(AppSound.Send);
             StatusText = "Sent.";
         }
         catch (Exception ex)
@@ -1571,6 +1959,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     private void SetReplyTarget(ChatMessage message)
     {
+        CloseMessageMenu();
         if (message.Id.StartsWith("local:", StringComparison.Ordinal)) return;
         _replyingTo = message;
         _editingMessage = null;
@@ -1582,6 +1971,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     private void BeginEdit(ChatMessage message)
     {
+        CloseMessageMenu();
         if (message.Id.StartsWith("local:", StringComparison.Ordinal) || message.IsVoice || message.ParsePoll() is not null)
             return;
         _editingMessage = message;
@@ -2368,10 +2758,11 @@ public sealed class MainViewModel : INotifyPropertyChanged
                 PreviewVolume = 1;
                 PreviewSpeedText = "1×";
                 _previewDurationSeconds = 0;
-                // WebView2 uses the system proxy, which may not reach the chat server's
-                // public address, and blocks file:// media from a file:// page. Serve the
-                // cached file from loopback instead (also in the proxy bypass list).
-                _window.ShowMediaPlayer((await GetMediaLoopbackUrlAsync(localPath)).ToString());
+                // Native LibVLC playback from the cached local file.
+                NativeVideoPlayer player = EnsureVideoPlayer();
+                player.SetVolumePercent(PreviewVolume * 100);
+                player.Play(localPath);
+                PreviewIsPlaying = player.IsPlaying;
             }
             else
             {
@@ -2408,7 +2799,11 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     private void CloseMediaPreview()
     {
-        if (PreviewIsVideo) _window.HideMediaPlayer();
+        if (PreviewIsVideo)
+        {
+            _videoPlayer?.Stop();
+            PreviewIsPlaying = false;
+        }
         IsMediaPreviewOpen = false;
         PreviewBitmap = null;
         _previewLoadFailed = false;
@@ -2486,37 +2881,48 @@ public sealed class MainViewModel : INotifyPropertyChanged
         }
     }
 
-    private async Task<Uri> GetMediaLoopbackUrlAsync(string localPath)
+    /// <summary>Creates the LibVLC player on first use and keeps its surface bound.</summary>
+    private NativeVideoPlayer EnsureVideoPlayer()
     {
-        _mediaAssetServer ??= new LoopbackMediaServer();
-        await _mediaAssetServer.StartAsync();
-        MediaPlayerPageUri = _mediaAssetServer.PlayerUri.ToString();
-        return _mediaAssetServer.Serve(localPath);
+        if (_videoPlayer is not null) return _videoPlayer;
+        _videoPlayer = new NativeVideoPlayer();
+        _videoPlayer.Loop = _previewLoopEnabled;
+        _videoPlayer.PlayStateChanged += isPlaying => PreviewIsPlaying = isPlaying;
+        _videoPlayer.DurationSecondsChanged += seconds =>
+        {
+            _previewDurationSeconds = seconds;
+            PreviewDurationText = FormatDuration((int)seconds);
+        };
+        // VLC's TimeChanged fires at second granularity; a fast UI timer reads the
+        // millisecond position so the seek slider moves smoothly instead of jumping.
+        _seekTimer ??= new DispatcherTimer(TimeSpan.FromMilliseconds(80), DispatcherPriority.Background,
+            (_, _) =>
+            {
+                if (_videoPlayer is null || _previewDurationSeconds <= 0) return;
+                if (!_videoPlayer.IsPlaying) return;
+                double fraction = Math.Clamp(_videoPlayer.CurrentTimeMs / (_previewDurationSeconds * 1000.0), 0, 1);
+                _previewSeekValue = fraction * 1000;
+                OnPropertyChanged(nameof(PreviewSeekValue));
+                PreviewPositionText = FormatDuration((int)Math.Round(fraction * _previewDurationSeconds));
+            });
+        OnPropertyChanged(nameof(PreviewPlayer));
+        return _videoPlayer;
     }
 
-    private void MediaScript(string script)
-        => _window.RunMediaPlayerScript(script);
-
-    private void SeekMedia(object? parameter)
+    private void ToggleVideoPlay()
     {
-        double value = parameter is double d ? d
-            : double.TryParse(parameter?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed)
-                ? parsed : 0;
-        value = Math.Clamp(value, 0, 1000);
-        PreviewSeekValue = value;
-        if (_previewDurationSeconds > 0)
-            PreviewPositionText = FormatDuration((int)Math.Round(value / 1000.0 * _previewDurationSeconds));
-        double ratio = value / 1000.0;
-        MediaScript($"window.gopingPlayer.seek({ratio.ToString("R", CultureInfo.InvariantCulture)});");
+        if (_videoPlayer is null) return;
+        _videoPlayer.TogglePlay();
+        PreviewIsPlaying = _videoPlayer.IsPlaying;
     }
 
-    private void SetMediaVolume(object? parameter)
+    /// <summary>Speed button in the player's right-click menu.</summary>
+    public void SetVideoSpeed(object? parameter)
     {
-        double value = parameter is double d ? d
-            : double.TryParse(parameter?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed)
-                ? parsed : 1;
-        PreviewVolume = value;
-        MediaScript($"window.gopingPlayer.setVolume({PreviewVolume.ToString("R", CultureInfo.InvariantCulture)});");
+        if (!double.TryParse(parameter?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double speed))
+            return;
+        PreviewSpeedText = speed.ToString(CultureInfo.InvariantCulture) + "×";
+        _videoPlayer?.SetRate((float)speed);
     }
 
     private void CycleMediaSpeed()
@@ -2528,47 +2934,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         int index = Array.FindIndex(speeds, s => Math.Abs(s - current) < 0.01);
         double next = speeds[(index + 1) % speeds.Length];
         PreviewSpeedText = next.ToString(CultureInfo.InvariantCulture) + "×";
-        MediaScript($"window.gopingPlayer.setSpeed({next.ToString("R", CultureInfo.InvariantCulture)});");
-    }
-
-    /// <summary>Receives WebView player events posted by Assets/media/player.html.</summary>
-    public void HandleMediaPlayerMessage(string body)
-    {
-        try
-        {
-            using JsonDocument document = JsonDocument.Parse(body);
-            JsonElement root = document.RootElement;
-            string channel = ReadString(root, "channel") ?? string.Empty;
-            JsonElement valueNode = root.TryGetProperty("value", out JsonElement found) ? found : default;
-            switch (channel)
-            {
-                case "time":
-                    if (valueNode.TryGetDouble(out double position))
-                    {
-                        PreviewPositionText = FormatDuration((int)Math.Round(position));
-                        if (_previewDurationSeconds > 0)
-                            PreviewSeekValue = Math.Clamp(position / _previewDurationSeconds * 1000, 0, 1000);
-                    }
-                    break;
-                case "duration":
-                    if (valueNode.TryGetDouble(out double duration) && duration > 0)
-                    {
-                        _previewDurationSeconds = duration;
-                        PreviewDurationText = FormatDuration((int)Math.Round(duration));
-                    }
-                    break;
-                case "play":
-                case "pause":
-                case "ready":
-                    break;
-                case "error":
-                    StatusText = "Video playback error: " + (valueNode.ValueKind == JsonValueKind.String
-                        ? valueNode.GetString() ?? "unknown error"
-                        : "unknown error");
-                    break;
-            }
-        }
-        catch (JsonException) { }
+        _videoPlayer?.SetRate((float)next);
     }
 
     // ---------- Polls, pinning, forwarding, deleting ----------
@@ -2589,6 +2955,118 @@ public sealed class MainViewModel : INotifyPropertyChanged
         }
     }
 
+    public MessageViewModel? MessageMenuTarget => _messageMenuTarget;
+    public bool IsMessageMenuOpen => _messageMenuTarget is not null;
+    public double MessageMenuX => _messageMenuX;
+    public double MessageMenuY => _messageMenuY;
+    public bool HasForwardTargets => ForwardTargets.Count > 0;
+    public bool IsMessageMenuMain => _messageMenuView == "main";
+    public bool IsMessageMenuDelete => _messageMenuView == "delete";
+    public bool IsMessageMenuPin => _messageMenuView == "pin";
+    public bool IsMessageMenuForward => _messageMenuView == "forward";
+    public string MessageMenuHeader => _messageMenuView switch
+    {
+        "delete" => "DELETE MESSAGE",
+        "pin" => "PIN MESSAGE",
+        "forward" => "FORWARD MESSAGE",
+        _ => "MESSAGE ACTIONS",
+    };
+
+    // Matches the web client: the label depends on the message's current pin scope.
+    public string MessageMenuPinRemoveLabel =>
+        string.Equals(_messageMenuTarget?.Model.PinScope, "chat", StringComparison.Ordinal)
+            ? "Remove shared pin"
+            : "Remove my pin";
+
+    public void OpenMessageMenu(MessageViewModel target, double x, double y)
+    {
+        _messageMenuTarget = target;
+        _messageMenuView = "main";
+        _messageMenuX = x;
+        _messageMenuY = y;
+        OnPropertyChanged(nameof(MessageMenuTarget));
+        OnPropertyChanged(nameof(MessageMenuX));
+        OnPropertyChanged(nameof(MessageMenuY));
+        NotifyMessageMenuChanged();
+    }
+
+    public void CloseMessageMenu()
+    {
+        if (_messageMenuTarget is null) return;
+        _messageMenuTarget = null;
+        _messageMenuView = "main";
+        OnPropertyChanged(nameof(MessageMenuTarget));
+        NotifyMessageMenuChanged();
+    }
+
+    // ---- Player settings menu (same overlay pattern as the message menu) ----
+
+    private bool _isPlayerMenuOpen;
+    private double _playerMenuX;
+    private double _playerMenuY;
+
+    public bool IsPlayerMenuOpen { get => _isPlayerMenuOpen; set => SetProperty(ref _isPlayerMenuOpen, value); }
+    public double PlayerMenuX { get => _playerMenuX; set => SetProperty(ref _playerMenuX, value); }
+    public double PlayerMenuY { get => _playerMenuY; set => SetProperty(ref _playerMenuY, value); }
+
+    public void TestNotification()
+    {
+        SoundService.Play(AppSound.Notify);
+        NotificationService.ShowMessage("Test notification",
+            HideMessageTextInNotifications ? "Text" : "This is how new messages will look.");
+    }
+
+    private void NotifyMessageMenuChanged()
+    {
+        OnPropertyChanged(nameof(IsMessageMenuOpen));
+        OnPropertyChanged(nameof(HasForwardTargets));
+        OnPropertyChanged(nameof(IsMessageMenuMain));
+        OnPropertyChanged(nameof(IsMessageMenuDelete));
+        OnPropertyChanged(nameof(IsMessageMenuPin));
+        OnPropertyChanged(nameof(IsMessageMenuForward));
+        OnPropertyChanged(nameof(MessageMenuHeader));
+        OnPropertyChanged(nameof(MessageMenuPinRemoveLabel));
+    }
+
+    private void SetMessageMenuView(string? view)
+    {
+        if (_messageMenuTarget is null) return;
+        _messageMenuView = view is "delete" or "pin" or "forward" ? view : "main";
+        if (_messageMenuView == "forward")
+        {
+            _forwardingMessage = _messageMenuTarget.Model;
+            ForwardTargets.Clear();
+            foreach (ChatSummary chat in _allChats.Where(c => c.Id != _messageMenuTarget.Model.ChatId))
+                ForwardTargets.Add(new ForwardTargetViewModel(this, chat));
+        }
+        NotifyMessageMenuChanged();
+    }
+
+    private async Task MenuPinAsync(string? scope)
+    {
+        MessageViewModel? target = _messageMenuTarget;
+        if (target is null) return;
+        switch (scope)
+        {
+            case "me":
+                await PinAsync(target, pinned: true, scope: "me");
+                break;
+            case "chat":
+                await PinAsync(target, pinned: true, scope: "chat");
+                break;
+            case "remove":
+                await PinAsync(target, pinned: false, scope: target.Model.PinScope);
+                break;
+        }
+    }
+
+    private async Task MenuDeleteAsync(bool forEveryone)
+    {
+        MessageViewModel? target = _messageMenuTarget;
+        if (target is null) return;
+        await DeleteAsync(target, forEveryone);
+    }
+
     private void OpenForward(MessageViewModel target)
     {
         _forwardingMessage = target.Model;
@@ -2601,6 +3079,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     private async Task ForwardToAsync(ChatSummary target)
     {
+        CloseMessageMenu();
         ChatMessage? message = _forwardingMessage;
         IsForwardOpen = false;
         _forwardingMessage = null;
@@ -2621,6 +3100,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     private async Task PinAsync(MessageViewModel target, bool pinned, string? scope = null)
     {
+        CloseMessageMenu();
         ChatMessage message = target.Model;
         if (message.Id.StartsWith("local:", StringComparison.Ordinal)) return;
         scope ??= pinned ? "chat" : message.PinScope;
@@ -2640,8 +3120,9 @@ public sealed class MainViewModel : INotifyPropertyChanged
         }
     }
 
-    private async Task DeleteAsync(MessageViewModel target)
+    private async Task DeleteAsync(MessageViewModel target, bool? forEveryone = null)
     {
+        CloseMessageMenu();
         ChatMessage message = target.Model;
         if (message.Id.StartsWith("local:", StringComparison.Ordinal))
         {
@@ -2656,8 +3137,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
         }
         try
         {
-            bool forEveryone = message.Sender.Id == _user.Id;
-            await _api.DeleteMessageAsync(message.ChatId, message.Id, forEveryone);
+            bool everyone = forEveryone ?? message.Sender.Id == _user.Id;
+            await _api.DeleteMessageAsync(message.ChatId, message.Id, everyone);
             if (ReferenceEquals(_replyingTo, message) || ReferenceEquals(_editingMessage, message))
                 ClearComposer();
             _messageSignature = string.Empty;
@@ -2743,12 +3224,28 @@ public sealed class MainViewModel : INotifyPropertyChanged
                         {
                             PrunePendingDuplicates(new[] { created });
                             if (created.Sender.Id != _user.Id
-                                && eventChatId != SelectedChat?.Model.Id
-                                && _settings.ShowMessageNotifications
                                 && !created.IsCall)
                             {
-                                IncrementUnread(eventChatId);
-                                StatusText = SenderName(created) + ": " + Shorten(MessageDisplayText(created), 120);
+                                if (eventChatId == SelectedChat?.Model.Id)
+                                {
+                                    // Message in the open chat.
+                                    SoundService.Play(AppSound.Receive);
+                                }
+                                else if (_settings.ShowMessageNotifications
+                                    && !string.IsNullOrWhiteSpace(eventChatId))
+                                {
+                                    // Message elsewhere: notify sound together with a toast.
+                                    IncrementUnread(eventChatId);
+                                    StatusText = SenderName(created) + ": " + Shorten(MessageDisplayText(created), 120);
+                                    SoundService.Play(AppSound.Notify);
+                                    string toastBody = _settings.HideMessageTextInNotifications
+                                        ? "Text"
+                                        : Shorten(MessageDisplayText(created), 110);
+                                    NotificationService.ShowMessage(
+                                        SenderName(created),
+                                        string.IsNullOrWhiteSpace(toastBody) ? "New message" : toastBody,
+                                        new NotificationAction("Open", () => _ = OpenChatFromNotificationAsync(eventChatId)));
+                                }
                             }
                         }
                     }
@@ -2988,6 +3485,17 @@ public sealed class MainViewModel : INotifyPropertyChanged
         IsActiveCall = false;
         IsOutgoingCall = false;
         IsCallOverlayVisible = true;
+        SoundService.StartRingtone();
+        if (_settings.RaiseWindowOnIncomingCall)
+        {
+            try
+            {
+                _window.Show();
+                _window.WindowState = WindowState.Normal;
+                _window.Activate();
+            }
+            catch { }
+        }
         StatusText = "Incoming call from " + call.PeerName;
     }
 
@@ -3002,24 +3510,28 @@ public sealed class MainViewModel : INotifyPropertyChanged
                 IsIncomingCall = true;
                 IsActiveCall = false;
                 IsOutgoingCall = false;
+                SoundService.StartRingtone();
                 break;
             case global::GoPing.Services.CallStatus.Outgoing:
                 IsCallOverlayVisible = true;
                 IsIncomingCall = false;
                 IsActiveCall = false;
                 IsOutgoingCall = true;
+                SoundService.StopRingtone();
                 break;
             case global::GoPing.Services.CallStatus.Active:
                 IsCallOverlayVisible = true;
                 IsIncomingCall = false;
                 IsActiveCall = true;
                 IsOutgoingCall = false;
+                SoundService.StopRingtone();
                 _callConnectedAt ??= DateTime.UtcNow;
                 _callDurationTimer.Start();
                 break;
             case global::GoPing.Services.CallStatus.Idle:
             case global::GoPing.Services.CallStatus.Ended:
             case global::GoPing.Services.CallStatus.Busy:
+                SoundService.StopRingtone();
                 _callDurationTimer.Stop();
                 _callConnectedAt = null;
                 CallDuration = "0:00";
@@ -3326,6 +3838,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
             UserProfile updated = await _api.UploadAvatarAsync(path);
             _user = updated;
             OnPropertyChanged(nameof(User));
+            OnPropertyChanged(nameof(HasUploadedAvatar));
             await LoadMyAvatarAsync(refresh: true);
             ProfileNickname = _user.Nickname ?? ProfileNickname;
             ProfileUsername = _user.Username ?? ProfileUsername;
@@ -3406,6 +3919,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
             UserProfile updated = await _api.UpdateProfileAsync(nickname, username, bio);
             _user = updated;
             OnPropertyChanged(nameof(User));
+            OnPropertyChanged(nameof(HasUploadedAvatar));
             await LoadMyAvatarAsync();
             ProfileStatus = "Saved.";
             MyAvatarInitial = InitialFor(string.IsNullOrWhiteSpace(_user.Nickname) ? _user.Username : _user.Nickname);
@@ -3432,7 +3946,9 @@ public sealed class MainViewModel : INotifyPropertyChanged
             UserProfile updated = await _api.DeleteAvatarAsync();
             _user = updated;
             OnPropertyChanged(nameof(User));
-            MyAvatarBitmap = null;
+            OnPropertyChanged(nameof(HasUploadedAvatar));
+            // Deletion clears the uploaded file; reload the server-generated avatar right away.
+            await LoadMyAvatarAsync(refresh: true);
             ProfileStatus = "Avatar removed.";
         }
         catch (Exception ex)
@@ -3757,6 +4273,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
         ConsoleLines.Add(entry.Line);
     }
 
+    internal string ResolveMediaUrlForMessage(string url) => ResolveMediaUrl(url);
+
     private string ResolveMediaUrl(string url)
     {
         if (string.IsNullOrWhiteSpace(url)) return url;
@@ -3786,6 +4304,394 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
         return baseUri.GetLeftPart(UriPartial.Authority)
             + (value.StartsWith('/') ? value : "/" + value);
+    }
+
+    // ---------- Mentions and link previews ----------
+
+    [GeneratedRegex(@"(?<url>https?://[^\s<>""']+)|(?<bareurl>(?<=^|\s)www\.[^\s<>""']+)|(?<mention>(?<=^|\s)@[A-Za-z0-9_]{2,32})")]
+    private static partial Regex LinkOrMentionRegex();
+
+    internal static IReadOnlyList<MessageSegment> BuildTextSegments(string? text)
+    {
+        List<MessageSegment> segments = new();
+        if (string.IsNullOrEmpty(text)) return segments;
+        int last = 0;
+        foreach (Match match in LinkOrMentionRegex().Matches(text))
+        {
+            if (match.Index > last)
+                segments.Add(new MessageSegment("plain", text[last..match.Index], string.Empty));
+            if (match.Groups["url"].Success || match.Groups["bareurl"].Success)
+                segments.Add(new MessageSegment("link", match.Value, match.Value));
+            else
+                segments.Add(new MessageSegment("mention", match.Value, match.Value[1..]));
+            last = match.Index + match.Length;
+        }
+        if (last < text.Length)
+            segments.Add(new MessageSegment("plain", text[last..], string.Empty));
+        return segments;
+    }
+
+    private static string? FirstLink(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        foreach (Match match in LinkOrMentionRegex().Matches(text))
+        {
+            if (match.Groups["url"].Success || match.Groups["bareurl"].Success)
+                return NormalizeLinkUrl(match.Value);
+        }
+        return null;
+    }
+
+    /// <summary>Scheme-less links (www.example.com/…) get https:// so they can be
+    /// fetched for previews and opened in a browser.</summary>
+    private static string NormalizeLinkUrl(string url) =>
+        url.StartsWith("www.", StringComparison.OrdinalIgnoreCase) ? "https://" + url : url;
+
+    private void OpenExternalLink(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return;
+        url = NormalizeLinkUrl(url);
+        if (!Uri.TryCreate(url, UriKind.Absolute, out Uri? uri)
+            || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)) return;
+        try
+        {
+            Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            StatusText = "Could not open link: " + ex.Message;
+        }
+    }
+
+    private async Task OpenMentionProfileAsync(string? username)
+    {
+        if (string.IsNullOrWhiteSpace(username)) return;
+        try
+        {
+            ChatSummary? chat = _allChats.FirstOrDefault(c =>
+                string.Equals(c.Username, username, StringComparison.OrdinalIgnoreCase));
+            if (chat is null)
+            {
+                chat = await _api.CreateChatAsync(username);
+                await RefreshChatsAsync(selectFirst: false);
+                chat = _allChats.FirstOrDefault(c =>
+                    string.Equals(c.Username, username, StringComparison.OrdinalIgnoreCase));
+            }
+            if (chat is null) return;
+            ChatViewModel? viewModel = FindChatViewModel(chat.Id);
+            if (viewModel is null) return;
+            SelectedChat = viewModel;
+            await LoadMessagesAsync(chat.Id);
+            if (!IsPeerPanelVisible) TogglePeerPanel();
+        }
+        catch (Exception ex)
+        {
+            StatusText = "Profile @\"" + username + "\": " + ex.Message;
+        }
+    }
+
+    private static readonly HttpClient LinkPreviewClient = CreateLinkPreviewClient(useProxy: false);
+    private static readonly HttpClient LinkPreviewProxyClient = CreateLinkPreviewClient(useProxy: true);
+    private static bool? _localProxyAvailable;
+    private readonly ConcurrentDictionary<string, Task<LinkPreviewInfo?>> _linkPreviewTasks = new();
+
+    private static HttpClient CreateLinkPreviewClient(bool useProxy)
+    {
+        SocketsHttpHandler handler = new() { AutomaticDecompression = DecompressionMethods.All };
+        if (useProxy)
+        {
+            // Common local proxy port (v2rayN/clash HTTP inbound); only used when
+            // a direct fetch fails and that port is actually listening.
+            handler.Proxy = new WebProxy("http://127.0.0.1:10809");
+            handler.ConnectTimeout = TimeSpan.FromSeconds(5);
+        }
+        HttpClient client = new(handler)
+        {
+            Timeout = TimeSpan.FromSeconds(6),
+        };
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("GoPingMessenger/1.2 (+link-preview)");
+        return client;
+    }
+
+    /// <summary>True once a local HTTP proxy on 127.0.0.1:10809 answered; cached.</summary>
+    private static bool IsLocalProxyAvailable()
+    {
+        if (_localProxyAvailable.HasValue) return _localProxyAvailable.Value;
+        bool available = false;
+        try
+        {
+            using var probe = new System.Net.Sockets.TcpClient();
+            Task connect = probe.ConnectAsync("127.0.0.1", 10809);
+            if (connect.Wait(TimeSpan.FromMilliseconds(300)) && probe.Connected) available = true;
+            probe.Close();
+        }
+        catch
+        {
+            available = false;
+        }
+        _localProxyAvailable = available;
+        return available;
+    }
+
+    internal void RequestLinkPreview(MessageViewModel target)
+    {
+        if (!target.ShowText || target.HasLinkPreview || target.LinkPreviewLoading) return;
+        string? url = FirstLink(target.Model.Text);
+        if (url is null) return;
+        target.LinkPreviewLoading = true;
+        _ = LoadLinkPreviewAsync(target, url);
+    }
+
+    private async Task LoadLinkPreviewAsync(MessageViewModel target, string url)
+    {
+        try
+        {
+            // One fetch per URL, shared by all message view models that re-render.
+            Task<LinkPreviewInfo?> task = _linkPreviewTasks.GetOrAdd(
+                url, static u => Task.Run(() => FetchLinkPreviewAsync(u)));
+            LinkPreviewInfo? info = await task;
+            // The text may hold the scheme-less form (www.example.com/…) while the
+            // fetch used the normalized https:// URL, so accept either spelling.
+            string raw = url.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ? url[8..] : url;
+            if (info is not null && (target.Model.Text.Contains(url, StringComparison.Ordinal)
+                || target.Model.Text.Contains(raw, StringComparison.Ordinal)))
+                target.SetLinkPreview(info);
+        }
+        catch
+        {
+            // A preview is best-effort: never surface fetch failures to the user.
+        }
+    }
+
+    private static async Task<LinkPreviewInfo?> FetchLinkPreviewAsync(string url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out Uri? uri)
+            || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)) return null;
+
+        // YouTube serves an empty shell page to non-browser clients (no
+        // videoDetails, "<title> - YouTube"), so metadata comes from the oEmbed
+        // API instead, which also confirms the video actually exists.
+        if (YouTubeVideoId(url) is string videoId)
+        {
+            LinkPreviewInfo? oembed = await TryYouTubeOEmbed(url, videoId);
+            if (oembed is not null) return oembed;
+        }
+
+        string html = string.Empty;
+        try
+        {
+            html = await FetchHtmlAsync(LinkPreviewClient, uri);
+        }
+        catch
+        {
+            // Direct internet is commonly unreachable (local VPN proxy setups).
+        }
+
+        if (!TryExtractPreviewTitle(html, out string title))
+        {
+            // Direct fetch failed or returned a page without metadata (consent
+            // walls, bot blocking) — retry once through the local HTTP proxy.
+            if (!IsLocalProxyAvailable()) return null;
+            try
+            {
+                html = await FetchHtmlAsync(LinkPreviewProxyClient, uri);
+            }
+            catch
+            {
+                return null;
+            }
+            if (!TryExtractPreviewTitle(html, out title)) return null;
+        }
+
+        string host = uri.Host.StartsWith("www.", StringComparison.Ordinal) ? uri.Host[4..] : uri.Host;
+        string? thumbnail = ExtractHtmlMeta(html, "og:image");
+        return new LinkPreviewInfo(url, host, title, thumbnail);
+    }
+
+    /// <summary>Fetches title/thumbnail for a YouTube video through the oEmbed API;
+    /// returns null when the video is unavailable (oEmbed answers 404).</summary>
+    private static async Task<LinkPreviewInfo?> TryYouTubeOEmbed(string url, string videoId)
+    {
+        string oembedUrl = "https://www.youtube.com/oembed?url=" +
+            Uri.EscapeDataString("https://www.youtube.com/watch?v=" + videoId) + "&format=json";
+        foreach (HttpClient client in new[] { LinkPreviewClient, LinkPreviewProxyClient })
+        {
+            try
+            {
+                using CancellationTokenSource cts = new(TimeSpan.FromSeconds(6));
+                using HttpResponseMessage response = await client.GetAsync(oembedUrl, cts.Token);
+                if (!response.IsSuccessStatusCode) continue;
+                string json = await response.Content.ReadAsStringAsync(cts.Token);
+                Match title = Regex.Match(json, "\"title\":\"(.*?)\"", RegexOptions.Singleline);
+                if (!title.Success) continue;
+                string value = Regex.Unescape(title.Groups[1].Value).Trim();
+                if (string.IsNullOrWhiteSpace(value)) continue;
+                if (value.Length > 160) value = value[..157] + "…";
+                return new LinkPreviewInfo(url, "youtube.com", value,
+                    // maxresdefault is the true 16:9 thumbnail; the loader falls
+                    // back to smaller sizes when a video has no high-res one.
+                    $"https://i.ytimg.com/vi/{videoId}/maxresdefault.jpg");
+            }
+            catch
+            {
+                // Try the next client (direct, then local proxy).
+            }
+        }
+        return null;
+    }
+
+    private static bool TryExtractPreviewTitle(string html, out string title)
+    {
+        title = string.Empty;
+        string? raw = ExtractHtmlMeta(html, "og:title")
+            ?? ExtractHtmlMeta(html, "title")
+            ?? ExtractYouTubeTitle(html)
+            ?? ExtractHtmlTitle(html);
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        raw = WebUtility.HtmlDecode(raw).Trim();
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        // YouTube serves "<title> - YouTube" when it hides the real title.
+        if (raw.EndsWith(" - YouTube", StringComparison.OrdinalIgnoreCase))
+            raw = raw[..^" - YouTube".Length].Trim();
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        if (raw.Length > 160) raw = raw[..157] + "…";
+        title = raw;
+        return true;
+    }
+
+    /// <summary>Extracts the video id from youtube.com/watch?v=… and youtu.be/… links.</summary>
+    private static string? YouTubeVideoId(string url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out Uri? uri)) return null;
+        if (uri.Host.Equals("youtu.be", StringComparison.OrdinalIgnoreCase))
+            return uri.AbsolutePath.Length > 1 ? uri.AbsolutePath[1..].Split('/')[0] : null;
+        if (!uri.Host.EndsWith("youtube.com", StringComparison.OrdinalIgnoreCase)) return null;
+        foreach (string pair in uri.Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            string[] keyValue = pair.Split('=', 2);
+            if (keyValue.Length == 2 && keyValue[0] == "v" && keyValue[1].Length > 0) return keyValue[1];
+        }
+        return null;
+    }
+
+    /// <summary>Downloads the link preview thumbnail image; direct first, then the
+    /// local proxy fallback (image CDNs are unreachable directly on VPN setups).</summary>
+    internal async Task LoadLinkThumbnailAsync(MessageViewModel target, string url)
+    {
+        try
+        {
+            byte[]? bytes = await Task.Run(async () =>
+            {
+                // YouTube high-res thumbnails may not exist for every video —
+                // fall back through smaller 16:9 sizes instead of 4:3 letterboxed.
+                List<string> candidates = new();
+                Match ytThumb = Regex.Match(url, @"^(https://i\.ytimg\.com/vi/[^/]+/)maxresdefault\.jpg$");
+                if (ytThumb.Success)
+                {
+                    candidates.Add(ytThumb.Groups[1].Value + "mqdefault.jpg");
+                    candidates.Add(ytThumb.Groups[1].Value + "hqdefault.jpg");
+                }
+                candidates.Add(url);
+
+                // 404 (unavailable video) still serves a gray placeholder body,
+                // so require a success status before using the bytes.
+                foreach (HttpClient client in new[] { LinkPreviewClient, LinkPreviewProxyClient })
+                {
+                    foreach (string candidate in candidates)
+                    {
+                        try
+                        {
+                            using HttpResponseMessage response = await client.GetAsync(candidate);
+                            if (response.IsSuccessStatusCode)
+                                return await response.Content.ReadAsByteArrayAsync();
+                        }
+                        catch
+                        {
+                            // Try the next candidate / client.
+                        }
+                    }
+                }
+                return null;
+            });
+            if (bytes is null || bytes.Length == 0) return;
+            Bitmap bitmap;
+            using (MemoryStream stream = new(bytes))
+                bitmap = new Bitmap(stream);
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (string.Equals(target.LinkPreview?.ThumbnailUrl, url, StringComparison.Ordinal))
+                    target.SetPreviewThumbnail(bitmap);
+            });
+        }
+        catch
+        {
+            // The card works without the image.
+        }
+    }
+
+    private static async Task<string> FetchHtmlAsync(HttpClient client, Uri uri)
+    {
+        // HttpClient.Timeout stops once the response headers arrive (we use
+        // ResponseHeadersRead); bound the body read as well so a stalled server
+        // cannot hang the preview fetch.
+        using CancellationTokenSource cts = new(TimeSpan.FromSeconds(8));
+        using HttpResponseMessage response = await client.GetAsync(
+            uri, HttpCompletionOption.ResponseHeadersRead, cts.Token);
+        if (!response.IsSuccessStatusCode) return string.Empty;
+        string? mediaType = response.Content.Headers.ContentType?.MediaType;
+        if (mediaType is null || !mediaType.StartsWith("text/html", StringComparison.OrdinalIgnoreCase)) return string.Empty;
+
+        // Enough bytes for <head> metadata and YouTube's videoDetails block, which
+        // sits ~1.4 MB into the page; large pages are abandoned early.
+        const int maxBytes = 2 * 1024 * 1024;
+        byte[] buffer = new byte[maxBytes];
+        int total = 0;
+        await using Stream stream = await response.Content.ReadAsStreamAsync();
+        while (total < maxBytes)
+        {
+            int read = await stream.ReadAsync(buffer.AsMemory(total, maxBytes - total), cts.Token);
+            if (read == 0) break;
+            total += read;
+        }
+        return Encoding.UTF8.GetString(buffer, 0, total);
+    }
+
+    /// <summary>YouTube hides og:title from bots; the page JSON still has the title.</summary>
+    private static string? ExtractYouTubeTitle(string html)
+    {
+        // videoDetails.title is a plain string on some page variants, {"simpleText"}
+        // or {"runs":[{"text"...}]} on others; all sit close after "videoDetails".
+        string[] patterns =
+        {
+            "\\\"videoDetails\\\".{0,800}?\\\"title\\\":\\\"(.*?)\\\"",
+            "\\\"videoDetails\\\".{0,800}?\\\"simpleText\\\":\\\"(.*?)\\\"",
+            "\\\"videoDetails\\\".{0,800}?\\\"runs\\\":\\[\\{\\\"text\\\":\\\"(.*?)\\\"",
+        };
+        foreach (string pattern in patterns)
+        {
+            Match match = Regex.Match(html, pattern, RegexOptions.IgnoreCase | RegexOptions.Singleline);
+            if (match.Success && !string.IsNullOrWhiteSpace(match.Groups[1].Value))
+                return Regex.Unescape(match.Groups[1].Value);
+        }
+        return null;
+    }
+
+    private static string? ExtractHtmlMeta(string html, string property)
+    {
+        Match match = Regex.Match(html,
+            $"<meta[^>]+(?:property|name)=[\"']{Regex.Escape(property)}[\"'][^>]*>",
+            RegexOptions.IgnoreCase);
+        if (!match.Success) return null;
+        Match content = Regex.Match(match.Value, "content=[\"']([^\"']*)[\"']", RegexOptions.IgnoreCase);
+        return content.Success ? content.Groups[1].Value : null;
+    }
+
+    private static string? ExtractHtmlTitle(string html)
+    {
+        Match match = Regex.Match(html, "<title[^>]*>(.*?)</title>", RegexOptions.IgnoreCase | RegexOptions.Singleline);
+        if (!match.Success) return null;
+        string title = Regex.Replace(match.Groups[1].Value, "<[^>]+>", string.Empty);
+        return title.Trim();
     }
 
     private string MessageDisplayText(ChatMessage message)
@@ -3918,11 +4824,27 @@ public sealed class MainViewModel : INotifyPropertyChanged
             ? ThemeBrush(dark, 0xED, 0xED, 0xEF, 0x1A, 0x1A, 0x1E)
             : ThemeBrush(dark, 0x14, 0x14, 0x17, 0xFF, 0xFF, 0xFF);
 
+    /// <summary>Embed card color: slightly offset from the bubble so a link preview
+    /// card reads as part of the same bubble in both themes.</summary>
+    public SolidColorBrush EmbedMineBrush { get; private set; } = new(Color.FromRgb(0xE0, 0xE0, 0xE4));
+    public SolidColorBrush EmbedOtherBrush { get; private set; } = new(Color.FromRgb(0x1F, 0x1F, 0x24));
+    public SolidColorBrush EmbedBorderMineBrush { get; private set; } = new(Color.FromRgb(0xC8, 0xC8, 0xCD));
+    public SolidColorBrush EmbedBorderOtherBrush { get; private set; } = new(Color.FromRgb(0x2C, 0x2C, 0x31));
+
     private static SolidColorBrush ThemeBrush(bool dark, byte dr, byte dg, byte db, byte lr, byte lg, byte lb)
         => new(Color.FromRgb(
             dark ? dr : lr,
             dark ? dg : lg,
             dark ? db : lb));
+
+    private void RefreshEmbedBrushes(bool dark)
+    {
+        // Embed cards offset slightly from the bubble color, per bubble side.
+        EmbedMineBrush = new SolidColorBrush(dark ? Color.FromRgb(0xE0, 0xE0, 0xE4) : Color.FromRgb(0x26, 0x26, 0x2B));
+        EmbedOtherBrush = new SolidColorBrush(dark ? Color.FromRgb(0x1F, 0x1F, 0x24) : Color.FromRgb(0xF0, 0xF0, 0xF2));
+        EmbedBorderMineBrush = new SolidColorBrush(dark ? Color.FromRgb(0xC8, 0xC8, 0xCD) : Color.FromRgb(0x33, 0x33, 0x38));
+        EmbedBorderOtherBrush = new SolidColorBrush(dark ? Color.FromRgb(0x2C, 0x2C, 0x31) : Color.FromRgb(0xE0, 0xE0, 0xE2));
+    }
 
     private void RefreshBubbleBrushes()
     {
@@ -4005,6 +4927,16 @@ public sealed class MainViewModel : INotifyPropertyChanged
         public string Initial => _model.IsFavorites ? "★" : InitialFor(_model.Title);
         public string PreviewLine => _typing ? "typing…" : _model.PreviewLine;
         public string TimeText => _model.LastMessageAt?.LocalDateTime.ToString("HH:mm") ?? string.Empty;
+
+        // Server sends short labels ("Photo"/"Video"/"File") for media messages;
+        // show a small icon in front of them like a picture attachment preview.
+        public bool HasPreviewIcon => !_typing && PreviewLine is "Photo" or "Video" or "File" or "Media";
+        public MaterialIconKind PreviewIconKind => PreviewLine switch
+        {
+            "Video" => MaterialIconKind.VideoOutline,
+            "File" => MaterialIconKind.FileOutline,
+            _ => MaterialIconKind.ImageOutline,
+        };
         public bool IsFavorites => _model.IsFavorites;
         public bool IsOnline => _model.PeerOnline;
         public bool IsTyping => _typing;
@@ -4021,6 +4953,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
             OnPropertyChanged(nameof(Title));
             OnPropertyChanged(nameof(Initial));
             OnPropertyChanged(nameof(PreviewLine));
+            OnPropertyChanged(nameof(HasPreviewIcon));
+            OnPropertyChanged(nameof(PreviewIconKind));
             OnPropertyChanged(nameof(TimeText));
             OnPropertyChanged(nameof(IsFavorites));
             OnPropertyChanged(nameof(IsOnline));
@@ -4044,6 +4978,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
             _typing = typing;
             OnPropertyChanged(nameof(IsTyping));
             OnPropertyChanged(nameof(PreviewLine));
+            OnPropertyChanged(nameof(HasPreviewIcon));
+            OnPropertyChanged(nameof(PreviewIconKind));
             OnPropertyChanged(nameof(PreviewBrush));
         }
 
@@ -4227,6 +5163,11 @@ public sealed class MainViewModel : INotifyPropertyChanged
         public Brush BubbleBorderBrush => !string.IsNullOrWhiteSpace(Model.PinScope)
             ? _owner.AccentBrush
             : IsMine ? _owner.PrimaryBrush : _owner.BorderAccentBrush;
+        public Brush BubbleEmbedBrush => IsMine ? _owner.EmbedMineBrush : _owner.EmbedOtherBrush;
+        public Brush BubbleEmbedBorderBrush => IsMine ? _owner.EmbedBorderMineBrush : _owner.EmbedBorderOtherBrush;
+
+        /// <summary>Inline previews pause while the full player overlay is open.</summary>
+        public bool InlinePreviewsEnabled => !_owner.IsMediaPreviewOpen;
         public string TimeText => Model.CreatedAt.LocalDateTime.ToString("HH:mm", CultureInfo.InvariantCulture);
         public string SenderLine => IsMine ? "You" : string.IsNullOrWhiteSpace(Model.Sender.Nickname) ? Model.Sender.Username : Model.Sender.Nickname;
         public string SenderName => string.IsNullOrWhiteSpace(Model.Sender.Nickname) ? Model.Sender.Username : Model.Sender.Nickname;
@@ -4256,11 +5197,39 @@ public sealed class MainViewModel : INotifyPropertyChanged
         }
         public MaterialIconKind CallIconKind => IsMissedCall ? MaterialIconKind.PhoneMissed : MaterialIconKind.Phone;
         public Brush CallAccentBrush => IsMissedCall ? _owner.DangerBrush : _owner.AccentBrush;
-        public Brush CallIconBackgroundBrush => IsMissedCall
-            ? new SolidColorBrush(Color.FromArgb(0x33, 0xDA, 0x37, 0x3C))
-            : new SolidColorBrush(Color.FromArgb(0x22, 0x5B, 0x9A, 0x74));
         public bool ShowText => _poll is null && _media is null && !Model.IsVoice
             && !IsCall && !string.IsNullOrWhiteSpace(Model.Text);
+
+        // Rich text: @mentions and links become clickable inline elements.
+        public IReadOnlyList<MessageSegment> TextSegments => BuildTextSegments(Model.Text);
+        public ICommand OpenMentionCommand => _owner.OpenMentionCommand;
+        public ICommand OpenLinkCommand => _owner.OpenLinkCommand;
+
+        public LinkPreviewInfo? LinkPreview { get; private set; }
+        public bool HasLinkPreview => LinkPreview is not null;
+        public bool HasLinkPreviewTitle => !string.IsNullOrWhiteSpace(LinkPreview?.Title);
+        internal bool LinkPreviewLoading { get; set; }
+
+        internal void SetLinkPreview(LinkPreviewInfo info)
+        {
+            LinkPreview = info;
+            OnPropertyChanged(nameof(LinkPreview));
+            OnPropertyChanged(nameof(HasLinkPreview));
+            OnPropertyChanged(nameof(HasLinkPreviewTitle));
+            if (!string.IsNullOrWhiteSpace(info.ThumbnailUrl))
+                _ = _owner.LoadLinkThumbnailAsync(this, info.ThumbnailUrl);
+        }
+
+        /// <summary>Thumbnail image for the link preview card (YouTube and og:image sites).</summary>
+        public Bitmap? PreviewThumbnail { get; private set; }
+        public bool HasPreviewThumbnail => PreviewThumbnail is not null;
+
+        internal void SetPreviewThumbnail(Bitmap bitmap)
+        {
+            PreviewThumbnail = bitmap;
+            OnPropertyChanged(nameof(PreviewThumbnail));
+            OnPropertyChanged(nameof(HasPreviewThumbnail));
+        }
 
         public bool IsForwarded => Model.IsForwarded;
         public string ForwardedHeader => "Forwarded from " + (Model.ForwardedFromSenderNickname ?? "unknown");
@@ -4283,6 +5252,20 @@ public sealed class MainViewModel : INotifyPropertyChanged
         }
 
         public bool HasMedia => _media is not null && IsMediaKind(_media.Kind);
+        public bool HasMediaAndNotVideo => HasMedia && !IsVideo;
+
+        /// <summary>Local cached file for the inline native video preview; null until ready.</summary>
+        public string? InlineVideoUrl
+        {
+            get => _inlineVideoUrl;
+            set
+            {
+                if (_inlineVideoUrl == value) return;
+                _inlineVideoUrl = value;
+                OnPropertyChanged(nameof(InlineVideoUrl));
+            }
+        }
+        private string? _inlineVideoUrl;
         public bool IsVideo => HasMedia
             && (string.Equals(_media!.Kind, "video", StringComparison.OrdinalIgnoreCase)
                 || _media.Mime.StartsWith("video/", StringComparison.OrdinalIgnoreCase)
@@ -4394,6 +5377,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
         public bool CanPin => !Model.Id.StartsWith("local:", StringComparison.Ordinal) && string.IsNullOrWhiteSpace(Model.PinScope);
         public bool IsPinned => !string.IsNullOrWhiteSpace(Model.PinScope);
         public bool CanDelete => !Model.Id.StartsWith("local:", StringComparison.Ordinal);
+        public bool CanDeleteForEveryone => IsMine || _owner._allowDeleteOthers;
+        public bool HasPinnedPin => !string.IsNullOrWhiteSpace(Model.PinScope);
 
         public void SetSenderAvatar(Bitmap bitmap)
         {
@@ -4490,15 +5475,19 @@ public sealed class MainViewModel : INotifyPropertyChanged
             OnPropertyChanged(nameof(BubbleMutedBrush));
             OnPropertyChanged(nameof(BubbleAccentBrush));
             OnPropertyChanged(nameof(BubbleBorderBrush));
+            OnPropertyChanged(nameof(BubbleEmbedBrush));
+            OnPropertyChanged(nameof(BubbleEmbedBorderBrush));
             OnPropertyChanged(nameof(FileBadgeBrush));
             OnPropertyChanged(nameof(CallAccentBrush));
-            OnPropertyChanged(nameof(CallIconBackgroundBrush));
         }
 
         public event PropertyChangedEventHandler? PropertyChanged;
 
         private void OnPropertyChanged(string name)
             => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+
+        /// <summary> Lets the owner push property updates into message templates. </summary>
+        public void OnPropertyChangedPublic(string name) => OnPropertyChanged(name);
 
         private bool SetProperty<T>(ref T field, T value, [CallerMemberName] string? name = null)
         {
