@@ -1,0 +1,2 @@
+
+ALTER TABLE messages ADD COLUMN kind TEXT NOT NULL DEFAULT 'text';

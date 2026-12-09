@@ -1,6 +1,6 @@
-# GoPing
+# Wisp
 
-GoPing is a small messenger for you and your friends. The Windows client talks to a server you run yourself. Messages are stored encrypted on that server. Sign in with GitHub or with a token issued by the server admin.
+Wisp is a small messenger for you and your friends. The Windows client talks to a server you run yourself. Messages are stored encrypted on that server. Sign in with GitHub or with a token issued by the server admin.
 
 ## Features
 
@@ -26,9 +26,9 @@ GoPing is a small messenger for you and your friends. The Windows client talks t
 ## Repository layout
 
 ```
-goping/
+wisp/
   server/              Java 21, Spring Boot, SQLite (REST and WebSocket)
-  GoPing.Messenger/    cross-platform Avalonia client (.NET 10)
+  Wisp.Messenger/    cross-platform Avalonia client (.NET 10)
   installer/           Inno Setup installer and release scripts
 docs/API.md            API reference
 LICENSE                MIT license
@@ -39,24 +39,24 @@ LICENSE                MIT license
 ### Server
 
 ```powershell
-cd goping/server
+cd wisp/server
 copy .env.example .env
 .\mvnw.cmd spring-boot:run
 ```
 
-Set `JWT_SECRET` (at least 32 characters) and `ADMIN_SECRET` in `.env` first. The server listens on `http://localhost:8080` and creates its database in `./data/goping.db`. Check it with `curl http://localhost:8080/healthz`.
+Set `JWT_SECRET` (at least 32 characters) and `ADMIN_SECRET` in `.env` first. The server listens on `http://localhost:8080` and creates its database in `./data/wisp.db`. Check it with `curl http://localhost:8080/healthz`.
 
 ### Client
 
 ```powershell
-dotnet run --project goping/GoPing.Messenger
+dotnet run --project wisp/Wisp.Messenger
 ```
 
-Set `GOPING_API_URL` to use a server, for example a Radmin VPN address. Without it the client falls back to `http://26.68.224.240:8080`.
+Set `WISP_API_URL` to use a server, for example a Radmin VPN address. Without it the client falls back to `http://26.68.224.240:8080`.
 
 ### Sign in
 
-1. Ask the admin for a `GOPING-...` token, or configure GitHub OAuth with `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`.
+1. Ask the admin for a `WISP-...` token, or configure GitHub OAuth with `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`.
 2. Paste the token into the client or use the GitHub button. The first token login creates the user, later logins open the same account.
 
 Friends connect over LAN or VPN, each with their own token.
@@ -64,24 +64,24 @@ Friends connect over LAN or VPN, each with their own token.
 ## Installer
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File goping\installer\build-installer.ps1
+powershell -ExecutionPolicy Bypass -File wisp\installer\build-installer.ps1
 ```
 
-This produces `goping/installer/output/GoPing-Setup-v1.0.3-win-x64.exe`. It is a native Inno Setup installer with custom wizard graphics. It installs per user to `%LOCALAPPDATA%\Programs\GoPing` without admin rights, creates Start menu and optional desktop shortcuts, and adds an uninstall entry. Chats and settings in `%LOCALAPPDATA%\GoPing` are kept on uninstall.
+This produces `wisp/installer/output/Wisp-Setup-v1.0.3-win-x64.exe`. It is a native Inno Setup installer with custom wizard graphics. It installs per user to `%LOCALAPPDATA%\Programs\Wisp` without admin rights, creates Start menu and optional desktop shortcuts, and adds an uninstall entry. Chats and settings in `%LOCALAPPDATA%\Wisp` are kept on uninstall.
 
 Silent runs:
 
 ```powershell
-GoPing-Setup-v1.0.3-win-x64.exe /VERYSILENT /DIR="C:\Path"
-"%LOCALAPPDATA%\Programs\GoPing\unins000.exe" /VERYSILENT /NORESTART
+Wisp-Setup-v1.0.3-win-x64.exe /VERYSILENT /DIR="C:\Path"
+"%LOCALAPPDATA%\Programs\Wisp\unins000.exe" /VERYSILENT /NORESTART
 ```
 
 ## Updates
 
-The update source is hardcoded to `https://github.com/RealBibus/GoPing`.
+The update source is hardcoded to `https://github.com/RealBibus/Wisp`.
 
-1. Increase `<Version>` in `goping/GoPing.Messenger/GoPing.Messenger.csproj`.
-2. Run `powershell -ExecutionPolicy Bypass -File goping\installer\make-release.ps1`. It creates `GoPing-win-x64.zip`, `GoPing-win-x64.zip.sha256`, and on Windows `GoPing-Setup-v<version>-win-x64.exe` plus its `.sha256` file.
+1. Increase `<Version>` in `wisp/Wisp.Messenger/Wisp.Messenger.csproj`.
+2. Run `powershell -ExecutionPolicy Bypass -File wisp\installer\make-release.ps1`. It creates `Wisp-win-x64.zip`, `Wisp-win-x64.zip.sha256`, and on Windows `Wisp-Setup-v<version>-win-x64.exe` plus its `.sha256` file.
 3. Create a public, non-draft GitHub release tagged `v<version>` and attach all four files. The updater uses the zip first and falls back to the installer exe.
 
 In the client, open Settings, then Updates. New versions download in the background. The card shows release notes and an Install button. The beta checkbox includes pre-releases. After an update the success notice and release notes are shown again.
@@ -99,15 +99,15 @@ Keep a credit to the original project. See [LICENSE](LICENSE).
 ## Documentation
 
 - [docs/API.md](docs/API.md) (REST, WebSocket, encryption, server config)
-- [goping/server/README.md](goping/server/README.md)
-- [goping/GoPing.Messenger/README.md](goping/GoPing.Messenger/README.md)
+- [wisp/server/README.md](wisp/server/README.md)
+- [wisp/Wisp.Messenger/README.md](wisp/Wisp.Messenger/README.md)
 
 ## Build and test
 
 ```powershell
-cd goping/server
+cd wisp/server
 .\mvnw.cmd test
 cd ..
-dotnet build goping/GoPing.Messenger/GoPing.Messenger.csproj
-powershell -ExecutionPolicy Bypass -File goping\installer\build-installer.ps1
+dotnet build wisp/Wisp.Messenger/Wisp.Messenger.csproj
+powershell -ExecutionPolicy Bypass -File wisp\installer\build-installer.ps1
 ```

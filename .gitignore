@@ -400,7 +400,7 @@ FodyWeavers.xsd
 # JetBrains Rider
 *.sln.iml
 
-# GoPing: local secrets, sessions and databases
+# Wisp: local secrets, sessions and databases
 .env
 .env.*
 !.env.example
@@ -413,28 +413,28 @@ tokens.json
 crash.log
 data/
 
-# GoPing: build artifacts (.NET and Maven)
+# Wisp: build artifacts (.NET and Maven)
 **/bin/
 **/obj/
 **/target/
 publish/
 
-# GoPing: installer and release artifacts
-goping/installer/output/
-goping/installer/_testbuild/
-goping/installer/publish.rar
-goping/installer/*.zip
-goping/installer/*.sha256
+# Wisp: installer and release artifacts
+wisp/installer/output/
+wisp/installer/_testbuild/
+wisp/installer/publish.rar
+wisp/installer/*.zip
+wisp/installer/*.sha256
 
-# GoPing: temporary local files
+# Wisp: temporary local files
 tmp_*.txt
-goping/tmp_clean.ps1
+wisp/tmp_clean.ps1
 *.out.log
 *.err.log
 
-# GoPing: local emoji set (about 176 MB, 2358 SVG files)
+# Wisp: local emoji set (about 176 MB, 2358 SVG files)
 **/emojiP/
 
 # Whisper engine (large binaries, ~200 MB) — provisioned locally on the server host
-goping/server/models/whisper/
-goping/installer/output.rar
+wisp/server/models/whisper/
+wisp/installer/output.rar

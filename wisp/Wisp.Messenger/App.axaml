@@ -1,0 +1,374 @@
+<Application xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:materialIcons="clr-namespace:Material.Icons.Avalonia;assembly=Material.Icons.Avalonia"
+             x:Class="Wisp.App"
+             RequestedThemeVariant="Light">
+    <Application.Styles>
+        <FluentTheme />
+        <materialIcons:MaterialIconStyles />
+
+        <Style Selector="ScrollBar[Orientation=Vertical]">
+            <Setter Property="Template">
+                <ControlTemplate TargetType="ScrollBar">
+                    <Border Background="Transparent">
+                        <Track x:Name="PART_Track"
+                               Minimum="{TemplateBinding Minimum}"
+                               Maximum="{TemplateBinding Maximum}"
+                               Value="{TemplateBinding Value, Mode=TwoWay}"
+                               ViewportSize="{TemplateBinding ViewportSize}"
+                               Orientation="{TemplateBinding Orientation}"
+                               IsDirectionReversed="True">
+                            <Thumb>
+                                <Thumb.Template>
+                                    <ControlTemplate TargetType="Thumb">
+                                        <Border Margin="2,0" Background="{TemplateBinding Background}" CornerRadius="3" />
+                                    </ControlTemplate>
+                                </Thumb.Template>
+                            </Thumb>
+                        </Track>
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+            <Setter Property="Width" Value="8" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="CornerRadius" Value="4" />
+        </Style>
+        <Style Selector="ScrollBar[Orientation=Horizontal]">
+            <Setter Property="Template">
+                <ControlTemplate TargetType="ScrollBar">
+                    <Border Background="Transparent">
+                        <Track x:Name="PART_Track"
+                               Minimum="{TemplateBinding Minimum}"
+                               Maximum="{TemplateBinding Maximum}"
+                               Value="{TemplateBinding Value, Mode=TwoWay}"
+                               ViewportSize="{TemplateBinding ViewportSize}"
+                               Orientation="{TemplateBinding Orientation}">
+                            <Thumb>
+                                <Thumb.Template>
+                                    <ControlTemplate TargetType="Thumb">
+                                        <Border Margin="0,2" Background="{TemplateBinding Background}" CornerRadius="3" />
+                                    </ControlTemplate>
+                                </Thumb.Template>
+                            </Thumb>
+                        </Track>
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+            <Setter Property="Height" Value="8" />
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="CornerRadius" Value="4" />
+        </Style>
+        <Style Selector="ScrollBar Thumb">
+            <Setter Property="Background" Value="{DynamicResource BorderBrush}" />
+            <Setter Property="Opacity" Value="0.85" />
+        </Style>
+
+        <Style Selector="PopupRoot">
+            <Setter Property="Background" Value="Transparent" />
+        </Style>
+
+        <Style Selector="Button">
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="Transitions">
+                <Transitions>
+                    <BrushTransition Property="Background" Duration="0:0:0.14" />
+                    <DoubleTransition Property="Opacity" Duration="0:0:0.12" />
+                </Transitions>
+            </Setter>
+        </Style>
+
+        <Style Selector="ProgressBar.pollFill">
+            <Setter Property="Height" Value="36" />
+            <Setter Property="MinHeight" Value="36" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Background" Value="#22808A9C" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Opacity" Value="0.35" />
+        </Style>
+
+        <Style Selector="Button.ghost">
+            <Setter Property="Height" Value="34" />
+            <Setter Property="Padding" Value="10,0" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{DynamicResource MutedBrush}" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="Cursor" Value="Hand" />
+        </Style>
+        <Style Selector="Button.ghost:pointerover">
+            <Setter Property="Background" Value="{DynamicResource SurfaceHoverBrush}" />
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+        </Style>
+        <Style Selector="Button.ghost:pressed">
+            <Setter Property="Background" Value="{DynamicResource SelectedBrush}" />
+        </Style>
+
+        <Style Selector="Button.ghost.mediaOpen">
+            <Setter Property="CornerRadius" Value="14" />
+        </Style>
+        <Style Selector="Button.ghost.mediaOpen:pointerover">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+        </Style>
+        <Style Selector="Button.ghost.mediaOpen:pressed">
+            <Setter Property="Background" Value="Transparent" />
+        </Style>
+
+        <Style Selector="Button.forwardTarget">
+            <Setter Property="Height" Value="52" />
+            <Setter Property="Padding" Value="10,0" />
+            <Setter Property="Margin" Value="0,1" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="CornerRadius" Value="10" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="Cursor" Value="Hand" />
+        </Style>
+        <Style Selector="Button.forwardTarget:pointerover">
+            <Setter Property="Background" Value="{DynamicResource SurfaceHoverBrush}" />
+        </Style>
+        <Style Selector="Button.forwardTarget:pressed">
+            <Setter Property="Background" Value="{DynamicResource SelectedBrush}" />
+        </Style>
+
+        <Style Selector="Button.messageMenuAction">
+            <Setter Property="Height" Value="42" />
+            <Setter Property="Margin" Value="4,0" />
+            <Setter Property="Padding" Value="10,0" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Left" />
+            <Setter Property="Cursor" Value="Hand" />
+        </Style>
+        <Style Selector="Button.messageMenuAction:pointerover">
+            <Setter Property="Background" Value="{DynamicResource SurfaceHoverBrush}" />
+        </Style>
+        <Style Selector="Button.messageMenuAction:pressed">
+            <Setter Property="Background" Value="{DynamicResource SelectedBrush}" />
+        </Style>
+
+        <Style Selector="materialIcons|MaterialIcon.spinner">
+            <Setter Property="Foreground" Value="#9AA0A6" />
+            <Setter Property="RenderTransform">
+                <Setter.Value>
+                    <RotateTransform Angle="0" />
+                </Setter.Value>
+            </Setter>
+            <Style.Animations>
+                <Animation Duration="0:0:0.9" IterationCount="INFINITE">
+                    <KeyFrame Cue="0%">
+                        <Setter Property="RotateTransform.Angle" Value="0" />
+                    </KeyFrame>
+                    <KeyFrame Cue="100%">
+                        <Setter Property="RotateTransform.Angle" Value="360" />
+                    </KeyFrame>
+                </Animation>
+            </Style.Animations>
+        </Style>
+
+        <Style Selector="Border.msgMenu materialIcons|MaterialIcon">
+            <Setter Property="Foreground" Value="{DynamicResource FaintBrush}" />
+        </Style>
+        <Style Selector="Border.msgMenu Button.danger materialIcons|MaterialIcon">
+            <Setter Property="Foreground" Value="#E5484D" />
+        </Style>
+        <Style Selector="Border.msgMenu TextBlock">
+            <Setter Property="FontSize" Value="13" />
+        </Style>
+        <Style Selector="ToggleButton.ghost">
+            <Setter Property="Height" Value="34" />
+            <Setter Property="Padding" Value="10,0" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="Cursor" Value="Hand" />
+        </Style>
+        <Style Selector="ToggleButton.ghost:checked">
+            <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
+        <Style Selector="ToggleButton.ghost:pointerover">
+            <Setter Property="Background" Value="{DynamicResource SurfaceHoverBrush}" />
+        </Style>
+
+        <Style Selector="ContextMenu">
+            <Setter Property="Background" Value="{DynamicResource SurfaceBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
+            <Setter Property="Padding" Value="6" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="1"
+                            CornerRadius="10"
+                            Padding="{TemplateBinding Padding}"
+                            BoxShadow="0 10 32 0 #40101018">
+                        <ItemsPresenter />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+
+        <Style Selector="MenuItem">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="MinHeight" Value="32" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Panel>
+                        <Border Name="PART_Root" Background="{TemplateBinding Background}"
+                                CornerRadius="7" Padding="9,6">
+                            <Grid ColumnDefinitions="Auto,*,Auto">
+                                <ContentPresenter Name="PART_IconPresenter"
+                                                  Content="{TemplateBinding Icon}"
+                                                  Width="16" Height="16"
+                                                  VerticalAlignment="Center"
+                                                  Margin="0,0,10,0"
+                                                  IsVisible="{TemplateBinding Icon, Converter={x:Static ObjectConverters.IsNotNull}}" />
+                                <ContentPresenter Name="PART_HeaderPresenter"
+                                                  Grid.Column="1"
+                                                  Content="{TemplateBinding Header}"
+                                                  VerticalAlignment="Center" />
+                                <Path x:Name="PART_Chevron" Grid.Column="2" Data="M0,0 L4,4 L0,8" Stroke="{DynamicResource FaintBrush}"
+                                      StrokeThickness="1.5" VerticalAlignment="Center" Margin="8,0,0,0"
+                                      Stretch="None" IsVisible="False" />
+                            </Grid>
+                        </Border>
+
+                        <Popup x:Name="PART_Popup"
+                               IsOpen="{TemplateBinding IsSubMenuOpen, Mode=TwoWay}"
+                               PlacementMode="RightEdgeAlignedTop">
+                            <Border Background="{DynamicResource SurfaceBrush}"
+                                    BorderBrush="{DynamicResource BorderBrush}"
+                                    BorderThickness="1" CornerRadius="10" Padding="6"
+                                    BoxShadow="0 10 32 0 #40101018">
+                                <ItemsPresenter />
+                            </Border>
+                        </Popup>
+                    </Panel>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+
+        <Style Selector="MenuItem.parent /template/ Path#PART_Chevron">
+            <Setter Property="IsVisible" Value="True" />
+        </Style>
+        <Style Selector="MenuItem:pointerover /template/ Border#PART_Root">
+            <Setter Property="Background" Value="{DynamicResource SurfaceHoverBrush}" />
+        </Style>
+        <Style Selector="MenuItem:pressed /template/ Border#PART_Root">
+            <Setter Property="Background" Value="{DynamicResource BorderBrush}" />
+        </Style>
+        <Style Selector="MenuItem.danger">
+            <Setter Property="Foreground" Value="{DynamicResource DangerBrush}" />
+        </Style>
+
+        <Style Selector="MenuItem.subItem">
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="Foreground" Value="{DynamicResource MutedBrush}" />
+            <Setter Property="MinHeight" Value="28" />
+        </Style>
+
+        <Style Selector="ContextMenu Separator">
+            <Setter Property="Height" Value="1" />
+            <Setter Property="Margin" Value="6,5" />
+            <Setter Property="Background" Value="{DynamicResource BorderBrush}" />
+        </Style>
+
+        <Style Selector="Window">
+            <Setter Property="FontFamily" Value="avares://Wisp/Assets/Fonts/Inter-Regular.ttf#Inter" />
+        </Style>
+    </Application.Styles>
+
+    <Application.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.ThemeDictionaries>
+                <ResourceDictionary x:Key="Light">
+                    <SolidColorBrush x:Key="BgBrush" Color="#F7F7F8" />
+                    <SolidColorBrush x:Key="SurfaceBrush" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="SurfaceHoverBrush" Color="#F0F0F2" />
+                    <SolidColorBrush x:Key="BorderBrush" Color="#E6E6EA" />
+                    <SolidColorBrush x:Key="BorderStrongBrush" Color="#D2D2D8" />
+                    <SolidColorBrush x:Key="TextBrush" Color="#1A1A1E" />
+                    <SolidColorBrush x:Key="MutedBrush" Color="#6B6B74" />
+                    <SolidColorBrush x:Key="FaintBrush" Color="#9B9BA3" />
+                    <SolidColorBrush x:Key="AccentBrush" Color="#3F7A5C" />
+                    <SolidColorBrush x:Key="AccentSoftBrush" Color="#EEF2EF" />
+                    <SolidColorBrush x:Key="OnlineBrush" Color="#3F7A5C" />
+                    <SolidColorBrush x:Key="DangerBrush" Color="#C43C3C" />
+                    <SolidColorBrush x:Key="DangerSoftBrush" Color="#F8EEEE" />
+                    <SolidColorBrush x:Key="PrimaryBrush" Color="#1A1A1E" />
+                    <SolidColorBrush x:Key="PrimaryHoverBrush" Color="#2C2C32" />
+                    <SolidColorBrush x:Key="PrimaryPressBrush" Color="#0E0E10" />
+                    <SolidColorBrush x:Key="PrimaryForegroundBrush" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="FavoritesBrush" Color="#1F95D0" />
+                    <SolidColorBrush x:Key="HoverBrush" Color="#EAEAEF" />
+                    <SolidColorBrush x:Key="SelectedBrush" Color="#DEDEE5" />
+                    <SolidColorBrush x:Key="SearchFieldBrush" Color="#DEDEE5" />
+                    <SolidColorBrush x:Key="SplitterBrush" Color="#B9B9C4" />
+                    <SolidColorBrush x:Key="SplitterHoverBrush" Color="#777785" />
+                    <SolidColorBrush x:Key="HeaderBrush" Color="#F7F7F8" />
+                    <SolidColorBrush x:Key="HeaderTextBrush" Color="#1A1A1E" />
+                    <SolidColorBrush x:Key="MineBubbleBrush" Color="#1A1A1E" />
+                    <SolidColorBrush x:Key="OtherBubbleBrush" Color="#FFFFFF" />
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="Dark">
+                    <SolidColorBrush x:Key="BgBrush" Color="#0C0C0E" />
+                    <SolidColorBrush x:Key="SurfaceBrush" Color="#141417" />
+                    <SolidColorBrush x:Key="SurfaceHoverBrush" Color="#1C1C20" />
+                    <SolidColorBrush x:Key="BorderBrush" Color="#26262B" />
+                    <SolidColorBrush x:Key="BorderStrongBrush" Color="#3A3A40" />
+                    <SolidColorBrush x:Key="TextBrush" Color="#F4F4F5" />
+                    <SolidColorBrush x:Key="MutedBrush" Color="#9B9BA3" />
+                    <SolidColorBrush x:Key="FaintBrush" Color="#6B6B74" />
+                    <SolidColorBrush x:Key="AccentBrush" Color="#5B9A74" />
+                    <SolidColorBrush x:Key="AccentSoftBrush" Color="#151C18" />
+                    <SolidColorBrush x:Key="OnlineBrush" Color="#5B9A74" />
+                    <SolidColorBrush x:Key="DangerBrush" Color="#E87979" />
+                    <SolidColorBrush x:Key="DangerSoftBrush" Color="#2A1414" />
+                    <SolidColorBrush x:Key="PrimaryBrush" Color="#EDEDEF" />
+                    <SolidColorBrush x:Key="PrimaryHoverBrush" Color="#D8D8DC" />
+                    <SolidColorBrush x:Key="PrimaryPressBrush" Color="#C8C8CE" />
+                    <SolidColorBrush x:Key="PrimaryForegroundBrush" Color="#141417" />
+                    <SolidColorBrush x:Key="FavoritesBrush" Color="#1F95D0" />
+                    <SolidColorBrush x:Key="HoverBrush" Color="#232329" />
+                    <SolidColorBrush x:Key="SelectedBrush" Color="#2B2B33" />
+                    <SolidColorBrush x:Key="SearchFieldBrush" Color="#141417" />
+                    <SolidColorBrush x:Key="SplitterBrush" Color="#3E3E48" />
+                    <SolidColorBrush x:Key="SplitterHoverBrush" Color="#6E6E7C" />
+                    <SolidColorBrush x:Key="HeaderBrush" Color="#0C0C0E" />
+                    <SolidColorBrush x:Key="HeaderTextBrush" Color="#F4F4F5" />
+                    <SolidColorBrush x:Key="MineBubbleBrush" Color="#EDEDEF" />
+                    <SolidColorBrush x:Key="OtherBubbleBrush" Color="#141417" />
+                </ResourceDictionary>
+            </ResourceDictionary.ThemeDictionaries>
+        </ResourceDictionary>
+    </Application.Resources>
+    <TrayIcon.Icons>
+        <TrayIcons>
+            <TrayIcon Icon="avares://Wisp/Assets/app-icon.ico" ToolTipText="Wisp" Clicked="OnTrayIconClicked">
+                <TrayIcon.Menu>
+                    <NativeMenu>
+                        <NativeMenuItem Header="Открыть Wisp" Click="OnTrayOpenClick" />
+                        <NativeMenuItemSeparator />
+                        <NativeMenuItem Header="Выйти из Wisp" Click="OnTrayExitClick" />
+                    </NativeMenu>
+                </TrayIcon.Menu>
+            </TrayIcon>
+        </TrayIcons>
+    </TrayIcon.Icons>
+</Application>

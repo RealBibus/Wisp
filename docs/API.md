@@ -1,6 +1,6 @@
-# GoPing API
+# Wisp API
 
-Contract for GoPing clients and forks. Covers REST, WebSocket, encryption and server configuration.
+Contract for Wisp clients and forks. Covers REST, WebSocket, encryption and server configuration.
 
 - Base URL: `http://<host>:8080` (configurable).
 - IDs are UUID strings. Timestamps use ISO-8601, for example `2026-05-23T12:00:00Z`.
@@ -20,7 +20,7 @@ There are no passwords or registration. Use a server token or GitHub OAuth.
 ### POST `/api/v1/auth/token` (public)
 
 ```json
-{ "token": "GOPING-XXXXXXXXXXXX" }
+{ "token": "WISP-XXXXXXXXXXXX" }
 ```
 
 The admin issues tokens (section 7). The first login activates the token and creates user `ping_xxxxxxxx` with nickname `Ping XXXX`. Later logins with the same token open the same account.
@@ -87,7 +87,7 @@ UserDto fields: `id`, `username`, `nickname`, `bio`, `avatarUrl`, `createdAt`, `
 | GET | `/api/v1/users/{id}` | UUID | `{"user": UserDto}` |
 | GET | `/api/v1/users/username/{username}` | username | `{"user": UserDto}` |
 
-Nickname is at most 50 characters and not unique. Username matches `^[a-z][a-z0-9_]{2,31}$`, is unique and has reserved names such as `admin`, `root` and `goping`. Bio is at most 300 characters. Avatars are JPEG, PNG or GIF, up to 4096 by 4096 and 5 MiB. There is no friend list, direct chats are created from a username.
+Nickname is at most 50 characters and not unique. Username matches `^[a-z][a-z0-9_]{2,31}$`, is unique and has reserved names such as `admin`, `root` and `wisp`. Bio is at most 300 characters. Avatars are JPEG, PNG or GIF, up to 4096 by 4096 and 5 MiB. There is no friend list, direct chats are created from a username.
 
 ## 3. Chats and messages
 
@@ -215,17 +215,17 @@ Send header `X-Admin-Secret` with the value of `ADMIN_SECRET`. This is not a Bea
 
 | Method | Path | Body | Response |
 |---|---|---|---|
-| POST | `/api/v1/admin/tokens` | `{"label"?}` up to 80 characters | 201 `{"token": AdminTokenDto, "value": "GOPING-..."}`, raw value shown once |
+| POST | `/api/v1/admin/tokens` | `{"label"?}` up to 80 characters | 201 `{"token": AdminTokenDto, "value": "WISP-..."}`, raw value shown once |
 | GET | `/api/v1/admin/tokens` | none | `{"items": [AdminTokenDto]}` |
 | DELETE | `/api/v1/admin/tokens/{id}` | none | 204, revokes the token |
 | GET | `/api/v1/admin/logs?lines=200` | none | `{"lines": [string]}`, recent in-memory log lines, capped at 1000 |
 | POST | `/api/v1/admin/limits` | optional `{"maxTextLength"?, "maxVoiceSeconds"?, "maxCallMinutes"?, "maxFileBytes"?}` | 200 Limits, null fields keep their current values, sends a `limits` frame to all clients |
 
 ```json
-{ "lines": ["2026-05-23T12:00:00Z INFO  c.g.GopingApplication - Started GopingApplication"] }
+{ "lines": ["2026-05-23T12:00:00Z INFO  c.g.WispApplication - Started WispApplication"] }
 ```
 
-AdminTokenDto fields: `id`, `prefix` (`GOPING-` plus the first 4 characters), `label`, `userId` (null before activation), `createdAt`, `activatedAt`, `lastUsedAt`, `revokedAt`.
+AdminTokenDto fields: `id`, `prefix` (`WISP-` plus the first 4 characters), `label`, `userId` (null before activation), `createdAt`, `activatedAt`, `lastUsedAt`, `revokedAt`.
 
 ```powershell
 Invoke-RestMethod -Method Post -Uri http://localhost:8080/api/v1/admin/tokens `
@@ -239,7 +239,7 @@ This is encryption at rest, not end to end. The client sends plaintext over TLS,
 
 - Algorithm: GOST R 34.12-2015 Kuznyechik in CTR mode with GOST R 34.13-2015, plus encrypt then MAC with HMAC-SHA256 over nonce and ciphertext. Each message uses a random nonce.
 - Database stores Base64 `ciphertext`, `nonce`, `mac` and the string `GOST34.12-2015/KUZNYECHIK/CTR`, which is also exposed as `MessageDto.algorithm`. Voice and call payloads are encrypted JSON strings in the same way.
-- Keys are derived as SHA-256(label, 0x00, material) with labels `goping/message-encryption/v1` and `goping/message-authentication/v1`. Material is `MESSAGE_KEY` as 64 hex characters or Base64 of 32 bytes. If it is empty, the bytes of `JWT_SECRET` are used. Changing `JWT_SECRET` without a separate `MESSAGE_KEY` makes old messages unreadable.
+- Keys are derived as SHA-256(label, 0x00, material) with labels `wisp/message-encryption/v1` and `wisp/message-authentication/v1`. Material is `MESSAGE_KEY` as 64 hex characters or Base64 of 32 bytes. If it is empty, the bytes of `JWT_SECRET` are used. Changing `JWT_SECRET` without a separate `MESSAGE_KEY` makes old messages unreadable.
 - A MAC mismatch replaces the text with a damaged message marker. Forwarding it returns 400 `MESSAGE_DAMAGED`.
 
 ## 9. Server configuration
@@ -249,9 +249,9 @@ Environment variables can also be set in a `.env` file in the working directory.
 | Variable | Default | Purpose |
 |---|---|---|
 | `HTTP_PORT` | `8080` | HTTP port |
-| `DATABASE_PATH` | `./data/goping.db` | SQLite file, migrations V1 to V9 |
+| `DATABASE_PATH` | `./data/wisp.db` | SQLite file, migrations V1 to V9 |
 | `JWT_SECRET` | none | Required, at least 32 characters |
-| `JWT_ISSUER` | `goping` | JWT issuer |
+| `JWT_ISSUER` | `wisp` | JWT issuer |
 | `ACCESS_TOKEN_TTL` | `PT15M` | Access token lifetime |
 | `REFRESH_TOKEN_TTL` | `P30D` | Must be longer than access lifetime |
 | `UPLOAD_DIR` | `./data/uploads` | Root for `avatars/`, `voice/` and `media/` |
@@ -276,12 +276,12 @@ Environment variables can also be set in a `.env` file in the working directory.
 | `GITHUB_CALLBACK_URL` | `http://localhost:8080/api/v1/auth/github/callback` | Must match the OAuth App |
 | `GITHUB_SCOPE` | `read:user` | Requested scope |
 | `TURN_URLS` | comma separated `turn:...` | TURN servers for `/rtc/config` |
-| `TURN_USERNAME` | `goping` | coturn username |
-| `TURN_CREDENTIAL` | `gopingturn` | coturn credential |
+| `TURN_USERNAME` | `wisp` | coturn username |
+| `TURN_CREDENTIAL` | `wispturn` | coturn credential |
 
 The four limit values are runtime settings. `POST /api/v1/admin/limits` changes them without a restart and broadcasts a `limits` frame.
 
-The Avalonia desktop client uses `GOPING_API_URL` to select the server. With no value set, `ApiClient` falls back to `http://26.68.224.240:8080`.
+The Avalonia desktop client uses `WISP_API_URL` to select the server. With no value set, `ApiClient` falls back to `http://26.68.224.240:8080`.
 
 ### Fork checklist
 
@@ -289,15 +289,15 @@ The Avalonia desktop client uses `GOPING_API_URL` to select the server. With no 
 2. Set `PUBLIC_BASE_URL` to an address your friends can reach, or avatar and voice links will break.
 3. Set up coturn and `TURN_URLS`, `TURN_USERNAME`, `TURN_CREDENTIAL` if calls leave the local network.
 4. Create a GitHub OAuth App and set `GITHUB_CALLBACK_URL` if you want GitHub login.
-5. In the client, change the branding, the update repository in `UpdateService.DefaultGitHubRepo` and in `make-release.ps1`, and the default `GOPING_API_URL`. The in-app console uses `AppLog` and `HostControlService` to start the server, coturn in WSL and Radmin VPN.
+5. In the client, change the branding, the update repository in `UpdateService.DefaultGitHubRepo` and in `make-release.ps1`, and the default `WISP_API_URL`. The in-app console uses `AppLog` and `HostControlService` to start the server, coturn in WSL and Radmin VPN.
 
 ## 10. Release assets
 
 | Asset | Use |
 |---|---|
-| `GoPing-win-x64.zip` | In-app update payload. The updater prefers this asset and extracts `GoPing.exe`. |
-| `GoPing-win-x64.zip.sha256` | Checksum for the zip, verified before apply when present. |
-| `GoPing-Setup-v1.0.3-win-x64.exe` | Manual install. Also used by the in-app updater when a release has no zip. |
-| `GoPing-Setup-v1.0.3-win-x64.exe.sha256` | Checksum for the installer. |
+| `Wisp-win-x64.zip` | In-app update payload. The updater prefers this asset and extracts `Wisp.exe`. |
+| `Wisp-win-x64.zip.sha256` | Checksum for the zip, verified before apply when present. |
+| `Wisp-Setup-v1.0.3-win-x64.exe` | Manual install. Also used by the in-app updater when a release has no zip. |
+| `Wisp-Setup-v1.0.3-win-x64.exe.sha256` | Checksum for the installer. |
 
-The update source is hardcoded to `https://github.com/RealBibus/GoPing`. An installer update runs with `/VERYSILENT /NORESTART /NOCANCEL /CLOSEAPPLICATIONS`, then the client restarts. After a successful update the success notice and release notes are shown again.
+The update source is hardcoded to `https://github.com/RealBibus/Wisp`. An installer update runs with `/VERYSILENT /NORESTART /NOCANCEL /CLOSEAPPLICATIONS`, then the client restarts. After a successful update the success notice and release notes are shown again.
