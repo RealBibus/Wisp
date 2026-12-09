@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.goping.config.LiveLimits;
 import com.goping.domain.Message;
 import com.goping.repository.ChatRepository;
+import com.goping.repository.UserRepository;
 import com.goping.service.MessageService;
 import com.goping.web.DtoMapper;
 import jakarta.annotation.PostConstruct;
@@ -36,14 +37,28 @@ public class CallSignalingService {
 
     private static final Logger log = LoggerFactory.getLogger(CallSignalingService.class);
     private static final Duration CALL_TTL = Duration.ofMinutes(10);
+    /**
+     * Неотвеченный звонок живёт на сервере не дольше 2,5 минут: клиент сам
+     * сбрасывает гудки через 2 минуты, сервер — страховка для случая, когда
+     * звонящий пропал (закрыл приложение, умер WebSocket) и его call.end
+     * никогда не дойдёт. Без этого «мёртвый» инвайт висит в памяти и при
+     * следующем подключении вызываемого доставляется как фантомный звонок.
+     */
+    private static final Duration RING_TTL = Duration.ofSeconds(150);
+    /** Сколько секунд ждать живого WebSocket звонящего, прежде чем снять гудки. */
+    private static final Duration RING_CALLER_LIVENESS = Duration.ofSeconds(30);
 
-    private record CallState(UUID callId, UUID chatId, UUID callerId, UUID calleeId, Instant updatedAt, Instant acceptedAt, boolean video) {
+    private record CallState(UUID callId, UUID chatId, UUID callerId, UUID calleeId, Instant updatedAt, Instant acceptedAt, boolean video, boolean delivered) {
         CallState touch() {
-            return new CallState(callId, chatId, callerId, calleeId, Instant.now(), acceptedAt, video);
+            return new CallState(callId, chatId, callerId, calleeId, Instant.now(), acceptedAt, video, delivered);
         }
 
         CallState accepted() {
-            return new CallState(callId, chatId, callerId, calleeId, Instant.now(), Instant.now(), video);
+            return new CallState(callId, chatId, callerId, calleeId, Instant.now(), Instant.now(), video, delivered);
+        }
+
+        CallState markDelivered() {
+            return new CallState(callId, chatId, callerId, calleeId, updatedAt, acceptedAt, video, true);
         }
 
         boolean participates(UUID userId) {
@@ -62,6 +77,7 @@ public class CallSignalingService {
     private final DtoMapper mapper;
     private final ObjectMapper json;
     private final LiveLimits limits;
+    private final UserRepository users;
     private final ConcurrentHashMap<UUID, CallState> calls = new ConcurrentHashMap<>();
     private final ScheduledExecutorService sweeper = Executors.newSingleThreadScheduledExecutor(runnable -> {
         Thread thread = new Thread(runnable, "goping-call-sweeper");
@@ -71,7 +87,7 @@ public class CallSignalingService {
 
     public CallSignalingService(RealtimeHub hub, ChatRepository chats, MessageService messages,
                                 @Lazy RealtimeEvents events, DtoMapper mapper, ObjectMapper json,
-                                LiveLimits limits) {
+                                LiveLimits limits, UserRepository users) {
         this.hub = hub;
         this.chats = chats;
         this.messages = messages;
@@ -79,6 +95,7 @@ public class CallSignalingService {
         this.mapper = mapper;
         this.json = json;
         this.limits = limits;
+        this.users = users;
     }
 
     @PostConstruct
@@ -94,6 +111,7 @@ public class CallSignalingService {
     private void sweep() {
         try {
             expireStale();
+            expireCallerlessRings();
             expireLongCalls();
         } catch (Exception e) {
             log.debug("call sweep failed: {}", e.getMessage());
@@ -117,15 +135,30 @@ public class CallSignalingService {
         }
 
         CallState call = new CallState(callId, chatId, from, peer.get(), Instant.now(), null,
-                root.path("video").asBoolean(false));
+                root.path("video").asBoolean(false), false);
         calls.put(callId, call);
         expireStale();
         expireLongCalls();
 
         log.info("call invite routed callId={} chatId={} from={} to={} calleeConnected={}",
                 callId, chatId, from, peer.get(), hub.isConnected(peer.get()));
+        if (!hub.isConnected(peer.get())) {
+            // Офлайн — не повод рвать звонок: звонящий имеет право дозвониться.
+            // Инвайт остаётся в памяти и уйдёт, как только вызываемый подключится
+            // (deliverPendingInvites при следующем WebSocket-соединении). Если за
+            // RING_TTL он так и не ответил, свипер снимет гудки с "no-answer".
+            return;
+        }
         Map<String, Object> event = event(call, "call.invite", from, null);
+        event.put("fromName", displayName(from));
         hub.sendToUser(peer.get(), event);
+    }
+
+    /** Отображаемое имя пользователя для карточки входящего звонка у собеседника. */
+    private String displayName(UUID userId) {
+        return users.findById(userId)
+                .map(u -> u.nickname() == null || u.nickname().isBlank() ? u.username() : u.nickname())
+                .orElse("");
     }
 
     public void accept(UUID from, JsonNode root) {
@@ -166,6 +199,8 @@ public class CallSignalingService {
             JsonNode data = root.get("data");
             event.put("data", data == null || data.isNull() ? new LinkedHashMap<String, Object>() : data);
             hub.sendToUser(peer, event);
+            log.info("call signal forwarded kind={} bytes={} from={} to={}", kind,
+                    root.toString().length(), from, peer);
         });
     }
 
@@ -177,15 +212,20 @@ public class CallSignalingService {
         });
     }
 
-    /** Доставить входящие инвайты, которые ждали, пока пользователь был офлайн. */
+    /** Доставить входящие инвайты, которые ждали, пока пользователь был офлайн.
+     * Каждый инвайт доставляется ровно один раз: без этого переподключения
+     * WebSocket (сеть мигнула) показывали один и тот же звонок снова и снова,
+     * даже после того как пользователь его закрыл. */
     public void deliverPendingInvites(UUID userId) {
         expireStale();
         expireLongCalls();
         for (CallState call : calls.values()) {
             if (!call.calleeId().equals(userId)) continue;
-            if (call.acceptedAt() != null) continue;
-            if (call.updatedAt().isBefore(Instant.now().minus(CALL_TTL))) continue;
+            if (call.acceptedAt() != null || call.delivered()) continue;
+            if (call.updatedAt().isBefore(Instant.now().minus(RING_TTL))) continue;
+            if (!calls.replace(call.callId(), call, call.markDelivered())) continue;
             Map<String, Object> event = event(call, "call.invite", call.callerId(), null);
+            event.put("fromName", displayName(call.callerId()));
             hub.sendToUser(userId, event);
             log.info("delivered pending call invite callId={} to={}", call.callId(), userId);
         }
@@ -251,9 +291,30 @@ public class CallSignalingService {
     }
 
     private void expireStale() {
-        Instant threshold = Instant.now().minus(CALL_TTL);
+        Instant now = Instant.now();
         for (CallState call : calls.values()) {
-            if (call.updatedAt().isBefore(threshold) && calls.remove(call.callId(), call)) {
+            // Гудки снимаются быстрее «мёртвых» принятых звонков: фантомный
+            // инвайт, красящийся вызываемому после переподключения, хуже
+            // потерянной записи о звонке. Неотвеченные (включая дозвон до
+            // офлайна) отбойсятся как "no-answer" — клиент покажет ошибку.
+            Duration ttl = call.acceptedAt() == null ? RING_TTL : CALL_TTL;
+            if (call.updatedAt().isBefore(now.minus(ttl)) && calls.remove(call.callId(), call)) {
+                closeCall(call, call.acceptedAt() == null ? "no-answer" : "timeout", call.callerId());
+            }
+        }
+    }
+
+    /** Гудки без живого звонящего — мусор: он уже не получит ни accept, ни сигнал. */
+    private void expireCallerlessRings() {
+        Instant threshold = Instant.now().minus(RING_CALLER_LIVENESS);
+        for (CallState call : calls.values()) {
+            if (call.acceptedAt() != null
+                    || call.updatedAt().isAfter(threshold)
+                    || hub.isConnected(call.callerId())) {
+                continue;
+            }
+            if (calls.remove(call.callId(), call)) {
+                log.info("dropped callerless ring callId={} caller={}", call.callId(), call.callerId());
                 closeCall(call, "timeout", call.callerId());
             }
         }

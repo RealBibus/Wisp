@@ -33,6 +33,8 @@ public class AuthFilter extends OncePerRequestFilter {
             "/api/v1/auth/github/start",
             "/api/v1/auth/github/callback",
             "/api/v1/auth/github/poll",
+            "/api/v1/auth/telegram/start",
+            "/api/v1/auth/telegram/poll",
             "/api/v1/users/username-available"
     );
 

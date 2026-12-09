@@ -97,7 +97,9 @@ public class RealtimeWebSocketHandler extends TextWebSocketHandler {
             log.info("ws recv type={} from={}", type, userId);
         }
         switch (type) {
-            case "ping" -> session.sendMessage(new TextMessage("{\"type\":\"pong\"}"));
+            // Каждый ping — это heartbeat: по нему presence отличает живой
+            // сокет от «зомби» после обрыва сети (сессия висит, клиент молчит).
+            case "ping" -> { presence.heartbeat(userId); session.sendMessage(new TextMessage("{\"type\":\"pong\"}")); }
             case "typing" -> handleTyping(userId, root);
             case "read" -> handleRead(userId, root);
             case "call.invite" -> { log.info("ws call.invite from={} chatId={}", userId, root.path("chatId").asText()); calls.invite(userId, root); }
@@ -121,8 +123,13 @@ public class RealtimeWebSocketHandler extends TextWebSocketHandler {
         } catch (IllegalArgumentException e) {
             return;
         }
+        boolean stopped = root.path("stopped").asBoolean(false);
         try {
-            chats.markTyping(userId, chatId);
+            if (stopped) {
+                presence.clearTyping(chatId, userId);
+            } else {
+                chats.markTyping(userId, chatId);
+            }
         } catch (Exception e) {
             return;
         }
@@ -130,6 +137,9 @@ public class RealtimeWebSocketHandler extends TextWebSocketHandler {
         event.put("type", "typing");
         event.put("chatId", chatId.toString());
         event.put("userId", userId.toString());
+        if (stopped) {
+            event.put("stopped", true);
+        }
         hub.sendToChatExcept(chatId, userId, event);
     }
 
@@ -163,17 +173,38 @@ public class RealtimeWebSocketHandler extends TextWebSocketHandler {
         }
     }
 
-    private void broadcastPresence(UUID userId, boolean online) {
+    private void broadcastPresence(UUID userId, boolean connected) {
         Map<String, Object> event = new LinkedHashMap<>();
         event.put("type", "presence");
         event.put("userId", userId.toString());
-        event.put("online", online);
+        // Невидимка при подключении/отключении выглядит офлайн, как и положено.
+        event.put("online", presence.isOnline(userId));
+        event.put("status", presence.effectiveStatus(userId));
         Instant lastSeen = presence.lastSeenAt(userId);
         if (lastSeen != null) {
             event.put("lastSeenAt", lastSeen.toString());
         }
+        Instant until = presence.manualStatusUntil(userId);
+        if (until != null) {
+            event.put("statusUntil", until.toString());
+        }
         for (UUID peer : chats.listPeerIds(userId)) {
-            hub.sendToUser(peer, event);
+            // Невидимка не видит чужих статусов: ему всё приходит как офлайн,
+            // но с честным временем последнего посещения.
+            if (presence.hidesPresence(peer)) {
+                Map<String, Object> hidden = new LinkedHashMap<>();
+                hidden.put("type", "presence");
+                hidden.put("userId", userId.toString());
+                hidden.put("online", false);
+                hidden.put("status", "offline");
+                Instant peerLastSeen = presence.lastSeenFor(peer, userId);
+                if (peerLastSeen != null) {
+                    hidden.put("lastSeenAt", peerLastSeen.toString());
+                }
+                hub.sendToUser(peer, hidden);
+            } else {
+                hub.sendToUser(peer, event);
+            }
         }
     }
 }

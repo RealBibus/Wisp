@@ -434,3 +434,6 @@ goping/tmp_clean.ps1
 
 # GoPing: local emoji set (about 176 MB, 2358 SVG files)
 **/emojiP/
+
+# Whisper engine (large binaries, ~200 MB) — provisioned locally on the server host
+goping/server/models/whisper/

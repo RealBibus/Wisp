@@ -15,6 +15,8 @@ public record UserDto(
         Instant updatedAt,
         boolean online,
         Instant lastSeenAt,
+        String status,
+        Instant statusUntil,
         String avatarDisplayUrl
 ) {
 }

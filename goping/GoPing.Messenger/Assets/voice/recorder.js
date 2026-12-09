@@ -263,4 +263,65 @@
   };
 
   window.voiceRecorder = { start, stop, cancel };
+
+  window.voiceTranscriber = {
+    // WAV 16 кГц моно для серверного движка распознавания (Vosk).
+    async renderWav(arg) {
+      const options = arg || {};
+      const id = options.id || null;
+      try {
+        const bytes = bytesFromBase64(options.base64);
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        const probe = new AudioCtx();
+        try {
+          const decoded = await probe.decodeAudioData(
+            bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+          const seconds = Math.min(decoded.duration, 60);
+          const offline = new OfflineAudioContext(1, Math.max(1, Math.ceil(seconds * 16000)), 16000);
+          const source = offline.createBufferSource();
+          source.buffer = decoded;
+          source.connect(offline.destination);
+          source.start(0);
+          const rendered = await offline.startRendering();
+          const samples = rendered.getChannelData(0);
+          const pcm = new Int16Array(samples.length);
+          for (let i = 0; i < samples.length; i++) {
+            pcm[i] = Math.round(Math.max(-1, Math.min(1, samples[i])) * 32767);
+          }
+          // 44-байтный WAV-заголовок, PCM 16 бит моно.
+          const header = new ArrayBuffer(44);
+          const view = new DataView(header);
+          const str = (offset, value) => {
+            for (let i = 0; i < value.length; i++) view.setUint8(offset + i, value.charCodeAt(i));
+          };
+          str(0, 'RIFF');
+          view.setUint32(4, 36 + pcm.byteLength, true);
+          str(8, 'WAVE');
+          str(12, 'fmt ');
+          view.setUint32(16, 16, true);
+          view.setUint16(20, 1, true);
+          view.setUint16(22, 1, true);
+          view.setUint32(24, 16000, true);
+          view.setUint32(28, 32000, true);
+          view.setUint16(32, 2, true);
+          view.setUint16(34, 16, true);
+          str(36, 'data');
+          view.setUint32(40, pcm.byteLength, true);
+          const out = new Uint8Array(44 + pcm.byteLength);
+          out.set(new Uint8Array(header), 0);
+          out.set(new Uint8Array(pcm.buffer), 44);
+          let binary = '';
+          const chunkSize = 0x8000;
+          for (let i = 0; i < out.length; i += chunkSize) {
+            binary += String.fromCharCode.apply(null, out.subarray(i, i + chunkSize));
+          }
+          post('transcript:wav', { id, wavBase64: btoa(binary) });
+        } finally {
+          try { await probe.close(); } catch (_) {}
+        }
+      } catch (e) {
+        post('transcript:wav', { id, wavBase64: '', error: errText(e) });
+      }
+    }
+  };
 })();

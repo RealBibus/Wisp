@@ -96,7 +96,9 @@ public final class Validation {
     }
 
     public static Checked message(String raw, int maxLength) {
-        String text = raw == null ? "" : raw.strip();
+        // Some clients (Avalonia TextBox) insert "\r\n"; "\r" is an ISO control,
+        // so normalize CRLF/CR to "\n" before validating.
+        String text = raw == null ? "" : raw.strip().replace("\r\n", "\n").replace("\r", "\n");
         if (text.isEmpty()) {
             return Checked.fail(text, "сообщение не может быть пустым");
         }

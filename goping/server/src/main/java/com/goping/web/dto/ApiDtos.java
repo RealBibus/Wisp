@@ -42,6 +42,12 @@ public final class ApiDtos {
     public record GithubPollResponse(String status, AuthResponse auth) {
     }
 
+    public record TelegramStartResponse(String link, String state, Instant expiresAt) {
+    }
+
+    public record TelegramPollResponse(String status, AuthResponse auth) {
+    }
+
     public record CreateServerTokenRequest(String label) {
     }
 
@@ -75,9 +81,13 @@ public final class ApiDtos {
             Instant lastMessageAt,
             boolean peerOnline,
             Instant peerLastSeenAt,
+            String peerStatus,
             boolean peerTyping,
             int unreadCount,
-            String avatarDisplayUrl
+            String avatarDisplayUrl,
+            boolean pinned,
+            boolean muted,
+            Instant mutedUntil
     ) {
     }
 
@@ -117,7 +127,11 @@ public final class ApiDtos {
     public record ClientConfigDto(boolean allowDeleteOthersMessages, LimitsDto limits) {
     }
 
-    public record PollOptionDto(String id, String text, int votes) {
+    /** Open Graph / oEmbed metadata used for message link previews. */
+    public record LinkPreviewDto(String url, String host, String title, String thumbnail) {
+    }
+
+    public record PollOptionDto(String id, String text, int votes, List<String> voters) {
     }
 
     public record PollDto(

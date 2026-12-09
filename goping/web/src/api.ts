@@ -5,6 +5,7 @@ import type {
   ChatListResponse,
   ClientConfigDto,
   LimitsDto,
+  LinkPreviewDto,
   MessageDto,
   MessageListResponse,
   PollDto,
@@ -14,8 +15,8 @@ import type {
 
 const SESSION_KEY = 'goping.session';
 const SERVERS_KEY = 'goping.servers';
-export const DEFAULT_SERVER = 'http://localhost:8080';
-export const SERVER_PRESETS = [DEFAULT_SERVER, 'http://26.68.224.240:8080'];
+export const DEFAULT_SERVER = 'http://26.68.224.240:8080';
+export const SERVER_PRESETS = [DEFAULT_SERVER, 'http://localhost:8080'];
 
 export class ApiError extends Error {
   status: number;
@@ -305,6 +306,14 @@ export class ApiClient {
     return this.request('/users/me/avatar', { method: 'POST', body: form });
   }
 
+  /** Manual presence status (online / idle / dnd / invisible); minutes null = until changed. */
+  setStatus(status: string, durationMinutes?: number | null): Promise<void> {
+    return this.request('/presence/status', {
+      method: 'POST',
+      body: JSON.stringify({ status, durationMinutes: durationMinutes ?? null }),
+    });
+  }
+
   deleteAvatar(): Promise<{ user: UserDto }> {
     return this.request('/users/me/avatar', { method: 'DELETE' });
   }
@@ -333,6 +342,22 @@ export class ApiClient {
 
   pins(chatId: string): Promise<MessageListResponse> {
     return this.request(`/chats/${chatId}/pins`);
+  }
+
+  // ---------- расшифровка голосовых (Vosk на сервере) ----------
+
+  getVoiceTranscript(messageId: string): Promise<{ text: string; source: string }> {
+    return this.request(`/messages/${messageId}/transcript`);
+  }
+
+  /** Расшифровка серверным движком (Vosk ru+en): WAV 16 кГц моно в multipart. */
+  recognizeVoice(messageId: string, wav: Blob): Promise<{ text: string; confidence: number; source: string; engine?: boolean }> {
+    const form = new FormData();
+    form.append('audio', wav, 'voice.wav');
+    return this.request(`/messages/${messageId}/transcript/recognize`, {
+      method: 'POST',
+      body: form,
+    });
   }
 
   sendText(chatId: string, text: string, replyToId?: string): Promise<MessageDto> {
@@ -370,8 +395,27 @@ export class ApiClient {
     });
   }
 
-  sendTyping(chatId: string): Promise<void> {
-    return this.request(`/chats/${chatId}/typing`, { method: 'POST' });
+  sendTyping(chatId: string, stopped = false): Promise<void> {
+    return this.request(`/chats/${chatId}/typing`, {
+      method: 'POST',
+      body: JSON.stringify({ stopped }),
+    });
+  }
+
+  setChatPinned(chatId: string, pinned: boolean): Promise<void> {
+    return this.request(`/chats/${chatId}/pin`, { method: pinned ? 'POST' : 'DELETE' });
+  }
+
+  setChatMuted(chatId: string, muted: boolean, minutes?: number | null): Promise<void> {
+    if (!muted) return this.request(`/chats/${chatId}/mute`, { method: 'DELETE' });
+    return this.request(`/chats/${chatId}/mute`, {
+      method: 'POST',
+      body: JSON.stringify(minutes ? { minutes } : {}),
+    });
+  }
+
+  deleteChat(chatId: string): Promise<void> {
+    return this.request(`/chats/${chatId}`, { method: 'DELETE' });
   }
 
   markRead(chatId: string): Promise<void> {
@@ -446,8 +490,21 @@ export class ApiClient {
     });
   }
 
+  withdrawPollVote(chatId: string, pollId: string): Promise<PollDto> {
+    return this.request(`/chats/${chatId}/polls/${pollId}/vote`, { method: 'DELETE' });
+  }
+
+  closePoll(chatId: string, pollId: string): Promise<PollDto> {
+    return this.request(`/chats/${chatId}/polls/${pollId}/close`, { method: 'POST' });
+  }
+
   config(): Promise<ClientConfigDto> {
     return this.request('/client-config');
+  }
+
+  /** Open Graph metadata for a message link (server-side fetch avoids browser CORS). */
+  linkPreview(url: string): Promise<LinkPreviewDto> {
+    return this.request('/link-preview?url=' + encodeURIComponent(url));
   }
 
   rtcConfig(): Promise<{ iceServers: RTCIceServer[] }> {

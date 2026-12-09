@@ -30,6 +30,8 @@ public record AppProperties(
         String githubClientSecret,
         String githubCallbackUrl,
         String githubScope,
+        String telegramBotToken,
+        String telegramProxy,
         int maxTextLength,
         int maxVoiceSeconds,
         int maxCallMinutes,
@@ -48,8 +50,8 @@ public record AppProperties(
         this(databasePath, jwtSecret, jwtIssuer, accessTokenTtl, refreshTokenTtl, uploadDir,
                 publicBaseUrl, maxAvatarBytes, authRateLimit, availabilityRateLimit, corsOrigins,
                 autoMigrate, allowDeleteOthersMessages, adminSecret, messageKey, githubClientId,
-                githubClientSecret, githubCallbackUrl, githubScope,
-                4000, 300, 0, 524288000L, 400);
+                githubClientSecret, githubCallbackUrl, githubScope, "",
+                "", 4000, 300, 0, 524288000L, 400);
     }
 
     @ConstructorBinding
@@ -121,10 +123,16 @@ public record AppProperties(
         if (githubScope == null || githubScope.isBlank()) {
             githubScope = "read:user";
         }
+        telegramBotToken = telegramBotToken == null ? "" : telegramBotToken.trim();
+        telegramProxy = telegramProxy == null ? "" : telegramProxy.trim();
     }
 
     public boolean githubConfigured() {
         return !githubClientId.isBlank() && !githubClientSecret.isBlank();
+    }
+
+    public boolean telegramConfigured() {
+        return !telegramBotToken.isBlank();
     }
 
     public boolean adminEnabled() {

@@ -89,6 +89,23 @@ public class MediaStore {
         return MEDIA_PREFIX + fileName;
     }
 
+    /** Saves a downloaded avatar (e.g. a Telegram profile photo) from raw bytes. */
+    public String saveAvatarBytes(byte[] bytes) throws IOException {
+        if (bytes == null || bytes.length == 0) {
+            throw unsupported();
+        }
+        if (bytes.length > maxBytes) {
+            throw new ApiException(HttpStatus.PAYLOAD_TOO_LARGE, "AVATAR_TOO_LARGE", "Файл слишком большой");
+        }
+        String extension = inspectImage(bytes);
+        if (extension.isEmpty()) {
+            throw unsupported();
+        }
+        String fileName = UUID.randomUUID() + extension;
+        Files.write(avatarsDir.resolve(fileName), bytes);
+        return MEDIA_PREFIX + fileName;
+    }
+
     /**
      * Сохраняет голосовое сообщение, возвращает относительный путь /media/voice/....
      */
@@ -100,8 +117,7 @@ public class MediaStore {
         if (file.getSize() > fileLimit) {
             throw new ApiException(HttpStatus.PAYLOAD_TOO_LARGE, "VOICE_TOO_LARGE", "Голосовое сообщение слишком большое");
         }
-        byte[] bytes = file.getBytes();
-        if (bytes.length == 0 || bytes.length > fileLimit) {
+        if (file.getSize() == 0 || file.getSize() > fileLimit) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_VOICE", "Голосовое сообщение пустое или слишком большое");
         }
 
@@ -114,7 +130,9 @@ public class MediaStore {
         }
 
         String fileName = UUID.randomUUID() + ext;
-        Files.write(voiceDir.resolve(fileName), bytes);
+        try (java.io.InputStream in = file.getInputStream()) {
+            Files.copy(in, voiceDir.resolve(fileName), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        }
         return VOICE_PREFIX + fileName;
     }
 
@@ -127,14 +145,6 @@ public class MediaStore {
         if (file.getSize() > fileLimit) {
             throw new ApiException(HttpStatus.PAYLOAD_TOO_LARGE, "FILE_TOO_LARGE", "Файл слишком большой");
         }
-        byte[] bytes = file.getBytes();
-        if (bytes.length == 0) {
-            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_MEDIA", "Файл пустой");
-        }
-        if (bytes.length > fileLimit) {
-            throw new ApiException(HttpStatus.PAYLOAD_TOO_LARGE, "FILE_TOO_LARGE", "Файл слишком большой");
-        }
-
         String originalName = file.getOriginalFilename() == null ? "" : file.getOriginalFilename();
         String extension = safeExtension(originalName);
         if (extension.isEmpty()) extension = "bin";
@@ -146,9 +156,14 @@ public class MediaStore {
         Files.createDirectories(targetDir);
         String fileName = UUID.randomUUID() + "." + extension;
         Path target = targetDir.resolve(fileName);
-        Files.write(target, bytes);
+        // Stream straight to disk: reading getBytes() would hold the whole
+        // (up to max-file-bytes) upload on the heap and spike memory usage.
+        try (java.io.InputStream in = file.getInputStream()) {
+            Files.copy(in, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        }
+        long sizeBytes = Files.size(target);
         return new StoredMedia(CHAT_MEDIA_PREFIX + folder + "/" + fileName,
-                safeFileName(originalName), bytes.length, mime, target);
+                safeFileName(originalName), sizeBytes, mime, target);
     }
 
     public void deleteMedia(StoredMedia media) {

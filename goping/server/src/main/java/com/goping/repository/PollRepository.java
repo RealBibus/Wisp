@@ -4,6 +4,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowCallbackHandler;
 import org.springframework.stereotype.Repository;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -106,6 +107,39 @@ public class PollRepository {
                 (RowCallbackHandler) rs -> counts.put(rs.getString("option_id"), rs.getInt("votes")),
                 pollId);
         return counts;
+    }
+
+    public Map<String, List<String>> voters(String pollId) {
+        Map<String, List<String>> voters = new LinkedHashMap<>();
+        jdbc.query("""
+                        SELECT v.option_id, COALESCE(NULLIF(u.nickname, ''), u.username) AS name
+                        FROM poll_votes v
+                        JOIN users u ON u.id = v.user_id
+                        WHERE v.poll_id = ?
+                        ORDER BY v.created_at ASC
+                        """,
+                (RowCallbackHandler) rs -> voters
+                        .computeIfAbsent(rs.getString("option_id"), k -> new ArrayList<>())
+                        .add(rs.getString("name")),
+                pollId);
+        return voters;
+    }
+
+    public void close(String pollId) {
+        jdbc.update("""
+                        UPDATE polls
+                        SET closed = 1
+                        WHERE id = ?
+                        """,
+                pollId);
+    }
+
+    public void deleteVote(String pollId, String userId) {
+        jdbc.update("""
+                        DELETE FROM poll_votes
+                        WHERE poll_id = ? AND user_id = ?
+                        """,
+                pollId, userId);
     }
 
     public String myVote(String pollId, String userId) {

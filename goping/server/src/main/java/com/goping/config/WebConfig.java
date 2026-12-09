@@ -41,7 +41,9 @@ public class WebConfig implements WebMvcConfigurer {
     public void addResourceHandlers(ResourceHandlerRegistry registry) {
         registry.addResourceHandler("/media/**")
                 .addResourceLocations(mediaStore.resourceLocation())
-                .setCacheControl(CacheControl.maxAge(Duration.ofDays(1)).cachePublic());
+                // Media file names are UUIDs and never change content, so clients
+                // can keep them for a month without revalidating (immutable).
+                .setCacheControl(CacheControl.maxAge(Duration.ofDays(30)).cachePublic().immutable());
     }
 
     /**

@@ -38,6 +38,7 @@ public class AuthService {
     private final TokenService tokens;
     private final ServerTokenService serverTokens;
     private final DefaultAvatarService avatars;
+    private final com.goping.media.MediaStore mediaStore;
     private final Duration refreshTtl;
     private final SecureRandom random = new SecureRandom();
     private final ConcurrentHashMap<UUID, Object> activationLocks = new ConcurrentHashMap<>();
@@ -56,12 +57,14 @@ public class AuthService {
                        TokenService tokens,
                        ServerTokenService serverTokens,
                        DefaultAvatarService avatars,
+                       com.goping.media.MediaStore mediaStore,
                        AppProperties properties) {
         this.users = users;
         this.sessions = sessions;
         this.tokens = tokens;
         this.serverTokens = serverTokens;
         this.avatars = avatars;
+        this.mediaStore = mediaStore;
         this.refreshTtl = properties.refreshTokenTtl();
     }
 
@@ -145,6 +148,29 @@ public class AuthService {
         return issue(created, meta);
     }
 
+    /** Вход через Telegram-бота: первый раз создаёт профиль, дальше узнаёт по telegram_id. */
+    @Transactional
+    public AuthResult loginWithTelegram(com.goping.telegram.TelegramLoginService.Profile profile, SessionMeta meta) {
+        String telegramId = Long.toString(profile.id());
+        Optional<User> existing = users.findByTelegramId(telegramId);
+        if (existing.isPresent()) {
+            return issue(existing.get(), meta);
+        }
+
+        User created = newTelegramUser(profile);
+        try {
+            users.create(created);
+        } catch (ApiException e) {
+            if ("TELEGRAM_ALREADY_LINKED".equals(e.code())) {
+                return issue(users.findByTelegramId(telegramId)
+                        .orElseThrow(ApiException::githubAuthFailed), meta);
+            }
+            throw e;
+        }
+        avatars.generateForUser(created);
+        return issue(created, meta);
+    }
+
     /**
      * Меняет refresh-токен на новую пару. Повторное использование отозванного
      * токена отзывает все сессии пользователя.
@@ -207,7 +233,7 @@ public class AuthService {
         String nickname = "Ping " + randomUpper(4);
         Instant now = Instant.now();
         return new User(UUID.randomUUID(), username, nickname, "", null, null, null,
-                avatars.randomColor(), now, now);
+                null, avatars.randomColor(), now, now);
     }
 
     private User newGithubUser(GitHubClient.Profile profile) {
@@ -219,7 +245,52 @@ public class AuthService {
                 : null;
         Instant now = Instant.now();
         return new User(UUID.randomUUID(), username, nickname, "", null, avatarUrl,
-                Long.toString(profile.id()), avatars.randomColor(), now, now);
+                Long.toString(profile.id()), null, avatars.randomColor(), now, now);
+    }
+
+    private User newTelegramUser(com.goping.telegram.TelegramLoginService.Profile profile) {
+        String username = uniqueUsername(sanitizeTelegramLogin(profile.username(), profile.id()));
+        String nickname = telegramNickname(profile.displayName(), profile.username());
+        String avatarPath = null;
+        if (profile.photo() != null && profile.photo().length > 0) {
+            try {
+                avatarPath = mediaStore.saveAvatarBytes(profile.photo());
+            } catch (Exception ignored) {
+                // Дефолтная аватарка будет сгенерирована ниже.
+            }
+        }
+        Instant now = Instant.now();
+        return new User(UUID.randomUUID(), username, nickname, "", avatarPath, null,
+                null, Long.toString(profile.id()), avatars.randomColor(), now, now);
+    }
+
+    private static String sanitizeTelegramLogin(String username, long telegramId) {
+        String lower = username == null ? "" : username.toLowerCase(java.util.Locale.ROOT);
+        StringBuilder builder = new StringBuilder();
+        for (char c : lower.toCharArray()) {
+            builder.append((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' ? c : '_');
+        }
+        String value = builder.toString();
+        if (value.isEmpty() || value.charAt(0) < 'a' || value.charAt(0) > 'z') {
+            value = "tg_" + (value.isEmpty() ? Long.toString(telegramId) : value);
+        }
+        if (value.length() > 32) {
+            value = value.substring(0, 32);
+        }
+        return value;
+    }
+
+    private static String telegramNickname(String displayName, String username) {
+        String raw = displayName == null || displayName.isBlank()
+                ? (username == null || username.isBlank() ? "Telegram user" : username)
+                : displayName;
+        String clean = raw.trim();
+        if (clean.codePointCount(0, clean.length()) > 50) {
+            int end = clean.offsetByCodePoints(0, 50);
+            clean = clean.substring(0, end);
+        }
+        Validation.Checked checked = Validation.nickname(clean);
+        return checked.hasError() ? "Telegram user" : checked.value();
     }
 
     private String uniqueUsername(String base) {

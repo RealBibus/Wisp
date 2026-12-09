@@ -23,6 +23,9 @@ public static class AppLog
     public static void Error(string message) => Add("ERROR", message);
     public static void Debug(string message) => Add("DEBUG", message);
 
+    /// <summary>Full path of the on-disk log file; null until the first entry.</summary>
+    public static string? FilePath => _filePath;
+
     public static IReadOnlyList<Entry> Snapshot()
     {
         lock (Gate) return Entries.ToArray();

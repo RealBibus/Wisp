@@ -1,5 +1,7 @@
 using System.IO;
 using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
 using GoPing.Models;
 
 namespace GoPing.Services;
@@ -9,9 +11,12 @@ public sealed class AppSettings
     public bool RaiseWindowOnIncomingCall { get; set; } = true;
     public bool ShowMessageNotifications { get; set; } = true;
     public bool MicrophonePermissionGranted { get; set; }
-    public int ScreenShareFps { get; set; } = 30;
+    public int ScreenShareFps { get; set; } = 60;
     public string ScreenCaptureMode { get; set; } = "Auto";
     public string ScreenShareQuality { get; set; } = "HD";
+    /// <summary>Draw the mouse cursor into shared frames (DXGI duplication does
+    /// not composite it by itself).</summary>
+    public bool ScreenShareShowCursor { get; set; } = true;
     public bool UseBetaUpdates { get; set; }
 
     private string _updateGitHubRepo = UpdateService.DefaultGitHubRepo;
@@ -26,6 +31,7 @@ public sealed class AppSettings
 
     public List<ServerEntry> Servers { get; set; } = new();
     public string ActiveServerId { get; set; } = string.Empty;
+    /// <summary>Legacy toggle kept for settings-file compatibility; typing is a release feature now.</summary>
     public bool ExperimentalTyping { get; set; }
     /// <summary>Legacy toggle kept for settings-file compatibility; superseded by NotificationStyle.</summary>
     public bool NativeNotifications { get; set; } = true;
@@ -49,6 +55,9 @@ public sealed class AppSettings
     public long MaxFileBytes { get; set; } = 524288000;
     /// <summary>Общая скорость воспроизведения голосовых, как в Telegram.</summary>
     public double VoiceSpeed { get; set; } = 1;
+    /// <summary>Когда выключено, медиа (фото/видео) и файлы не скачиваются сами:
+    /// в чате показывается заглушка с кнопкой скачивания.</summary>
+    public bool AutoDownloadMedia { get; set; } = true;
 
     /// <summary>Returns the selected server, or null when no server is selected.</summary>
     public ServerEntry? ActiveServer
@@ -129,7 +138,21 @@ public static class AppSettingsStore
         {
             string path = SettingsPath;
             if (!File.Exists(path)) return new AppSettings();
-            string json = File.ReadAllText(path);
+            // Brief retry: another instance may hold the file for a moment.
+            string? json = null;
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                try
+                {
+                    json = File.ReadAllText(path);
+                    break;
+                }
+                catch (IOException) when (attempt < 2)
+                {
+                    Thread.Sleep(100);
+                }
+            }
+            if (json is null) return new AppSettings();
             AppSettings? loaded = JsonSerializer.Deserialize<AppSettings>(json, Json);
             AppSettings settings = loaded ?? new AppSettings();
             settings.Servers ??= new List<ServerEntry>();
@@ -146,7 +169,62 @@ public static class AppSettingsStore
         try
         {
             settings.Servers ??= new List<ServerEntry>();
-            File.WriteAllText(SettingsPath, JsonSerializer.Serialize(settings, Json));
+            string json = JsonSerializer.Serialize(settings, Json);
+            // Write on a background thread: a blocked filesystem (antivirus scan,
+            // oplock held by a frozen second instance) must never freeze the UI
+            // thread — a TwoWay binding can call Save right on DataContext attach.
+            Task.Run(() => WriteSettings(json));
+            LogSaveStorm();
+        }
+        catch
+        {
+            // ignore - settings are best-effort
+        }
+    }
+
+    private static int _saveCount;
+    private static int _savesSinceStormLog;
+    private static long _lastStormLogMs = -10_000;
+
+    /// <summary>Diagnostics for the "second window login hang": a genuine save
+    /// storm (several saves per second) is logged once per second. A normal
+    /// one-save-per-event flow used to spam the console with stack traces.</summary>
+    private static void LogSaveStorm()
+    {
+        int n = Interlocked.Increment(ref _saveCount);
+        Interlocked.Increment(ref _savesSinceStormLog);
+        long now = Environment.TickCount64;
+        if (now - _lastStormLogMs >= 1000 && Interlocked.Exchange(ref _lastStormLogMs, now) != now)
+        {
+            int burst = Interlocked.Exchange(ref _savesSinceStormLog, 0);
+            if (burst >= 3)
+                GoPing.Services.AppLog.Warn($"settings save storm: {burst} saves in the last second (total #{n})");
+        }
+    }
+
+    private static void WriteSettings(string json)
+    {
+        try
+        {
+            string path = SettingsPath;
+            string tmp = path + ".tmp";
+            // Atomic replace via temp file: a concurrent reader (Load in another
+            // instance) never sees a half-written JSON.
+            for (int attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    using (FileStream fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.Read))
+                    using (var writer = new StreamWriter(fs))
+                        writer.Write(json);
+                    File.Move(tmp, path, true);
+                    return;
+                }
+                catch (IOException) when (attempt < 5)
+                {
+                    Thread.Sleep(50 * (attempt + 1));
+                }
+            }
         }
         catch
         {

@@ -202,6 +202,9 @@ public sealed class VideoPosterService : IDisposable
             WS_POPUP, -24000, -24000, 400, 225, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
     }
 
+    /// <summary>Drops the in-memory poster cache (used by "clear cache").</summary>
+    public void ClearCache() => _cache.Clear();
+
     public void Dispose()
     {
         _webview = null;

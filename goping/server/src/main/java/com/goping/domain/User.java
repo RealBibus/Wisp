@@ -18,6 +18,7 @@ public record User(
         String avatarPath,
         String avatarUrl,
         String githubId,
+        String telegramId,
         Integer avatarColor,
         Instant createdAt,
         Instant updatedAt

@@ -5,6 +5,7 @@ import com.goping.domain.Message;
 import com.goping.domain.User;
 import com.goping.error.ApiException;
 import com.goping.error.ValidationException;
+import com.goping.realtime.RealtimeEvents;
 import com.goping.repository.ChatRepository;
 import com.goping.repository.UserRepository;
 import org.springframework.http.HttpStatus;
@@ -31,15 +32,18 @@ public class ChatService {
     private final UserRepository users;
     private final MessageService messages;
     private final PresenceService presence;
+    private final RealtimeEvents realtime;
 
     public ChatService(ChatRepository chats,
                        UserRepository users,
                        MessageService messages,
-                       PresenceService presence) {
+                       PresenceService presence,
+                       @org.springframework.context.annotation.Lazy RealtimeEvents realtime) {
         this.chats = chats;
         this.users = users;
         this.messages = messages;
         this.presence = presence;
+        this.realtime = realtime;
     }
 
     @Transactional
@@ -109,8 +113,41 @@ public class ChatService {
         presence.setTyping(chatId, userId);
     }
 
+    public void clearTyping(UUID userId, UUID chatId) {
+        if (!chats.isMember(chatId, userId)) {
+            return;
+        }
+        presence.clearTyping(chatId, userId);
+    }
+
     public List<UUID> listPeerIds(UUID userId) {
         return chats.listPeerUserIds(userId);
+    }
+
+    /** Закрепить/открепить чат вверху списка для текущего пользователя. */
+    public void setPinned(UUID userId, UUID chatId, boolean pinned) {
+        requireMember(userId, chatId);
+        chats.setPinned(chatId, userId, pinned ? Instant.now() : null);
+    }
+
+    /** Заглушить/вернуть чат: без уведомлений о сообщениях и без звонков. */
+    public void setMuted(UUID userId, UUID chatId, boolean muted, Integer minutes) {
+        requireMember(userId, chatId);
+        Instant until = muted && minutes != null ? Instant.now().plusSeconds(minutes * 60L) : null;
+        chats.setMuted(chatId, userId, muted, until);
+    }
+
+    /** Удалить чат целиком для всех участников. */
+    public void delete(UUID userId, UUID chatId) {
+        requireMember(userId, chatId);
+        realtime.chatDeleted(chatId);
+        chats.deleteCompletely(chatId);
+    }
+
+    private void requireMember(UUID userId, UUID chatId) {
+        if (!chats.isMember(chatId, userId)) {
+            throw ApiException.notFound();
+        }
     }
 
     private EnrichedChat enrich(Chat chat, UUID viewerId) {
@@ -119,12 +156,16 @@ public class ChatService {
         Instant lastAt = latest == null ? null : latest.createdAt();
 
         UUID peerId = chat.peerUserId();
-        boolean online = peerId != null && presence.isOnline(peerId);
-        Instant lastSeen = peerId == null ? null : presence.lastSeenAt(peerId);
+        // Невидимка не видит чужих статусов и «в сети», но реальное время
+        // последнего визита остаётся честным — скрывать его незачем.
+        boolean viewerInvisible = presence.hidesPresence(viewerId);
+        boolean online = !viewerInvisible && peerId != null && presence.isOnline(peerId);
+        Instant lastSeen = peerId == null ? null : presence.lastSeenFor(viewerId, peerId);
+        String peerStatus = viewerInvisible || peerId == null ? null : presence.effectiveStatus(peerId);
         boolean typing = presence.peerTyping(chat.id(), viewerId);
 
         int unread = messages.unreadCount(chat.id(), viewerId);
-        return new EnrichedChat(chat, preview, lastAt, online, lastSeen, typing, unread);
+        return new EnrichedChat(chat, preview, lastAt, online, lastSeen, peerStatus, typing, unread);
     }
 
     private static String previewText(Message message) {
@@ -194,6 +235,7 @@ public class ChatService {
             Instant lastMessageAt,
             boolean peerOnline,
             Instant peerLastSeenAt,
+            String peerStatus,
             boolean peerTyping,
             int unreadCount
     ) {

@@ -25,6 +25,9 @@ public sealed class RealtimeClient : IDisposable
     private readonly Action<RealtimeStatus, int>? _onStatus;
     private readonly CancellationTokenSource _lifetime = new();
     private readonly ConcurrentQueue<string> _pendingCallSignals = new();
+    /// <summary>ClientWebSocket допускает только один одновременный send —
+    /// пинг-луп и события приложения делят его через этот замок.</summary>
+    private readonly SemaphoreSlim _sendLock = new(1, 1);
     private CancellationTokenSource _retrySignal = new();
     private readonly ManualResetEventSlim _resumeSignal = new(true);
     private volatile bool _paused;
@@ -95,7 +98,7 @@ public sealed class RealtimeClient : IDisposable
 
         try
         {
-            await SendFrameAsync(socket, json, ct).ConfigureAwait(false);
+            await SendLockedAsync(socket, json, ct).ConfigureAwait(false);
             if (isCallSignal) DebugLog($"sent call signal: {TrimForLog(json)}");
         }
         catch (Exception ex) when (isCallSignal && !ct.IsCancellationRequested)
@@ -131,13 +134,49 @@ public sealed class RealtimeClient : IDisposable
         {
             try
             {
-                await SendFrameAsync(socket, json, ct).ConfigureAwait(false);
+                await SendLockedAsync(socket, json, ct).ConfigureAwait(false);
             }
             catch when (!ct.IsCancellationRequested)
             {
                 _pendingCallSignals.Enqueue(json);
                 return;
             }
+        }
+    }
+
+    private async Task SendLockedAsync(ClientWebSocket socket, string json, CancellationToken ct)
+    {
+        await _sendLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await SendFrameAsync(socket, json, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _sendLock.Release();
+        }
+    }
+
+    /// <summary>
+    /// Пинг каждые 15 секунд, пока сокет открыт. Сервер считает ping heartbeat'ом
+    /// presence: без него после обрыва сети пользователь ещё долго висит «в сети»
+    /// (TCP-сессия не закрыта), и звонящий видит зелёную точку вместо честного офлайна.
+    /// </summary>
+    private static async Task PingLoopAsync(ClientWebSocket socket, CancellationToken token)
+    {
+        try
+        {
+            while (socket.State == WebSocketState.Open && !token.IsCancellationRequested)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(15), token).ConfigureAwait(false);
+                if (socket.State != WebSocketState.Open) return;
+                await SendFrameAsync(socket, "{\"type\":\"ping\"}", token).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception)
+        {
+            // Разрыв соединения обработает receive-луп; пинг не должен репортить ошибки.
         }
     }
 
@@ -178,6 +217,9 @@ public sealed class RealtimeClient : IDisposable
             {
                 string accessToken = await _api.GetAccessTokenAsync(token).ConfigureAwait(false);
                 socket = new ClientWebSocket();
+                // Same as ApiClient: a system proxy (VPN at 127.0.0.1:10808) must
+                // never intercept the realtime socket — it hangs the connection.
+                socket.Options.Proxy = null;
                 socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(20);
                 _socket = socket;
 
@@ -192,7 +234,9 @@ public sealed class RealtimeClient : IDisposable
                 await Task.Delay(50, token).ConfigureAwait(false);
                 await FlushPendingAsync(token).ConfigureAwait(false);
 
+                Task ping = PingLoopAsync(socket, token);
                 await ReceiveLoopAsync(socket, token).ConfigureAwait(false);
+                await ping.ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
@@ -271,6 +315,17 @@ public sealed class RealtimeClient : IDisposable
             string json = Encoding.UTF8.GetString(payload.GetBuffer(), 0, (int)payload.Length);
             try
             {
+                if (json.Contains("\"call.", StringComparison.Ordinal))
+                {
+                    string? dbgType = null;
+                    try
+                    {
+                        using var dbg = System.Text.Json.JsonDocument.Parse(json);
+                        dbgType = dbg.RootElement.TryGetProperty("type", out var t) ? t.GetString() : null;
+                    }
+                    catch { }
+                    CallLogger.Info($"ws event received type={dbgType} len={json.Length}");
+                }
                 await _onEvent(json).ConfigureAwait(false);
             }
             catch (Exception)
@@ -300,6 +355,7 @@ public sealed class RealtimeClient : IDisposable
         try { _retrySignal.Cancel(); } catch { }
         try { _socket?.Abort(); } catch { }
         _pendingCallSignals.Clear();
+        _sendLock.Dispose();
         _lifetime.Dispose();
     }
 }

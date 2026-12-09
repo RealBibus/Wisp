@@ -84,6 +84,28 @@ public class PollService {
         return dto(row, polls.myVote(pollId, userId.toString()));
     }
 
+    @Transactional
+    public ApiDtos.PollDto close(UUID userId, UUID chatId, String pollId) {
+        requireMember(userId, chatId);
+        PollRow row = requirePoll(chatId, pollId);
+        if (!row.creatorId().equals(userId.toString())) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "NOT_CREATOR", "Только создатель может закончить опрос");
+        }
+        polls.close(row.id());
+        return dto(row, polls.myVote(row.id(), userId.toString()));
+    }
+
+    @Transactional
+    public ApiDtos.PollDto withdrawVote(UUID userId, UUID chatId, String pollId) {
+        requireMember(userId, chatId);
+        PollRow row = requirePoll(chatId, pollId);
+        if (row.closed()) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "POLL_CLOSED", "Опрос закрыт");
+        }
+        polls.deleteVote(pollId, userId.toString());
+        return dto(row, null);
+    }
+
     private void requireMember(UUID userId, UUID chatId) {
         if (!chats.isMember(chatId, userId)) {
             throw ApiException.notFound();
@@ -102,12 +124,14 @@ public class PollService {
     private ApiDtos.PollDto dto(PollRow row, String myVoteOptionId) {
         List<OptionRow> stored = polls.options(row.id());
         Map<String, Integer> counts = polls.voteCounts(row.id());
+        Map<String, List<String>> voters = polls.voters(row.id());
         List<ApiDtos.PollOptionDto> options = new ArrayList<>(stored.size());
         int total = 0;
         for (OptionRow option : stored) {
             int votes = counts.getOrDefault(option.id(), 0);
             total += votes;
-            options.add(new ApiDtos.PollOptionDto(option.id(), option.text(), votes));
+            options.add(new ApiDtos.PollOptionDto(option.id(), option.text(), votes,
+                    voters.getOrDefault(option.id(), List.of())));
         }
         return new ApiDtos.PollDto(
                 row.id(),

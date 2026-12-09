@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ApiClient, ApiError } from '../api';
+import { ApiClient, ApiError, DEFAULT_SERVER } from '../api';
 import type { Session } from '../types';
 
 interface Props {
@@ -10,7 +10,7 @@ interface Props {
 }
 
 export function LoginScreen({ api, servers: _servers, onServersChange: _onServersChange, onLoggedIn }: Props) {
-  const [server] = useState(api.server || 'http://127.0.0.1:8080');
+  const [server] = useState(api.server || DEFAULT_SERVER);
   const [token, setToken] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');

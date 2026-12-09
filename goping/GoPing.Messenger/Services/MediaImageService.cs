@@ -38,10 +38,12 @@ public sealed class MediaImageService
         string key = $"{url}|{Math.Max(1, maxDimension)}";
         if (_images.TryGetValue(key, out Bitmap? cached)) return cached;
 
-        byte[]? bytes = await DownloadAsync(url, ct).ConfigureAwait(true);
+        byte[]? bytes = await DownloadAsync(url, ct).ConfigureAwait(false);
         if (bytes is null || bytes.Length == 0) return null;
 
-        Bitmap? image = Decode(bytes);
+        // Decode off the UI thread: a chat full of media would otherwise stall
+        // rendering for every image during the first paint after login.
+        Bitmap? image = await Task.Run(() => Decode(bytes), ct).ConfigureAwait(false);
         if (image is not null)
         {
             TrimCacheIfNeeded();
@@ -163,12 +165,101 @@ public sealed class MediaImageService
         }
         File.Move(temp, target, true);
         File.WriteAllText(target + ".goping-url", CacheKey(url));
+        HideFile(target + ".goping-url");
         progress?.Report(100);
         return target;
     }
 
-    public async Task<Bitmap?> LoadFromFileAsync(string path, int maxDimension = 1920, CancellationToken ct = default)
+    /// <summary>
+    /// Estimated size of sidecar-marked cached files plus their count.
+    /// Also marks any visible .goping-url sidecars (and their files stay
+    /// untouched) hidden, so the service files never clutter the folder.
+    /// </summary>
+    public static (long Bytes, int Files) EstimateMediaCache()
     {
+        long total = 0;
+        int files = 0;
+        try
+        {
+            foreach (string file in Directory.EnumerateFiles(DownloadsDirectory))
+            {
+                try
+                {
+                    string name = Path.GetFileName(file);
+                    if (name.EndsWith(".part", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (name.EndsWith(".goping-url", StringComparison.OrdinalIgnoreCase))
+                    {
+                        HideFile(file);
+                        continue;
+                    }
+                    string sidecar = file + ".goping-url";
+                    if (!File.Exists(sidecar)) continue; // saved manually, not ours
+                    HideFile(sidecar);
+                    total += new FileInfo(file).Length;
+                    files++;
+                }
+                catch { /* unreadable file, skip */ }
+            }
+        }
+        catch { /* directory missing */ }
+        return (total, files);
+    }
+
+    private static void HideFile(string path)
+    {
+        try
+        {
+            File.SetAttributes(path, File.GetAttributes(path) | FileAttributes.Hidden);
+        }
+        catch { /* best effort */ }
+    }
+
+    /// <summary>Drops all in-memory decoded images and byte caches.</summary>
+    public void ClearInMemory()
+    {
+        _images.Clear();
+        _bytes.Clear();
+    }
+
+    /// <summary>Deletes every cached download (files marked with a .goping-url
+    /// sidecar) from the media directory. Files the user saved manually are left
+    /// alone. Returns how many files were removed.</summary>
+    public static int ClearCachedFiles()
+    {
+        int removed = 0;
+        try
+        {
+            foreach (string file in Directory.EnumerateFiles(DownloadsDirectory))
+            {
+                try
+                {
+                    if (file.EndsWith(".goping-url", StringComparison.OrdinalIgnoreCase))
+                    {
+                        File.Delete(file);
+                        continue;
+                    }
+                    string sidecar = file + ".goping-url";
+                    if (File.Exists(sidecar))
+                    {
+                        File.Delete(sidecar);
+                        File.Delete(file);
+                        removed++;
+                    }
+                }
+                catch
+                {
+                    // A locked or undeletable file is skipped.
+                }
+            }
+        }
+        catch
+        {
+            // The media directory may not exist yet.
+        }
+        return removed;
+    }
+
+    public async Task<Bitmap?> LoadFromFileAsync(string path, int maxDimension = 1920, CancellationToken ct = default)    {
         try
         {
             byte[] bytes = await File.ReadAllBytesAsync(path, ct).ConfigureAwait(false);

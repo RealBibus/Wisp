@@ -23,7 +23,7 @@ class RateLimitFilterTest {
                 "./data.db", "integration-secret-at-least-32-characters-long", "goping",
                 Duration.ofMinutes(15), Duration.ofDays(30), "./uploads", "",
                 5L * 1024 * 1024, 2, 2, List.of("*"), true, true,
-                "", "", "", "", "", "read:user", 4000, 300, 0, 50L * 1024 * 1024, 400);
+                "", "", "", "", "", "read:user", "", "", 4000, 300, 0, 50L * 1024 * 1024, 400);
         filter = new RateLimitFilter(new ObjectMapper(), properties);
     }
 

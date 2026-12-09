@@ -24,6 +24,9 @@ using SkiaSharp;
 
 namespace GoPing.Avalonia;
 
+/// <summary>Кнопка универсальной панели-уведомления.</summary>
+public sealed record NoticeButton(string Label, ICommand Command, bool Primary, bool Secondary);
+
 /// <summary>A piece of message text: plain run, @mention or link.</summary>
 public sealed record MessageSegment(string Kind, string Text, string Value);
 
@@ -41,6 +44,12 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     private UserProfile _user;
     private readonly AppSettings _settings;
     private readonly MediaImageService _images = new();
+    /// <summary>Thumbnails decode and download one small batch at a time; firing
+    /// every photo of a busy chat at once stalls the UI thread and the network.</summary>
+    private readonly SemaphoreSlim _thumbnailGate = new(2, 2);
+    /// <summary>Full video prefetches are big disk+network jobs: at most two run at
+    /// a time, otherwise a video-heavy chat saturates the machine on open.</summary>
+    private readonly SemaphoreSlim _videoPrefetchGate = new(2, 2);
     private readonly VoiceAudioCache _voiceCache = new();
 
     private RealtimeClient? _realtime;
@@ -60,8 +69,6 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     private string? _activeMediaUrl;
 
     private string _chatSearch = string.Empty;
-    private bool _globalSearch;
-    private bool _isSearchFiltersVisible;
     private string _emojiSearch = string.Empty;
     private CancellationTokenSource? _userSearchCts;
     private readonly ObservableCollection<UserSearchResultViewModel> _searchResults = new();
@@ -79,6 +86,11 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     private bool _hasFavorites;
     private bool _isPeerPanelVisible;
     private bool _isProfileOpen;
+    private bool _isProfileCardOpen;
+    private bool _isStatusMenuOpen;
+    private bool _isIdleExpanded;
+    private bool _isDndExpanded;
+    private bool _isInvisibleExpanded;
     private string _profileNickname = string.Empty;
     private string _profileUsername = string.Empty;
     private string _profileBio = string.Empty;
@@ -125,6 +137,9 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     private static readonly double[] VoiceSpeeds = [1, 1.25, 1.5, 2, 3, 4];
     private readonly DispatcherTimer _voiceProgressTimer = new() { Interval = TimeSpan.FromMilliseconds(120) };
     private TaskCompletionSource<VoiceRecordingResult>? _voiceRecordTcs;
+    // Ожидающие WAV-рендеры для движка распознавания: message id -> байты WAV.
+    private readonly Dictionary<string, TaskCompletionSource<byte[]>> _transcriptWavRequests =
+        new(StringComparer.OrdinalIgnoreCase);
     private readonly DispatcherTimer _voiceRecordTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private DateTime _voiceRecordingStartedAt;
     private DateTime _lastVoiceWaveAt;
@@ -141,13 +156,18 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     private bool _canStartCall;
 
     private string _pollQuestion = string.Empty;
-    private string _pollOptionsText = string.Empty;
     private string _composerContextTitle = string.Empty;
     private string _composerContextText = string.Empty;
     private bool _hasComposerContext;
 
     private string _selectedEmojiCategory = "Smileys";
     private string _cacheSizeText = "Cache: empty";
+    private string _mediaCacheSizeText = string.Empty;
+    private string _totalCacheSizeText = string.Empty;
+    private string _systemCachePercentText = "0%";
+    private string _mediaCachePercentText = "0%";
+    private string _clearAllCacheButtonText = "Clear everything";
+    private List<GoPing.Controls.DonutSegment> _cacheDonutSegments = new();
     private string _screenCaptureMode = "Auto";
     private string _screenShareQuality = "HD";
 
@@ -183,6 +203,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     private bool _previewIsPlaying;
     private bool _previewLoopEnabled = true;
     private DispatcherTimer? _seekTimer;
+    private DispatcherTimer? _previewLoadingSafetyTimer;
 
     /// <summary>Native LibVLC player for the video preview; frames are rendered by VideoSurface.</summary>
     public NativeVideoPlayer? PreviewPlayer => _videoPlayer;
@@ -227,10 +248,11 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     private bool _isDeafened;
     private bool _isScreenSharing;
     private bool _callEngineReady;
-    private bool _isPermissionPromptVisible;
-    private string _permissionTitle = "Microphone access";
-    private string _permissionBody = string.Empty;
     private TaskCompletionSource<bool>? _permissionTcs;
+    private bool _isNoticeVisible;
+    private string _noticeTitle = string.Empty;
+    private string _noticeBody = string.Empty;
+    private MaterialIconKind _noticeIcon = MaterialIconKind.Information;
     private bool _isScreenPickerVisible;
     private bool _isVolumePanelVisible;
     private double _peerCallVolume = 1;
@@ -252,6 +274,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     public Func<IReadOnlyList<ScreenShareSource>>? ScreenSourceProvider { get; set; }
 
     private readonly DispatcherTimer _callDurationTimer = new() { Interval = TimeSpan.FromSeconds(1) };
+    private readonly DispatcherTimer _presenceTextTimer = new() { Interval = TimeSpan.FromSeconds(20) };
     private CancellationTokenSource? _typingResetCts;
 
     public MainViewModel(MainWindow window, ApiClient api, UserProfile user)
@@ -259,7 +282,9 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         _window = window;
         _api = api;
         _user = user;
+        AppLog.Info($"vm ctor: start (tid={Environment.CurrentManagedThreadId})");
         _settings = AppSettingsStore.Load();
+        AppLog.Info("vm ctor: settings loaded");
 
         _darkTheme = _settings.DarkTheme;
         _themeIcon = _darkTheme ? "☀" : "☾";
@@ -275,34 +300,72 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         RefreshEmbedBrushes(_darkTheme);
 
         ScreenCaptureModes = new[] { "Auto", "WGC", "GDI" };
-        ScreenShareQualities = new[] { "HD", "FHD", "Native" };
+        ScreenShareQualities = new[] { "720p", "1080p", "1440p" };
+        ScreenShareFpsOptions = new[] { 15, 30, 60 };
         InitializeEmojis();
+        AppLog.Info("vm ctor: emojis ok");
 
         SendCommand = new RelayCommand(_ => SendCurrentMessageAsync());
         AttachCommand = new RelayCommand(_ => AttachFileAsync());
+        AttachDocumentCommand = new RelayCommand(_ => AttachDocumentAsync());
+        ToggleAttachMenuCommand = new RelayCommand(_ => IsAttachMenuOpen = !IsAttachMenuOpen);
+        AttachMenuPhotoCommand = new RelayCommand(_ => { IsAttachMenuOpen = false; AttachFileAsync(); });
+        AttachMenuDocumentCommand = new RelayCommand(_ => { IsAttachMenuOpen = false; AttachDocumentAsync(); });
+        AttachMenuPollCommand = new RelayCommand(_ => { IsAttachMenuOpen = false; TogglePollComposer(); });
         AttachVoiceCommand = new RelayCommand(_ => AttachVoiceAsync());
         CancelVoiceRecordingCommand = new RelayCommand(_ => CancelVoiceRecordingAsync());
         StopVoiceRecordingCommand = new RelayCommand(_ => StopAndSendVoiceAsync());
         CycleVoiceSpeedCommand = new RelayCommand(_ => CycleVoiceSpeed());
         ToggleEmojiCommand = new RelayCommand(_ => ToggleEmoji());
+        SelectEmojiCategoryCommand = new RelayCommand(p =>
+        {
+            if (p is string name && EmojiCategories.Any(c => c.Name == name))
+                SelectedEmojiCategory = name;
+        });
         TogglePollComposerCommand = new RelayCommand(_ => TogglePollComposer());
         CancelPollCommand = new RelayCommand(_ => CancelPoll());
         CreatePollCommand = new RelayCommand(_ => CreatePollAsync());
+        AddPollOptionCommand = new RelayCommand(_ => AddPollOption());
+        RemovePollOptionCommand = new RelayCommand(o => RemovePollOption(o));
         ClearComposerCommand = new RelayCommand(_ => ClearComposer());
         ToggleThemeCommand = new RelayCommand(_ => ToggleTheme());
+        ClearMediaCacheCommand = new RelayCommand(_ => ClearMediaCache());
+        ScrollToBottomCommand = new RelayCommand(_ => _window.ScrollToMessagesEndAnimated());
+        UnpinTopPinnedCommand = new RelayCommand(_ =>
+        {
+            if (PinnedMessages.Count > 0) _ = PinAsync(PinnedMessages[0], pinned: false);
+        });
+        ClearAppCacheCommand = new RelayCommand(_ => ClearAppCache());
+        RestartAppCommand = new RelayCommand(_ => RestartApp());
+        CloseRestartPlateCommand = new RelayCommand(_ => IsRestartPlateOpen = false);
         ToggleConsoleCommand = new RelayCommand(_ => IsConsoleOpen = !IsConsoleOpen);
         CloseConsoleCommand = new RelayCommand(_ => IsConsoleOpen = false);
         ClearConsoleCommand = new RelayCommand(_ => { AppLog.Clear(); ConsoleLines.Clear(); });
+        CopyConsoleCommand = new RelayCommand(_ => CopyConsole());
+        OpenLogFileCommand = new RelayCommand(_ => OpenLogFile());
         OpenSettingsCommand = new RelayCommand(_ => OpenSettings());
         CloseSettingsCommand = new RelayCommand(_ => IsSettingsOpen = false);
         CheckForUpdatesCommand = new RelayCommand(_ => RunUpdateCheckAsync());
         InstallUpdateCommand = new RelayCommand(_ => UpdateInstallButtonAsync());
         TogglePeerPanelCommand = new RelayCommand(_ => TogglePeerPanel());
         ClosePeerPanelCommand = new RelayCommand(_ => ClosePeerPanel());
-        SelectMyChatsFilterCommand = new RelayCommand(_ => SetSearchFilter(false));
-        SelectGlobalFilterCommand = new RelayCommand(_ => SetSearchFilter(true));
         StartChatWithFirstResultCommand = new RelayCommand(_ => StartChatWithFirstResult());
         OpenProfileCommand = new RelayCommand(_ => OpenProfile());
+        OpenProfileCardCommand = new RelayCommand(_ => IsProfileCardOpen = !IsProfileCardOpen);
+        ToggleStatusMenuCommand = new RelayCommand(_ =>
+        {
+            IsStatusMenuOpen = !IsStatusMenuOpen;
+            CollapseStatusSections();
+        });
+        ExpandStatusCommand = new RelayCommand(o =>
+        {
+            string which = o as string ?? string.Empty;
+            IsIdleExpanded = which == "idle" && !IsIdleExpanded;
+            IsDndExpanded = which == "dnd" && !IsDndExpanded;
+            IsInvisibleExpanded = which == "invisible" && !IsInvisibleExpanded;
+        });
+        SetStatusCommand = new RelayCommand(o => SetStatus(o));
+        CopyMyIdCommand = new RelayCommand(_ => CopyMyIdAsync());
         CloseProfileCommand = new RelayCommand(_ => CloseProfile());
         SaveProfileCommand = new RelayCommand(_ => SaveProfileAsync());
         RemoveAvatarCommand = new RelayCommand(_ => RemoveAvatarAsync());
@@ -317,16 +380,19 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         ToggleMuteCommand = new RelayCommand(_ => ToggleMuteAsync());
         ToggleDeafenCommand = new RelayCommand(_ => ToggleDeafenAsync());
         ToggleScreenShareCommand = new RelayCommand(_ => ToggleScreenShareAsync());
-        AllowPermissionCommand = new RelayCommand(_ => CompletePermission(true));
-        DenyPermissionCommand = new RelayCommand(_ => CompletePermission(false));
+        // Универсальная панель-уведомление вызывается через ShowNotice / CloseNotice.
         OpenScreenPickerCommand = new RelayCommand(_ => OpenScreenPicker());
         CancelScreenPickerCommand = new RelayCommand(_ => CloseScreenPicker());
         ShareScreenCommand = new RelayCommand(_ => ShareSelectedScreenAsync());
-        ToggleVolumePanelCommand = new RelayCommand(_ => IsVolumePanelVisible = !IsVolumePanelVisible);
+        ChangeShareSourceCommand = new RelayCommand(_ => { IsShareSettingsVisible = false; OpenScreenPicker(); });
+        ApplyShareSettingsCommand = new RelayCommand(_ => _ = RestartShareWithSettingsAsync());
         CloseVolumePanelCommand = new RelayCommand(_ => IsVolumePanelVisible = false);
-        SetPeerCallVolumeCommand = new RelayCommand(p => SetPeerCallVolume(p));
         SignOutCommand = new RelayCommand(_ => SignOutAsync());
         ClearCacheCommand = new RelayCommand(_ => ClearCache());
+        ToggleChatPinCommand = new RelayCommand(p => _ = ToggleChatPinAsync(p as ChatViewModel));
+        DeleteChatCommand = new RelayCommand(p => ConfirmDeleteChat(p as ChatViewModel));
+        CopyChatIdCommand = new RelayCommand(p => _ = CopyChatIdAsync(p as ChatViewModel));
+        StartCallFromChatCommand = new RelayCommand(p => _ = StartCallForChatAsync(p as ChatViewModel));
         UploadAvatarCommand = new RelayCommand(_ => UploadAvatarAsync());
         CloseMediaPreviewCommand = new RelayCommand(_ => CloseMediaPreview());
         SaveMediaCommand = new RelayCommand(_ => SaveMediaAsync());
@@ -337,6 +403,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         CycleSpeedCommand = new RelayCommand(_ => CycleMediaSpeed());
         CancelForwardCommand = new RelayCommand(_ => IsForwardOpen = false);
         CloseMessageMenuCommand = new RelayCommand(_ => CloseMessageMenu());
+        CloseEmojiCommand = new RelayCommand(_ => IsEmojiOpen = false);
         OpenMentionCommand = new RelayCommand(p => _ = OpenMentionProfileAsync(p as string));
         OpenLinkCommand = new RelayCommand(p => OpenExternalLink(p as string));
         MessageMenuViewCommand = new RelayCommand(p => SetMessageMenuView(p as string));
@@ -344,16 +411,28 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         MessageMenuDeleteCommand = new RelayCommand(p => MenuDeleteAsync(string.Equals(p as string, "all", StringComparison.Ordinal)));
         SelectChatBackgroundCommand = new RelayCommand(p => { if (p is string id && ChatBackground != id) ChatBackground = id; });
         SyncBackgroundSelection();
+        AppLog.Info("vm ctor: commands ok");
         TestNotificationCommand = new RelayCommand(_ => TestNotification());
         NotificationService.Style = _settings.NotificationStyle;
         NotificationService.MaxVisible = Math.Clamp(_settings.MaxVisibleNotifications, 1, 5);
 
         _callDurationTimer.Tick += (_, _) => UpdateCallDuration();
+        // «Last seen …» и статусы считаются от текущего времени — без этого тикера
+        // текст рендерится один раз при получении данных и замерзает на «just now».
+        _presenceTextTimer.Tick += (_, _) => RefreshPresenceTexts();
+        _presenceTextTimer.Start();
+        RefreshHeroBackground();
+        StartGreetingCycle();
         _chatBackgroundBlurTimer.Tick += (_, _) =>
         {
             _chatBackgroundBlurTimer.Stop();
             AppSettingsStore.Save(_settings);
             ReloadChatBackground();
+        };
+        _chatBackgroundDimSaveTimer.Tick += (_, _) =>
+        {
+            _chatBackgroundDimSaveTimer.Stop();
+            AppSettingsStore.Save(_settings);
         };
         _voiceRecordTimer.Tick += (_, _) =>
         {
@@ -366,8 +445,10 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
             UpdateVoicePlaybackProgress(_pendingVoiceTime, _pendingVoiceDuration);
         };
         AppLog.Added += OnAppLogAdded;
+        AppLog.Info("vm ctor: timers ok");
         foreach (AppLog.Entry entry in AppLog.Snapshot())
             ConsoleLines.Add(entry.Line);
+        AppLog.Info("vm ctor: done");
         _ = LoadMyAvatarAsync();
     }
 
@@ -379,7 +460,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     public ObservableCollection<ForwardTargetViewModel> ForwardTargets { get; } = new();
     public ObservableCollection<string> ConsoleLines { get; } = new();
     public ObservableCollection<EmojiItem> Emojis { get; } = new();
-    public ObservableCollection<string> EmojiCategories { get; } = new();
+    public ObservableCollection<EmojiCategoryChip> EmojiCategories { get; } = new();
     public string EmojiSearch
     {
         get => _emojiSearch;
@@ -390,6 +471,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
 
     public IReadOnlyList<string> ScreenCaptureModes { get; }
     public IReadOnlyList<string> ScreenShareQualities { get; }
+    public IReadOnlyList<int> ScreenShareFpsOptions { get; }
 
     public Brush MineBubbleBrush { get; private set; }
     public Brush OtherBubbleBrush { get; private set; }
@@ -403,20 +485,39 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
 
     public ICommand SelectChatBackgroundCommand { get; }
     public ICommand SendCommand { get; }
+    public ICommand ScrollToBottomCommand { get; }
+    public ICommand UnpinTopPinnedCommand { get; }
     public ICommand AttachCommand { get; }
+    public ICommand AttachDocumentCommand { get; }
+    public ICommand ToggleAttachMenuCommand { get; }
+    public ICommand AttachMenuPhotoCommand { get; }
+    public ICommand AttachMenuDocumentCommand { get; }
+    public ICommand AttachMenuPollCommand { get; }
+    private bool _isAttachMenuOpen;
+    /// <summary>True while the composer attach popup (Photo or video / Document / Poll) is open.</summary>
+    public bool IsAttachMenuOpen { get => _isAttachMenuOpen; set => SetProperty(ref _isAttachMenuOpen, value); }
     public ICommand AttachVoiceCommand { get; }
     public ICommand CancelVoiceRecordingCommand { get; }
     public ICommand StopVoiceRecordingCommand { get; }
     public ICommand CycleVoiceSpeedCommand { get; }
     public ICommand ToggleEmojiCommand { get; }
+    public ICommand SelectEmojiCategoryCommand { get; }
     public ICommand TogglePollComposerCommand { get; }
     public ICommand CancelPollCommand { get; }
     public ICommand CreatePollCommand { get; }
+    public ICommand AddPollOptionCommand { get; }
+    public ICommand RemovePollOptionCommand { get; }
     public ICommand ClearComposerCommand { get; }
     public ICommand ToggleThemeCommand { get; }
+    public ICommand ClearMediaCacheCommand { get; }
+    public ICommand ClearAppCacheCommand { get; }
+    public ICommand RestartAppCommand { get; }
+    public ICommand CloseRestartPlateCommand { get; }
     public ICommand ToggleConsoleCommand { get; }
     public ICommand CloseConsoleCommand { get; }
     public ICommand ClearConsoleCommand { get; }
+    public ICommand CopyConsoleCommand { get; }
+    public ICommand OpenLogFileCommand { get; }
     public ICommand OpenSettingsCommand { get; }
     public ICommand CloseSettingsCommand { get; }
     public ICommand CheckForUpdatesCommand { get; }
@@ -424,12 +525,15 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     public ICommand TogglePeerPanelCommand { get; }
     public ICommand ClosePeerPanelCommand { get; }
     public ICommand OpenProfileCommand { get; }
+    public ICommand OpenProfileCardCommand { get; }
+    public ICommand ToggleStatusMenuCommand { get; }
+    public ICommand ExpandStatusCommand { get; }
+    public ICommand SetStatusCommand { get; }
+    public ICommand CopyMyIdCommand { get; }
     public ICommand CloseProfileCommand { get; }
     public ICommand SaveProfileCommand { get; }
     public ICommand RemoveAvatarCommand { get; }
     public ICommand OpenFavoritesCommand { get; }
-    public ICommand SelectMyChatsFilterCommand { get; }
-    public ICommand SelectGlobalFilterCommand { get; }
     public ICommand StartChatWithFirstResultCommand { get; }
     public ICommand StartChatWithUserCommand { get; }
     public ICommand RetryConnectionCommand { get; }
@@ -441,16 +545,18 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     public ICommand ToggleMuteCommand { get; }
     public ICommand ToggleDeafenCommand { get; }
     public ICommand ToggleScreenShareCommand { get; }
-    public ICommand AllowPermissionCommand { get; }
-    public ICommand DenyPermissionCommand { get; }
     public ICommand OpenScreenPickerCommand { get; }
     public ICommand CancelScreenPickerCommand { get; }
     public ICommand ShareScreenCommand { get; }
-    public ICommand ToggleVolumePanelCommand { get; }
+    public ICommand ChangeShareSourceCommand { get; }
+    public ICommand ApplyShareSettingsCommand { get; }
     public ICommand CloseVolumePanelCommand { get; }
-    public ICommand SetPeerCallVolumeCommand { get; }
     public ICommand SignOutCommand { get; }
     public ICommand ClearCacheCommand { get; }
+    public ICommand ToggleChatPinCommand { get; }
+    public ICommand DeleteChatCommand { get; }
+    public ICommand CopyChatIdCommand { get; }
+    public ICommand StartCallFromChatCommand { get; }
     public ICommand UploadAvatarCommand { get; }
     public ICommand CloseMediaPreviewCommand { get; }
     public ICommand SaveMediaCommand { get; }
@@ -460,6 +566,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     public ICommand SetVideoSpeedCommand { get; }
     public ICommand CycleSpeedCommand { get; }    public ICommand CancelForwardCommand { get; }
     public ICommand CloseMessageMenuCommand { get; }
+    public ICommand CloseEmojiCommand { get; }
 
     public ICommand TestNotificationCommand { get; }
     public ICommand OpenMentionCommand { get; }
@@ -469,37 +576,223 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     public ICommand MessageMenuDeleteCommand { get; }
 
     public UserProfile User => _user;
+    /// <summary>True when the profile card should show the bio line.</summary>
+    public bool HasMyBio => !string.IsNullOrWhiteSpace(_user.Bio);
 
     // ---------- Simple state ----------
 
     public string ChatsTitle { get => _chatsTitle; set => SetProperty(ref _chatsTitle, value); }
+    private string _connectionLabel = "connecting…";
+    /// <summary>Realtime connection label for the always-visible status pill.</summary>
+    public string ConnectionLabel { get => _connectionLabel; set => SetProperty(ref _connectionLabel, value); }
+    private bool _isConnectionOk;
+    /// <summary>True when the realtime connection is healthy (green pill dot).</summary>
+    public bool IsConnectionOk { get => _isConnectionOk; set => SetProperty(ref _isConnectionOk, value); }
     public string ThreadTitle { get => _threadTitle; set => SetProperty(ref _threadTitle, value); }
-    public string ThreadStatus { get => _threadStatus; set => SetProperty(ref _threadStatus, value); }
+    public string ThreadStatus { get => _threadStatus; set { if (SetProperty(ref _threadStatus, value)) OnPropertyChanged(nameof(ThreadTyping)); } }
+    /// <summary>True while the peer is typing — swaps the header status text for the animated indicator.</summary>
+    public bool ThreadTyping => string.Equals(_threadStatus, "typing…", StringComparison.Ordinal);
     public string StatusText { get => _statusText; set => SetProperty(ref _statusText, value); }
     public string TypingText { get => _typingText; set => SetProperty(ref _typingText, value); }
     public string ThemeIcon { get => _themeIcon; set => SetProperty(ref _themeIcon, value); }
     public bool HasChat { get => _hasChat; set => SetProperty(ref _hasChat, value); }
     public bool ShowEmptyState { get => _showEmptyState; set => SetProperty(ref _showEmptyState, value); }
     public bool HasAnyChats => _allChats.Count > 0;
-    public string EmptyStateTitle => HasAnyChats ? "Open a chat" : "No chats yet";
-    public string EmptyStateText => HasAnyChats
-        ? "Choose a conversation on the left or search for a friend to start one."
-        : "Search for a friend above to start a conversation.";
+
+    // Random time-of-day greeting, fixed for the session (same sets as the web client).
+    private static readonly string[][] GreetingBuckets =
+    {
+        new[] { "Good morning", "Rise and shine" },                  // 5–11
+        new[] { "Good afternoon", "What a beautiful day", "Good day" }, // 11–17
+        new[] { "Good evening", "A cozy evening to you" },           // 17–22
+        new[] { "Good night", "Late evening, huh" },                 // 22–5
+    };
+
+    private static readonly string[] GreetingSubtitles =
+    {
+        "Your chats miss you — one of them has been waiting since yesterday.",
+        "Silence here… but not for long, right?",
+        "A fresh pack of messages is waiting somewhere in the list.",
+        "Somewhere out there, someone is about to type to you.",
+        "Pick a chat and make someone’s day.",
+        "The best conversations start with a single “hi”.",
+    };
+
+    private static string PickRandom(string[] items)
+        => items[Random.Shared.Next(items.Length)];
+
+    private string GreetingTitle
+    {
+        get
+        {
+            int hour = DateTime.Now.Hour;
+            string[] bucket = GreetingBuckets[hour switch { >= 5 and < 11 => 0, >= 11 and < 17 => 1, >= 17 and < 22 => 2, _ => 3 }];
+            string name = string.IsNullOrWhiteSpace(_user.Nickname) ? string.Empty : _user.Nickname.Trim();
+            return $"{(name.Length > 0 ? $"Hello, {name}!" : "Hello!")} {PickRandom(bucket)}!";
+        }
+    }
+
+    public string EmptyStateTitle => HasAnyChats ? _greetingTitle : "No chats yet";
+    public string EmptyStateText => HasAnyChats ? _greetingText : "Search for a friend above to start a conversation.";
+
+    // Greeting cycle with a decode animation: every 9s the empty-state text
+    // reshuffles into the next variant through a random-character scramble,
+    // like a decoder (same feel as the web client's ScrambleText).
+    private string _greetingTitle = string.Empty;
+    private string _greetingText = string.Empty;
+    private string _greetingTitleTarget = string.Empty;
+    private string _greetingTextTarget = string.Empty;
+    private int _greetingCycleIndex;
+    private DispatcherTimer? _greetingCycleTimer;
+    private bool _greetingScrambling;
+    private TimeSpan _greetingScrambleStart;
+    private const string ScramblePool = "abcdefghijklmnopqrstuvwxyz0123456789#%&@$*";
+
+    private void StartGreetingCycle()
+    {
+        NextGreetingVariant();
+        _greetingCycleTimer?.Stop();
+        _greetingCycleTimer = new DispatcherTimer(
+            TimeSpan.FromSeconds(9), DispatcherPriority.Background,
+            (_, _) => { if (ShowEmptyState && HasAnyChats) NextGreetingVariant(); });
+        _greetingCycleTimer.Start();
+    }
+
+    private void NextGreetingVariant()
+    {
+        _greetingCycleIndex++;
+        _greetingTitleTarget = GreetingTitle;
+        _greetingTextTarget = PickRandom(GreetingSubtitles);
+        StartGreetingScramble();
+    }
+
+    private void StartGreetingScramble()
+    {
+        // Frame-driven: runs on the render loop, so the decode is as smooth as
+        // the monitor's refresh rate instead of a fixed 28ms timer.
+        _greetingScrambling = true;
+        _greetingScrambleStart = TimeSpan.Zero;
+        _window.RequestAnimationFrame(GreetingScrambleFrame);
+    }
+
+    private void GreetingScrambleFrame(TimeSpan time)
+    {
+        if (!_greetingScrambling) return;
+        if (_greetingScrambleStart == TimeSpan.Zero)
+        {
+            _greetingScrambleStart = time;
+            _window.RequestAnimationFrame(GreetingScrambleFrame);
+            return;
+        }
+
+        double t = (time - _greetingScrambleStart).TotalSeconds / 0.75;
+        if (t >= 1)
+        {
+            _greetingScrambling = false;
+            _greetingTitle = _greetingTitleTarget;
+            _greetingText = _greetingTextTarget;
+            OnPropertyChanged(nameof(EmptyStateTitle));
+            OnPropertyChanged(nameof(EmptyStateText));
+            return;
+        }
+
+        _greetingTitle = ScrambleInto(_greetingTitle, _greetingTitleTarget, t);
+        _greetingText = ScrambleInto(_greetingText, _greetingTextTarget, Math.Min(1, t * 0.85 + 0.1));
+        OnPropertyChanged(nameof(EmptyStateTitle));
+        OnPropertyChanged(nameof(EmptyStateText));
+        _window.RequestAnimationFrame(GreetingScrambleFrame);
+    }
+
+    /// <summary>Reveals the target left to right; the not-yet-revealed tail is
+    /// random characters, so the text "decodes" out of noise.</summary>
+    private static string ScrambleInto(string current, string target, double progress)
+    {
+        int revealed = (int)Math.Floor(target.Length * Math.Clamp(progress, 0, 1));
+        var chars = new char[target.Length];
+        for (int i = 0; i < target.Length; i++)
+        {
+            if (i < revealed || target[i] == ' ') chars[i] = target[i];
+            else chars[i] = ScramblePool[Random.Shared.Next(ScramblePool.Length)];
+        }
+        return new string(chars);
+    }
     public bool HasPinned { get => _hasPinned; set => SetProperty(ref _hasPinned, value); }
     public bool HasFavorites { get => _hasFavorites; set => SetProperty(ref _hasFavorites, value); }
-    public bool IsSearchFiltersVisible
-    {
-        get => _isSearchFiltersVisible;
-        set => SetProperty(ref _isSearchFiltersVisible, value);
-    }
-    public bool IsMyChatsFilterSelected => !_globalSearch;
-    public bool IsGlobalFilterSelected => _globalSearch;
-    public double MyChatsFilterOpacity => _globalSearch ? 0.55 : 1;
-    public double GlobalFilterOpacity => _globalSearch ? 1 : 0.55;
-    public bool IsChatListVisible => !_globalSearch;
-    public bool IsGlobalResultsVisible => _globalSearch && _searchResults.Count > 0;
+    /// <summary>Global "people" results show above the chat list while a query is
+    /// typed: search always covers both own chats and the directory at once.</summary>
+    public bool IsGlobalResultsVisible => !string.IsNullOrWhiteSpace(_chatSearch) && _searchResults.Count > 0;
+    /// <summary>True while a query is typed: section headers (GLOBAL / MY CHATS)
+    /// only make sense when both result sets are shown.</summary>
+    public bool IsSearchActive => !string.IsNullOrWhiteSpace(_chatSearch);
     public bool IsPeerPanelVisible { get => _isPeerPanelVisible; set => SetProperty(ref _isPeerPanelVisible, value); }
     public bool IsProfileOpen { get => _isProfileOpen; set => SetProperty(ref _isProfileOpen, value); }
+    /// <summary>True while the small profile card popup (own avatar click) is open.</summary>
+    public bool IsProfileCardOpen
+    {
+        get => _isProfileCardOpen;
+        set
+        {
+            if (SetProperty(ref _isProfileCardOpen, value))
+            {
+                if (value) RefreshHeroBackground();
+                else
+                {
+                    IsStatusMenuOpen = false;
+                    CollapseStatusSections();
+                }
+            }
+        }
+    }
+
+    /// <summary>True while the profile card shows the status picker instead of the menu.</summary>
+    public bool IsStatusMenuOpen { get => _isStatusMenuOpen; set => SetProperty(ref _isStatusMenuOpen, value); }
+    public bool IsIdleExpanded { get => _isIdleExpanded; set => SetProperty(ref _isIdleExpanded, value); }
+    public bool IsDndExpanded { get => _isDndExpanded; set => SetProperty(ref _isDndExpanded, value); }
+    public bool IsInvisibleExpanded { get => _isInvisibleExpanded; set => SetProperty(ref _isInvisibleExpanded, value); }
+
+    private void CollapseStatusSections()
+    {
+        IsIdleExpanded = false;
+        IsDndExpanded = false;
+        IsInvisibleExpanded = false;
+    }
+
+    private static readonly IBrush StatusOnlineBrush =
+        new SolidColorBrush(Color.FromRgb(0x3D, 0xD6, 0x8C));
+    private static readonly IBrush StatusIdleBrush =
+        new SolidColorBrush(Color.FromRgb(0xF0, 0xB2, 0x32));
+    private static readonly IBrush StatusDndBrush =
+        new SolidColorBrush(Color.FromRgb(0xF2, 0x3F, 0x43));
+    private static readonly IBrush StatusInvisibleBrush =
+        new SolidColorBrush(Color.FromRgb(0x80, 0x84, 0x8E));
+
+    /// <summary>My effective status: manual while it has not expired, otherwise online.</summary>
+    public string MyStatus
+    {
+        get
+        {
+            string status = _user.Status;
+            if (string.IsNullOrEmpty(status)) return "online";
+            if (_user.StatusUntil is DateTimeOffset until && until <= DateTimeOffset.Now) return "online";
+            return status;
+        }
+    }
+
+    public string MyStatusLabel => MyStatus switch
+    {
+        "idle" => "Idle",
+        "dnd" => "Do Not Disturb",
+        "invisible" => "Invisible",
+        _ => "Online"
+    };
+
+    public IBrush MyStatusBrush => MyStatus switch
+    {
+        "idle" => StatusIdleBrush,
+        "dnd" => StatusDndBrush,
+        "invisible" => StatusInvisibleBrush,
+        _ => StatusOnlineBrush
+    };
     public string ProfileNickname { get => _profileNickname; set => SetProperty(ref _profileNickname, value); }
     public string ProfileUsername { get => _profileUsername; set => SetProperty(ref _profileUsername, value); }
     public string ProfileBio { get => _profileBio; set => SetProperty(ref _profileBio, value); }
@@ -527,11 +820,39 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
 
     /// <summary>False while the full player is open so inline previews stay silent.</summary>
     public bool InlinePreviewsEnabled => !_isMediaPreviewOpen;
+
+    /// <summary>False while another window has focus (the user is gaming): looping
+    /// inline video players pause so the messenger stops eating CPU/GPU.</summary>
+    public bool IsWindowActive
+    {
+        get => _isWindowActive;
+        set
+        {
+            if (_isWindowActive == value) return;
+            _isWindowActive = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(InlinePreviewsEnabled));
+            foreach (MessageViewModel message in Messages)
+                message.OnPropertyChangedPublic(nameof(MessageViewModel.InlinePreviewsEnabled));
+            foreach (MessageViewModel message in PinnedMessages)
+                message.OnPropertyChangedPublic(nameof(MessageViewModel.InlinePreviewsEnabled));
+        }
+    }
+    private bool _isWindowActive = true;
     public bool IsConnectionFailed { get => _isConnectionFailed; set => SetProperty(ref _isConnectionFailed, value); }
     public bool IsUploading { get => _isUploading; set => SetProperty(ref _isUploading, value); }
     public double UploadProgress { get => _uploadProgress; set => SetProperty(ref _uploadProgress, value); }
     public string PollQuestion { get => _pollQuestion; set => SetProperty(ref _pollQuestion, value); }
-    public string PollOptionsText { get => _pollOptionsText; set => SetProperty(ref _pollOptionsText, value); }
+
+    /// <summary>Telegram-style poll composer: one editable row per option.</summary>
+    public ObservableCollection<PollOptionInput> PollOptionInputs { get; } = new();
+
+    public bool CanAddPollOption => PollOptionInputs.Count < 10;
+
+    /// <summary>Hint under the option rows, as in Telegram.</summary>
+    public string PollOptionsRemainingText => PollOptionInputs.Count >= 10
+        ? "Достигнут лимит: 10 вариантов"
+        : $"Можно добавить ещё {10 - PollOptionInputs.Count} вариантов ответа.";
     public string ComposerContextTitle { get => _composerContextTitle; set => SetProperty(ref _composerContextTitle, value); }
     public string ComposerContextText { get => _composerContextText; set => SetProperty(ref _composerContextText, value); }
     public bool HasComposerContext { get => _hasComposerContext; set => SetProperty(ref _hasComposerContext, value); }
@@ -540,6 +861,12 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     public ObservableCollection<double> VoiceLevels => _voiceLevels;
     public string SelectedEmojiCategory { get => _selectedEmojiCategory; set { if (SetProperty(ref _selectedEmojiCategory, value)) RefreshEmojis(); } }
     public string CacheSizeText { get => _cacheSizeText; set => SetProperty(ref _cacheSizeText, value); }
+    public string MediaCacheSizeText { get => _mediaCacheSizeText; set => SetProperty(ref _mediaCacheSizeText, value); }
+    public string TotalCacheSizeText { get => _totalCacheSizeText; set => SetProperty(ref _totalCacheSizeText, value); }
+    public string SystemCachePercentText { get => _systemCachePercentText; set => SetProperty(ref _systemCachePercentText, value); }
+    public string MediaCachePercentText { get => _mediaCachePercentText; set => SetProperty(ref _mediaCachePercentText, value); }
+    public string ClearAllCacheButtonText { get => _clearAllCacheButtonText; set => SetProperty(ref _clearAllCacheButtonText, value); }
+    public List<GoPing.Controls.DonutSegment> CacheDonutSegments { get => _cacheDonutSegments; set => SetProperty(ref _cacheDonutSegments, value); }
 
     public string UpdateVersionText { get => _updateVersionText; set => SetProperty(ref _updateVersionText, value); }
     public string UpdateStatusText { get => _updateStatusText; set => SetProperty(ref _updateStatusText, value); }
@@ -566,6 +893,80 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
             OnPropertyChanged();
             AppLog.Info("Beta updates " + (value ? "enabled" : "disabled") + ".");
             if (IsUpdateSupported) _ = RunUpdateCheckAsync();
+        }
+    }
+
+    // ---------- Cache cleanup and restart ----------
+
+    /// <summary>Restart plate: "cache cleared — restart to finish".</summary>
+    public bool IsRestartPlateOpen { get => _isRestartPlateOpen; private set => SetProperty(ref _isRestartPlateOpen, value); }
+    private bool _isRestartPlateOpen;
+    public string RestartPlateText { get => _restartPlateText; private set => SetProperty(ref _restartPlateText, value); }
+    private string _restartPlateText = string.Empty;
+
+    /// <summary>Deletes cached media files (Downloads\GoPing Desktop, sidecar-marked
+    /// only) and the in-memory image cache, then rebuilds the chat.</summary>
+    private void ClearMediaCache()
+    {
+        int removed = MediaImageService.ClearCachedFiles();
+        _images.ClearInMemory();
+        _renderedMessageSignature = string.Empty;
+        RenderMessages();
+        StatusText = removed > 0
+            ? $"Cached media cleared ({removed} files)."
+            : "No cached media files to clear.";
+        _ = Task.Run(UpdateCacheSizeText);
+    }
+
+    /// <summary>Full cache wipe (media files + in-memory caches) and the restart
+    /// plate — the app restarts itself and comes back clean.</summary>
+    private void ClearAppCache()
+    {
+        int removed = MediaImageService.ClearCachedFiles();
+        _images.ClearInMemory();
+        _window.ClearPosterCache();
+        RestartPlateText = removed > 0
+            ? $"Deleted {removed} cached file{(removed == 1 ? string.Empty : "s")}. Restart the app to finish — it will reopen automatically."
+            : "Cache is already empty. Restart the app to finish — it will reopen automatically.";
+        IsRestartPlateOpen = true;
+    }
+
+    /// <summary>Starts a fresh copy of the app and closes this one.</summary>
+    private void RestartApp()
+    {
+        try
+        {
+            string? exe = Environment.ProcessPath;
+            if (string.IsNullOrWhiteSpace(exe))
+            {
+                StatusText = "Restart is not available for this build.";
+                return;
+            }
+            IsRestartPlateOpen = false;
+            Process.Start(new ProcessStartInfo(exe) { UseShellExecute = true });
+            _window.Close();
+        }
+        catch (Exception ex)
+        {
+            StatusText = "Restart failed: " + ex.Message;
+            AppLog.Error("App restart failed: " + ex.Message);
+        }
+    }
+
+    public bool AutoDownloadMedia
+    {
+        get => _settings.AutoDownloadMedia;
+        set
+        {
+            if (value == _settings.AutoDownloadMedia) return;
+            _settings.AutoDownloadMedia = value;
+            AppSettingsStore.Save(_settings);
+            OnPropertyChanged();
+            AppLog.Info("Auto-download media " + (value ? "enabled" : "disabled") + ".");
+            // Rebuild the message list so pending placeholders appear/disappear and
+            // enabling the setting kicks off the missing downloads.
+            _renderedMessageSignature = string.Empty;
+            RenderMessages();
         }
     }
     public Bitmap? MyAvatarBitmap
@@ -605,6 +1006,20 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         }
     }
     public bool PreviewIsNotImage => !_previewIsImage;
+
+    /// <summary>True while the preview media (image download or video open) is loading;
+    /// shows a centered spinner and hides the player controls until done.</summary>
+    private bool _previewLoading;
+    public bool PreviewIsLoading
+    {
+        get => _previewLoading;
+        set
+        {
+            if (SetProperty(ref _previewLoading, value))
+                OnPropertyChanged(nameof(PreviewIsNotLoading));
+        }
+    }
+    public bool PreviewIsNotLoading => !_previewLoading;
     public bool PreviewIsVideo
     {
         get => _previewIsVideo;
@@ -684,13 +1099,52 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     public bool IsRemoteSpeaking { get => _isRemoteSpeaking; set => SetProperty(ref _isRemoteSpeaking, value); }
     public bool IsMuted { get => _isMuted; set => SetProperty(ref _isMuted, value); }
     public bool IsDeafened { get => _isDeafened; set => SetProperty(ref _isDeafened, value); }
-    public bool IsScreenSharing { get => _isScreenSharing; set => SetProperty(ref _isScreenSharing, value); }
+    public bool IsScreenSharing
+    {
+        get => _isScreenSharing;
+        set
+        {
+            if (SetProperty(ref _isScreenSharing, value))
+            {
+                OnPropertyChanged(nameof(IsViewingRemoteScreen));
+                OnPropertyChanged(nameof(IsSelfSharePreviewVisible));
+            }
+        }
+    }
     public bool CallEngineReady { get => _callEngineReady; set => SetProperty(ref _callEngineReady, value); }
-    public bool IsPermissionPromptVisible { get => _isPermissionPromptVisible; set => SetProperty(ref _isPermissionPromptVisible, value); }
-    public string PermissionTitle { get => _permissionTitle; set => SetProperty(ref _permissionTitle, value); }
-    public string PermissionBody { get => _permissionBody; set => SetProperty(ref _permissionBody, value); }
+    public bool IsNoticeVisible { get => _isNoticeVisible; set => SetProperty(ref _isNoticeVisible, value); }
+    public string NoticeTitle { get => _noticeTitle; set => SetProperty(ref _noticeTitle, value); }
+    public string NoticeBody { get => _noticeBody; set => SetProperty(ref _noticeBody, value); }
+    public MaterialIconKind NoticeIcon { get => _noticeIcon; set => SetProperty(ref _noticeIcon, value); }
+    public ObservableCollection<NoticeButton> NoticeButtons { get; } = new();
     public bool IsScreenPickerVisible { get => _isScreenPickerVisible; set => SetProperty(ref _isScreenPickerVisible, value); }
+    public bool IsShareSettingsVisible { get => _isShareSettingsVisible; set => SetProperty(ref _isShareSettingsVisible, value); }
+
+    private int _shareFpsAtOpen;
+    private string _shareQualityAtOpen = "";
+
+    /// <summary>Opens the share popup (right-click on the preview chip) and
+    /// remembers the settings it was opened with: Refresh stays disabled until
+    /// something is actually changed.</summary>
+    public void OpenShareSettings()
+    {
+        if (!IsScreenSharing) return;
+        _shareFpsAtOpen = ScreenShareFps;
+        _shareQualityAtOpen = ScreenShareQuality;
+        IsShareSettingsVisible = true;
+        OnPropertyChanged(nameof(CanApplyShareSettings));
+    }
+
+    /// <summary>Refresh applies only real changes, not a re-open of the popup.</summary>
+    public bool CanApplyShareSettings =>
+        IsScreenSharing
+        && (ScreenShareFps != _shareFpsAtOpen
+            || !string.Equals(ScreenShareQuality, _shareQualityAtOpen, StringComparison.OrdinalIgnoreCase));
     public bool IsVolumePanelVisible { get => _isVolumePanelVisible; set => SetProperty(ref _isVolumePanelVisible, value); }
+
+    /// <summary>Opens the peer volume popup (right-click on the peer in a call).</summary>
+    public void OpenPeerVolumePanel() => IsVolumePanelVisible = true;
+
     public double PeerCallVolume
     {
         get => _peerCallVolume;
@@ -729,12 +1183,13 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         get => _settings.ScreenShareFps;
         set
         {
-            int fps = Math.Clamp(value, 30, 60);
+            int fps = Math.Clamp(value, 10, 120);
             if (_settings.ScreenShareFps == fps) return;
             _settings.ScreenShareFps = fps;
             if (_calls is not null) _calls.ScreenShareFps = fps;
             AppSettingsStore.Save(_settings);
             OnPropertyChanged();
+            OnPropertyChanged(nameof(CanApplyShareSettings));
         }
     }
 
@@ -774,16 +1229,44 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
 
     public sealed class ChatBackgroundOption : INotifyPropertyChanged
     {
-        public ChatBackgroundOption(string id, string label, IBrush? preview)
+        public ChatBackgroundOption(string id, string label)
         {
             Id = id;
             Label = label;
-            Preview = preview;
         }
 
         public string Id { get; }
         public string Label { get; }
-        public IBrush? Preview { get; }
+
+        /// <summary>Animated (webm) wallpapers get a play badge on the tile.</summary>
+        public bool IsAnimated => Id.EndsWith("-video", StringComparison.OrdinalIgnoreCase);
+
+        private IBrush? _preview;
+        private bool _previewStarted;
+
+        /// <summary>Tile preview, decoded lazily on a background thread: loading all
+        /// previews eagerly at startup held ~175 MB of full-res bitmaps and froze
+        /// the settings scroll while every texture hit the GPU.</summary>
+        public IBrush? Preview
+        {
+            get
+            {
+                if (_preview is null && !_previewStarted)
+                {
+                    _previewStarted = true;
+                    _ = LoadPreviewAsync();
+                }
+                return _preview;
+            }
+        }
+
+        private async Task LoadPreviewAsync()
+        {
+            IBrush? brush = await LoadThumbnailBrushAsync(Id).ConfigureAwait(true);
+            if (brush is null) return;
+            _preview = brush;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Preview)));
+        }
 
         private bool _isSelected;
         public bool IsSelected
@@ -802,6 +1285,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
 
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, IBrush> BackgroundBrushCache = new();
 
+    // Full-res brushes for the active chat wallpaper only.
     private static string BackgroundPath(string id)
         => Path.Combine(AppContext.BaseDirectory, "Assets", "backgrounds", $"messenger-bg-{id}.png");
 
@@ -825,6 +1309,68 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
             if (BackgroundBrushCache.Count > 10) BackgroundBrushCache.Clear();
             BackgroundBrushCache[key] = brush;
             return brush;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Decodes a wallpaper downscaled to tile size (~2x the 106x72 preview)
+    /// so the settings list never holds full-res textures: 17 eager 1600x1600
+    /// bitmaps were ~175 MB of pixel data and froze scrolling on GPU upload.</summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, IBrush> ThumbnailBrushCache = new();
+    private static readonly SemaphoreSlim ThumbnailDecodeGate = new(1, 1);
+
+    /// <summary>Animated wallpapers show their static poster frame on the tile:
+    /// id "particles-video" previews "messenger-bg-particles-poster.png".</summary>
+    private static string PreviewIdFor(string id)
+        => id.EndsWith("-video", StringComparison.OrdinalIgnoreCase)
+            ? string.Concat(id.AsSpan(0, id.Length - "-video".Length), "-poster")
+            : id;
+
+    private static async Task<IBrush?> LoadThumbnailBrushAsync(string id)
+    {
+        if (string.IsNullOrWhiteSpace(id)) return null;
+        if (ThumbnailBrushCache.TryGetValue(id, out IBrush? cached)) return cached;
+        string path = BackgroundPath(PreviewIdFor(id));
+        if (!File.Exists(path)) return null;
+        // One decode at a time: keeps the transient full-decode spike small and
+        // lets tiles fill in progressively instead of stalling the UI at once.
+        await ThumbnailDecodeGate.WaitAsync().ConfigureAwait(true);
+        try
+        {
+            if (ThumbnailBrushCache.TryGetValue(id, out cached)) return cached;
+            byte[]? png = await Task.Run(() => DecodeThumbnailPng(path)).ConfigureAwait(true);
+            if (png is null) return null;
+            // Avalonia bitmaps are thread-affine: build the brush on the UI thread.
+            IBrush? brush = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                using MemoryStream stream = new(png);
+                return (IBrush)new ImageBrush(new Bitmap(stream)) { Stretch = Stretch.UniformToFill };
+            });
+            ThumbnailBrushCache[id] = brush;
+            return brush;
+        }
+        finally
+        {
+            ThumbnailDecodeGate.Release();
+        }
+    }
+
+    private static byte[]? DecodeThumbnailPng(string path)
+    {
+        try
+        {
+            using SKBitmap? source = SKBitmap.Decode(path);
+            if (source is null) return null;
+            int width = 224;
+            int height = Math.Max(1, source.Height * width / Math.Max(1, source.Width));
+            var info = new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Premul);
+            using SKBitmap? scaled = source.Resize(info, SKFilterQuality.Medium);
+            using SKImage? image = SKImage.FromBitmap(scaled ?? source);
+            using SKData? data = image?.Encode(SKEncodedImageFormat.Png, 90);
+            return data?.ToArray();
         }
         catch
         {
@@ -862,16 +1408,48 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
 
     public IReadOnlyList<ChatBackgroundOption> ChatBackgroundOptions { get; } = new[]
     {
-        new ChatBackgroundOption("None", "None", null),
-        new ChatBackgroundOption("black", "Black", LoadBackgroundBrush("black")),
-        new ChatBackgroundOption("black-gradient", "Black gradient", LoadBackgroundBrush("black-gradient")),
-        new ChatBackgroundOption("white", "White", LoadBackgroundBrush("white")),
-        new ChatBackgroundOption("white-gradient", "White gradient", LoadBackgroundBrush("white-gradient")),
+        // Previews are lazy: each tile decodes a small thumbnail the first time
+        // the settings panel realizes it, not a full-res brush at startup.
+        new ChatBackgroundOption("None", "None"),
+        new ChatBackgroundOption("black", "Black"),
+        new ChatBackgroundOption("black-gradient", "Black gradient"),
+        new ChatBackgroundOption("white", "White"),
+        new ChatBackgroundOption("white-gradient", "White gradient"),
+        new ChatBackgroundOption("aurora", "Aurora"),
+        new ChatBackgroundOption("bokeh", "Bokeh"),
+        new ChatBackgroundOption("dots", "Dots"),
+        new ChatBackgroundOption("grainy", "Grainy"),
+        new ChatBackgroundOption("hex", "Hex"),
+        new ChatBackgroundOption("lowpoly", "Low poly"),
+        new ChatBackgroundOption("mesh", "Mesh"),
+        new ChatBackgroundOption("nebula", "Nebula"),
+        new ChatBackgroundOption("rings", "Rings"),
+        new ChatBackgroundOption("topo", "Topo"),
+        // Animated wallpapers: the tile shows a static frame (messenger-bg-{name}-poster.png);
+        // the chat surface plays the looping webm through a VideoSurface.
+        new ChatBackgroundOption("particles-video", "Particles"),
+        new ChatBackgroundOption("aurora-video", "Aurora"),
+        new ChatBackgroundOption("orbits-video", "Orbits"),
     };
+
+    /// <summary>Ids ending in -video are looping webm wallpapers, not image brushes.</summary>
+    public static bool IsVideoBackgroundId(string id)
+        => !string.IsNullOrWhiteSpace(id) && id.EndsWith("-video", StringComparison.OrdinalIgnoreCase);
+
+    private static string BackgroundVideoPath(string id)
+        => Path.Combine(AppContext.BaseDirectory, "Assets", "backgrounds", "video",
+            $"messenger-bg-{id.Substring(0, id.Length - "-video".Length)}.webm");
+
+    public string? ChatBackgroundVideoPath
+        => IsVideoBackgroundId(ChatBackground) ? BackgroundVideoPath(ChatBackground) : null;
+
+    public bool HasChatBackgroundVideo => ChatBackgroundVideoPath is not null;
 
     private IBrush? _chatBackgroundBrush;
     private bool _chatBackgroundLoaded;
     private readonly DispatcherTimer _chatBackgroundBlurTimer = new() { Interval = TimeSpan.FromMilliseconds(180) };
+    // Dragging the Dim slider fires dozens of changes; persist once it settles.
+    private readonly DispatcherTimer _chatBackgroundDimSaveTimer = new() { Interval = TimeSpan.FromMilliseconds(300) };
 
     public TranslateTransform ChatBackgroundTransform { get; } = new();
 
@@ -888,10 +1466,37 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
             OnPropertyChanged();
             OnPropertyChanged(nameof(ChatBackgroundBrush));
             OnPropertyChanged(nameof(HasChatBackground));
+            OnPropertyChanged(nameof(ChatBackgroundVideoPath));
+            OnPropertyChanged(nameof(HasChatBackgroundVideo));
         }
     }
 
     public bool HasChatBackground => !string.IsNullOrWhiteSpace(_settings.ChatBackground);
+
+    /// <summary>Profile-card hero phase (the sky image with the avatar): follows
+    /// the time of day — morning, day, evening, night. Same images as the web.</summary>
+    private void RefreshHeroBackground()
+    {
+        int hour = DateTime.Now.Hour;
+        bool morning = hour >= 5 && hour < 11;
+        bool day = hour >= 11 && hour < 17;
+        bool evening = hour >= 17 && hour < 22;
+        if (IsHeroMorning == morning && IsHeroDay == day && IsHeroEvening == evening) return;
+        IsHeroMorning = morning;
+        IsHeroDay = day;
+        IsHeroEvening = evening;
+        IsHeroNight = !morning && !day && !evening;
+        OnPropertyChanged(nameof(IsHeroMorning));
+        OnPropertyChanged(nameof(IsHeroDay));
+        OnPropertyChanged(nameof(IsHeroEvening));
+        OnPropertyChanged(nameof(IsHeroNight));
+    }
+
+    /// <summary>Hero phase flags: pick the sun/moon scene matching the gradient.</summary>
+    public bool IsHeroMorning { get; private set; }
+    public bool IsHeroDay { get; private set; } = true;
+    public bool IsHeroEvening { get; private set; }
+    public bool IsHeroNight { get; private set; }
 
     private void SyncBackgroundSelection()
     {
@@ -911,7 +1516,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
             double v = Math.Clamp(value, 0, 0.8);
             if (Math.Abs(v - _settings.ChatBackgroundDim) < 0.001) return;
             _settings.ChatBackgroundDim = v;
-            AppSettingsStore.Save(_settings);
+            _chatBackgroundDimSaveTimer.Stop();
+            _chatBackgroundDimSaveTimer.Start();
             OnPropertyChanged();
         }
     }
@@ -980,7 +1586,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
             _chatBackgroundLoaded = true;
             _chatBackgroundBrush = null;
             string name = _settings.ChatBackground;
-            if (string.IsNullOrWhiteSpace(name)) return null;
+            if (string.IsNullOrWhiteSpace(name) || IsVideoBackgroundId(name)) return null;
             _chatBackgroundBrush = LoadBackgroundBrush(name, _settings.ChatBackgroundBlurAmount, fill: true);
             return _chatBackgroundBrush;
         }
@@ -989,13 +1595,13 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     public bool RaiseOnIncomingCall
     {
         get => _settings.RaiseWindowOnIncomingCall;
-        set { _settings.RaiseWindowOnIncomingCall = value; AppSettingsStore.Save(_settings); OnPropertyChanged(); }
+        set { if (value == _settings.RaiseWindowOnIncomingCall) return; _settings.RaiseWindowOnIncomingCall = value; AppSettingsStore.Save(_settings); OnPropertyChanged(); }
     }
 
     public bool ShowMessageNotifications
     {
         get => _settings.ShowMessageNotifications;
-        set { _settings.ShowMessageNotifications = value; AppSettingsStore.Save(_settings); OnPropertyChanged(); }
+        set { if (value == _settings.ShowMessageNotifications) return; _settings.ShowMessageNotifications = value; AppSettingsStore.Save(_settings); OnPropertyChanged(); }
     }
 
     public bool NativeNotifications
@@ -1010,6 +1616,10 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         get => !string.Equals(_settings.NotificationStyle, "System", StringComparison.OrdinalIgnoreCase);
         set
         {
+            // Idempotent: TwoWay radio bindings write the same value back on
+            // DataContext attach, and a non-guarded setter ping-pongs with the
+            // paired NotificationIsSystem radio forever (UI-thread hang).
+            if (value == NotificationIsNative) return;
             _settings.NotificationStyle = value ? "Native" : "System";
             AppSettingsStore.Save(_settings);
             NotificationService.Style = _settings.NotificationStyle;
@@ -1024,6 +1634,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         get => string.Equals(_settings.NotificationStyle, "System", StringComparison.OrdinalIgnoreCase);
         set
         {
+            if (value == NotificationIsSystem) return;
             _settings.NotificationStyle = value ? "System" : "Native";
             AppSettingsStore.Save(_settings);
             NotificationService.Style = _settings.NotificationStyle;
@@ -1050,13 +1661,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     public bool HideMessageTextInNotifications
     {
         get => _settings.HideMessageTextInNotifications;
-        set { _settings.HideMessageTextInNotifications = value; AppSettingsStore.Save(_settings); OnPropertyChanged(); }
-    }
-
-    public bool ExperimentalTyping
-    {
-        get => _settings.ExperimentalTyping;
-        set { _settings.ExperimentalTyping = value; AppSettingsStore.Save(_settings); OnPropertyChanged(); }
+        set { if (value == _settings.HideMessageTextInNotifications) return; _settings.HideMessageTextInNotifications = value; AppSettingsStore.Save(_settings); OnPropertyChanged(); }
     }
 
     public string ScreenCaptureMode
@@ -1080,6 +1685,21 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
             _settings.ScreenShareQuality = _screenShareQuality;
             AppSettingsStore.Save(_settings);
             if (_calls is not null) _calls.ScreenShareQuality = _screenShareQuality;
+            OnPropertyChanged(nameof(CanApplyShareSettings));
+        }
+    }
+
+    /// <summary>Draw the mouse cursor into the shared frames (default on).</summary>
+    public bool ScreenShareShowCursor
+    {
+        get => _settings.ScreenShareShowCursor;
+        set
+        {
+            if (_settings.ScreenShareShowCursor == value) return;
+            _settings.ScreenShareShowCursor = value;
+            AppSettingsStore.Save(_settings);
+            if (_calls is not null) _calls.ScreenShareShowCursor = value;
+            OnPropertyChanged();
         }
     }
 
@@ -1089,24 +1709,20 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         set
         {
             if (!SetProperty(ref _chatSearch, value)) return;
-            IsSearchFiltersVisible = !string.IsNullOrWhiteSpace(value) || _globalSearch;
-            if (_globalSearch)
-            {
-                _ = SearchUsersAsync(value);
-                return;
-            }
-
+            // Combined search: filter own chats live and query the user directory
+            // at the same time — no mode switch, both result sets stay visible.
             _userSearchCts?.Cancel();
             _searchResults.Clear();
-            OnPropertyChanged(nameof(IsUserSearchVisible));
             OnPropertyChanged(nameof(IsGlobalResultsVisible));
+            OnPropertyChanged(nameof(IsSearchActive));
             ApplyChatFilter();
+            if (!string.IsNullOrWhiteSpace(value))
+                _ = SearchUsersAsync(value);
         }
     }
 
     public ObservableCollection<UserSearchResultViewModel> SearchResults => _searchResults;
 
-    public bool IsUserSearchVisible => _globalSearch && _searchResults.Count > 0;
 
     public string DraftText
     {
@@ -1116,6 +1732,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
             if (!SetProperty(ref _draftText, value)) return;
             OnPropertyChanged(nameof(CanSend));
             if (!string.IsNullOrWhiteSpace(value)) _ = NotifyTypingAsync();
+            else _ = NotifyTypingAsync(stopped: true);
         }
     }
 
@@ -1126,9 +1743,18 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         get => _selectedChat;
         set
         {
+            if (_reorderingChats)
+            {
+                // ListBox drops selection while rows are removed/reinserted during a
+                // background reorder; keep the field but suppress the reload side
+                // effects — the selection is restored right after the reorder.
+                _selectedChat = value;
+                return;
+            }
             if (SetProperty(ref _selectedChat, value))
             {
                 CloseMessageMenu();
+                IsEmojiOpen = false;
                 HasChat = value is not null;
                 ShowEmptyState = value is null;
                 UpdateThreadInfo();
@@ -1152,38 +1778,253 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     {
         _realtime = realtime;
         _calls = calls;
-        _calls.ScreenShareFps = Math.Clamp(_settings.ScreenShareFps, 30, 60);
+        _calls.ScreenShareFps = Math.Clamp(_settings.ScreenShareFps, 10, 60);
         _calls.ScreenCaptureMode = NormalizeCaptureMode(_settings.ScreenCaptureMode);
         _calls.ScreenShareQuality = NormalizeQuality(_settings.ScreenShareQuality);
+        _calls.ScreenShareShowCursor = _settings.ScreenShareShowCursor;
 
         _calls.Incoming += OnCallIncoming;
         _calls.StateChanged += OnCallStateChanged;
         _calls.SpeakingChanged += OnCallSpeakingChanged;
         _calls.StatsUpdated += OnCallStatsUpdated;
         _calls.ScreenShareStateChanged += OnCallScreenShareStateChanged;
+        _calls.ScreenShareRequested += OpenScreenPicker;
         _calls.PeerMediaStateChanged += OnCallPeerMediaStateChanged;
+        _calls.RawScreenFrameReceived += OnRawScreenFrame;
+        _calls.LocalScreenFrameReceived += OnLocalScreenFrame;
         _calls.Busy += OnCallBusy;
+
+        StartUiHangWatchdog();
+    }
+
+    /// <summary>Pings the UI dispatcher from a background thread and logs any
+    /// response slower than 150ms — turns "прилодуха зависает" reports into
+    /// measurable block times in call.&lt;pid&gt;.log.</summary>
+    private void StartUiHangWatchdog()
+    {
+        var t = new Thread(() =>
+        {
+            while (true)
+            {
+                Thread.Sleep(300);
+                long start = Stopwatch.GetTimestamp();
+                var done = new ManualResetEventSlim(false);
+                Dispatcher.UIThread.Post(() => done.Set());
+                bool finished = done.Wait(2000);
+                long ms = (Stopwatch.GetTimestamp() - start) * 1000 / Stopwatch.Frequency;
+                if (!finished || ms > 150)
+                    CallLogger.Info($"UI WATCHDOG: dispatcher responded in {ms}ms (blocked UI thread)");
+            }
+        })
+        { IsBackground = true, Name = "ui-watchdog" };
+        t.Start();
+    }
+
+    private Bitmap? _callScreenFrame;
+    private DateTimeOffset _lastScreenFrameUtc;
+    private bool _isShareSettingsVisible;
+    private Bitmap? _ownScreenFrame;
+
+    // Ping-pong pairs: the Image control only repaints when the bound Bitmap
+    // REFERENCE changes, so writing new pixels into a single WriteableBitmap
+    // showed a frozen picture that refreshed once per second (with the call
+    // timer) no matter how many frames were decoded.
+    private readonly WriteableBitmap?[] _callScreenBitmaps = new WriteableBitmap[2];
+    private int _callScreenBitmapIndex;
+    private readonly WriteableBitmap?[] _ownScreenBitmaps = new WriteableBitmap[2];
+    private int _ownScreenBitmapIndex;
+
+    /// <summary>Native call video: the latest shared-screen frame from the peer
+    /// (viewer side of the native WebRTC share).</summary>
+    public Bitmap? CallScreenFrame
+    {
+        get => _callScreenFrame;
+        private set
+        {
+            if (value is null)
+            {
+                for (int i = 0; i < _callScreenBitmaps.Length; i++)
+                {
+                    _callScreenBitmaps[i]?.Dispose();
+                    _callScreenBitmaps[i] = null;
+                }
+            }
+            SetProperty(ref _callScreenFrame, value);
+            OnPropertyChanged(nameof(HasCallScreenFrame));
+            OnPropertyChanged(nameof(IsViewingRemoteScreen));
+        }
+    }
+    public bool HasCallScreenFrame => _callScreenFrame is not null;
+
+    /// <summary>Local preview of our own shared screen (small chip near the mic).</summary>
+    public Bitmap? OwnScreenFrame
+    {
+        get => _ownScreenFrame;
+        private set
+        {
+            if (value is null)
+            {
+                for (int i = 0; i < _ownScreenBitmaps.Length; i++)
+                {
+                    _ownScreenBitmaps[i]?.Dispose();
+                    _ownScreenBitmaps[i] = null;
+                }
+            }
+            SetProperty(ref _ownScreenFrame, value);
+            OnPropertyChanged(nameof(HasOwnScreenFrame));
+            OnPropertyChanged(nameof(IsSelfSharePreviewVisible));
+        }
+    }
+    public bool HasOwnScreenFrame => _ownScreenFrame is not null;
+
+    /// <summary>True while we are the viewer of the peer's shared screen: the
+    /// stream replaces the avatar in the call overlay and the header moves up.</summary>
+    public bool IsViewingRemoteScreen => _callScreenFrame is not null && !_isScreenSharing;
+
+    /// <summary>True while we share our screen: own preview chip is shown near the mic.</summary>
+    public bool IsSelfSharePreviewVisible => _isScreenSharing && _ownScreenFrame is not null;
+
+    private DateTimeOffset _lastRemoteBlitUtc;
+
+    private void OnRawScreenFrame(byte[] pixels, int width, int height, int stride)
+    {
+        _lastScreenFrameUtc = DateTimeOffset.UtcNow;
+        // Throttle UI blits to ~40fps: the UI-thread memcpy of a 1080p frame is
+        // expensive and above this the eye cannot tell the difference anyway.
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        if ((now - _lastRemoteBlitUtc).TotalMilliseconds < 24) return;
+        _lastRemoteBlitUtc = now;
+        Dispatcher.UIThread.Post(() =>
+        {
+            try
+            {
+                WriteableBitmap bmp = BlitRawFrame(pixels, width, height, stride, _callScreenBitmaps, ref _callScreenBitmapIndex);
+                // Assigning the (alternating) reference EVERY frame is what makes
+                // Avalonia actually repaint — pixel writes into one bitmap do not.
+                CallScreenFrame = bmp;
+            }
+            catch { }
+        });
+    }
+
+    private void OnLocalScreenFrame(byte[] pixels, int width, int height, int stride)
+    {
+        // Already throttled to ~30fps by the capture loop.
+        Dispatcher.UIThread.Post(() =>
+        {
+            try
+            {
+                WriteableBitmap bmp = BlitRawFrame(pixels, width, height, stride, _ownScreenBitmaps, ref _ownScreenBitmapIndex);
+                OwnScreenFrame = bmp;
+            }
+            catch { }
+        });
+    }
+
+    /// <summary>
+    /// Renders a raw BGRA frame from the native WebRTC share by blitting into a
+    /// ping-pong pair of WriteableBitmaps and returning the one just written.
+    /// The caller must publish the returned reference so the Image control
+    /// invalidates — Avalonia only repaints when the bound Bitmap changes.
+    /// No JPEG decode, no per-frame allocation, 60fps-capable.
+    /// </summary>
+    private static unsafe WriteableBitmap BlitRawFrame(byte[] pixels, int width, int height, int stride,
+        WriteableBitmap?[] pair, ref int index)
+    {
+        // Downscale to at most 1920px before it hits the UI. The cap must not be
+        // below the share resolutions (720p/1080p/1440p), or changing them would
+        // not change anything the viewer can see. Only 1440p+ takes the
+        // per-pixel scale path; 720p/1080p are a straight memcpy.
+        int dstW = Math.Min(width, 1920);
+        int dstH = Math.Max(2, (int)((long)height * dstW / width));
+        int dstStride = dstW * 4;
+
+        WriteableBitmap? bitmap = pair[index];
+        if (bitmap is not null
+            && (bitmap.PixelSize.Width != dstW || bitmap.PixelSize.Height != dstH))
+        {
+            bitmap.Dispose();
+            bitmap = null;
+            pair[index] = null;
+        }
+        if (bitmap is null)
+        {
+            bitmap = new WriteableBitmap(
+                new global::Avalonia.PixelSize(dstW, dstH),
+                new global::Avalonia.Vector(96, 96),
+                global::Avalonia.Platform.PixelFormat.Bgra8888,
+                global::Avalonia.Platform.AlphaFormat.Premul);
+            pair[index] = bitmap;
+        }
+        using var fb = bitmap.Lock();
+        long blitStart = Stopwatch.GetTimestamp();
+        fixed (byte* src = pixels)
+        {
+            byte* dst = (byte*)fb.Address;
+            if (dstW == width)
+            {
+                int copyBytes = Math.Min(dstStride, fb.RowBytes);
+                for (int row = 0; row < Math.Min(dstH, height); row++)
+                    Buffer.MemoryCopy(src + (nint)row * stride, dst + (nint)row * fb.RowBytes, copyBytes, copyBytes);
+            }
+            else
+            {
+                int xStep = (int)(((long)width << 16) / dstW);
+                int yStep = (int)(((long)height << 16) / dstH);
+                for (int dy = 0; dy < dstH; dy++)
+                {
+                    byte* srow = src + (nint)((dy * yStep) >> 16) * stride;
+                    byte* drow = dst + (nint)dy * fb.RowBytes;
+                    for (int dx = 0; dx < dstW; dx++)
+                    {
+                        int so = ((dx * xStep) >> 16) * 4;
+                        int dof = dx * 4;
+                        drow[dof] = srow[so];
+                        drow[dof + 1] = srow[so + 1];
+                        drow[dof + 2] = srow[so + 2];
+                        drow[dof + 3] = 255;
+                    }
+                }
+            }
+        }
+        long blitMs = (Stopwatch.GetTimestamp() - blitStart) * 1000 / Stopwatch.Frequency;
+        if (blitMs > 40)
+            CallLogger.Info($"UI WATCHDOG: slow blit {blitMs}ms {width}x{height}");
+
+        // Swap: next frame writes into the other bitmap while the UI shows this one.
+        index ^= 1;
+        return bitmap;
     }
 
     public async Task InitializeAsync()
     {
-        UpdateCacheSizeText();
+        // Estimating cache size walks the WebView2 directories recursively (tens of
+        // thousands of files); doing it here froze the window right after login.
+        _ = Task.Run(UpdateCacheSizeText);
         ApplyActiveServer();
 
-        // The call WebView is created on demand. This keeps the main window light
-        // instead of starting two native WebView children on every launch.
-        try
+        // The call WebView must not delay startup: on a cold start it navigates and
+        // waits for the page for many seconds, which froze everything after login.
+        // Chats and realtime load first; the engine warms up in the background.
+        _ = Task.Run(async () =>
         {
-            await _calls!.InitializeAsync();
-        }
-        catch (Exception ex)
-        {
-            CallEngineReady = false;
-            StatusText = "Call engine unavailable: " + ex.Message;
-        }
+            try
+            {
+                await _calls!.InitializeAsync();
+            }
+            catch (Exception ex)
+            {
+                global::Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+                {
+                    CallEngineReady = false;
+                    StatusText = "Call engine unavailable: " + ex.Message;
+                });
+            }
+        });
 
         try
         {
+            AppLog.Info("Init: loading client config…");
             ClientConfig config = await _api.GetClientConfigAsync();
             _allowDeleteOthers = config.AllowDeleteOthersMessages;
         }
@@ -1191,11 +2032,13 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         {
             _allowDeleteOthers = true;
         }
+        AppLog.Info("Init: client config loaded.");
 
         _ = LoadLimitsFromServerAsync();
         try
         {
             await RefreshChatsAsync(selectFirst: false);
+            AppLog.Info("Init: chats loaded.");
         }
         catch (Exception ex)
         {
@@ -1253,7 +2096,9 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
             catch { /* polling must continue */ }
 
             await RefreshChatsAsync(selectFirst: false);
-            await LoadMessagesAsync();
+            // Polling refresh of an already-open chat: merge in the background,
+            // the spinner overlay is only for opening a chat / initial load.
+            await LoadMessagesAsync(showSpinner: false);
         }
         catch (Exception ex)
         {
@@ -1294,46 +2139,9 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         => Chats.FirstOrDefault(c => c.Model.Id == id)
            ?? Chats.FirstOrDefault(c => c.Model.Id == id);
 
-    public void ShowSearchFilters() => IsSearchFiltersVisible = true;
-
-    private void SetSearchFilter(bool global)
-    {
-        IsSearchFiltersVisible = true;
-        if (_globalSearch == global)
-        {
-            if (global && !string.IsNullOrWhiteSpace(ChatSearch))
-                _ = SearchUsersAsync(ChatSearch);
-            return;
-        }
-
-        _globalSearch = global;
-        OnPropertyChanged(nameof(IsMyChatsFilterSelected));
-        OnPropertyChanged(nameof(IsGlobalFilterSelected));
-        OnPropertyChanged(nameof(MyChatsFilterOpacity));
-        OnPropertyChanged(nameof(GlobalFilterOpacity));
-        OnPropertyChanged(nameof(IsChatListVisible));
-        OnPropertyChanged(nameof(IsGlobalResultsVisible));
-        OnPropertyChanged(nameof(IsUserSearchVisible));
-
-        _userSearchCts?.Cancel();
-        _searchResults.Clear();
-        OnPropertyChanged(nameof(IsUserSearchVisible));
-        OnPropertyChanged(nameof(IsGlobalResultsVisible));
-
-        if (global)
-        {
-            if (!string.IsNullOrWhiteSpace(ChatSearch))
-                _ = SearchUsersAsync(ChatSearch);
-        }
-        else
-        {
-            ApplyChatFilter();
-        }
-    }
-
     private void StartChatWithFirstResult()
     {
-        if (!_globalSearch || _searchResults.Count == 0) return;
+        if (_searchResults.Count == 0) return;
         _ = StartChatWithUserAsync(_searchResults[0].Model.Username);
     }
 
@@ -1347,7 +2155,6 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         if (trimmed.Length == 0)
         {
             _searchResults.Clear();
-            OnPropertyChanged(nameof(IsUserSearchVisible));
             OnPropertyChanged(nameof(IsGlobalResultsVisible));
             return;
         }
@@ -1372,7 +2179,6 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         }
         finally
         {
-            OnPropertyChanged(nameof(IsUserSearchVisible));
             OnPropertyChanged(nameof(IsGlobalResultsVisible));
         }
     }
@@ -1384,10 +2190,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         {
             ChatSummary chat = await _api.CreateChatAsync(username);
             _userSearchCts?.Cancel();
-            SetSearchFilter(false);
             ChatSearch = string.Empty;
             _searchResults.Clear();
-            OnPropertyChanged(nameof(IsUserSearchVisible));
             OnPropertyChanged(nameof(IsGlobalResultsVisible));
             await RefreshChatsAsync(selectFirst: false, selectChatId: chat.Id);
             ChatViewModel? opened = Chats.FirstOrDefault(c => c.Model.Id == chat.Id);
@@ -1415,6 +2219,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
 
         List<ChatSummary> items = source.ToList();
         string? selectedId = SelectedChat?.Model.Id;
+        ChatViewModel? selectedBefore = SelectedChat;
 
         // Reuse view models instead of rebuilding the collection. Clearing Chats on every
         // refresh made the ListBox drop its selection, so chats looked like they never opened.
@@ -1451,12 +2256,6 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
             desired.Add(vm);
         }
 
-        for (int i = Chats.Count - 1; i >= 0; i--)
-        {
-            if (!desired.Contains(Chats[i]))
-                Chats.RemoveAt(i);
-        }
-
         for (int i = 0; i < desired.Count; i++)
         {
             if (i < Chats.Count && ReferenceEquals(Chats[i], desired[i]))
@@ -1466,13 +2265,79 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
             Chats.Insert(Math.Min(i, Chats.Count), desired[i]);
         }
 
+        // Rows jump under the cursor while a refresh reorders the live list,
+        // which makes clicks land on the wrong chat. Defer Remove/Insert until
+        // the cursor leaves the chat list; data updates already applied above.
+        if (_chatListPointerOver)
+        {
+            _chatListOrderDirty = true;
+        }
+        else
+        {
+            _reorderingChats = true;
+            try
+            {
+                for (int i = Chats.Count - 1; i >= 0; i--)
+                {
+                    if (!desired.Contains(Chats[i]))
+                        Chats.RemoveAt(i);
+                }
+
+                for (int i = 0; i < desired.Count; i++)
+                {
+                    if (i < Chats.Count && ReferenceEquals(Chats[i], desired[i]))
+                        continue;
+                    if (Chats.Contains(desired[i]))
+                        Chats.Remove(desired[i]);
+                    Chats.Insert(Math.Min(i, Chats.Count), desired[i]);
+                }
+            }
+            finally
+            {
+                _reorderingChats = false;
+            }
+        }
+
         if (selectedId is not null)
         {
             ChatViewModel? restored = Chats.FirstOrDefault(c => c.Model.Id == selectedId);
-            if (restored is not null && !ReferenceEquals(SelectedChat, restored))
-                SelectedChat = restored;
-            else if (restored is null)
+            if (restored is not null)
+            {
+                if (ReferenceEquals(SelectedChat, restored))
+                {
+                    // already selected
+                }
+                else if (ReferenceEquals(selectedBefore, restored))
+                {
+                    // The ListBox dropped this selection during the reorder above;
+                    // put it back silently instead of reloading the whole chat.
+                    _selectedChat = restored;
+                    OnPropertyChanged(nameof(SelectedChat));
+                }
+                else
+                {
+                    SelectedChat = restored;
+                }
+            }
+            else
+            {
                 SelectedChat = null;
+            }
+        }
+    }
+
+    private bool _chatListPointerOver;
+    private bool _chatListOrderDirty;
+    private bool _reorderingChats;
+
+    /// <summary>Called by the view when the cursor enters or leaves the chat list.</summary>
+    public void ChatListPointerOverChanged(bool over)
+    {
+        _chatListPointerOver = over;
+        if (!over && _chatListOrderDirty)
+        {
+            _chatListOrderDirty = false;
+            ApplyChatFilter();
         }
     }
 
@@ -1541,23 +2406,81 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         }
     }
 
-    private async Task LoadMessagesAsync(string? chatId = null)
+    /// <summary>Кеш последних сообщений по чатам (Telegram-style): клик по чату
+    /// мгновенно показывает историю из кеша, свежие данные догружаются в фоне.
+    /// Хранятся лёгкие DTO, не view-модели — память почти не растёт.</summary>
+    private static readonly Dictionary<string, IReadOnlyList<ChatMessage>> MessageCache = new();
+    private const int MaxCachedChats = 30;
+    private CancellationTokenSource? _loadCts;
+
+    private async Task LoadMessagesAsync(string? chatId = null, bool showSpinner = true)
     {
         chatId ??= SelectedChat?.Model.Id;
         if (chatId is null) return;
 
-        MessageListResponse response = await _api.GetMessagesAsync(chatId);
-        if (SelectedChat?.Model.Id != chatId) return;
-
-        PrunePendingDuplicates(response.Items);
-        _messages = response.Items;
-        await RefreshPinnedAsync(chatId);
-        RenderMessages();
-
-        string signature = BuildMessageSignature(response.Items);
-        string readSignature = chatId + ":" + signature;
-        if (_readSignature != readSignature)
+        // Пользовательский клик по чату отменяет предыдущую загрузку: быстрые
+        // клики не должны складывать тяжёлые синхронные рендеры в очередь на
+        // UI-потоке (это и было «приложуха лагает»). Фоновые обновления
+        // (showSpinner: false) ничего не отменяют.
+        if (showSpinner)
         {
+            _loadCts?.Cancel();
+            _loadCts = new CancellationTokenSource();
+        }
+        CancellationToken token = _loadCts?.Token ?? CancellationToken.None;
+
+        // Кеш: сразу рисуем последнюю известную историю без спиннера.
+        bool hasCache = MessageCache.TryGetValue(chatId, out IReadOnlyList<ChatMessage>? cached)
+                        && cached is { Count: > 0 };
+        if (hasCache && SelectedChat?.Model.Id == chatId)
+        {
+            _messages = cached!;
+            ApplyMessageDelta(cached!);
+            showSpinner = false;
+        }
+
+        IsMessagesLoading = showSpinner;
+        try
+        {
+            if (showSpinner) await Task.Delay(30);
+            MessageListResponse response = await _api.GetMessagesAsync(chatId);
+            if (token.IsCancellationRequested || SelectedChat?.Model.Id != chatId) return;
+
+            PrunePendingDuplicates(response.Items);
+            _messages = response.Items;
+            CacheMessages(chatId, response.Items);
+            ApplyMessageDelta(response.Items);
+
+            // Пины и отметка о прочтении не должны держать спиннер: они
+            // догружаются в фоне, рендер уже отработал.
+            _ = RefreshPinnedAsync(chatId);
+            _ = MarkReadAsync(chatId, response.Items, token);
+        }
+        catch (OperationCanceledException) { }
+        finally
+        {
+            if (!token.IsCancellationRequested) IsMessagesLoading = false;
+        }
+    }
+
+    private void CacheMessages(string chatId, IReadOnlyList<ChatMessage> items)
+    {
+        MessageCache[chatId] = items;
+        while (MessageCache.Count > MaxCachedChats)
+            MessageCache.Remove(MessageCache.Keys.First());
+    }
+
+    /// <summary>Отметка «прочитано» с дебаунсом: при быстрых кликах по чатам
+    /// лишние запросы не уходят, а спиннер загрузки на это не тратится.</summary>
+    private async Task MarkReadAsync(string chatId, IReadOnlyList<ChatMessage> items, CancellationToken token)
+    {
+        try
+        {
+            string signature = BuildMessageSignature(items);
+            string readSignature = chatId + ":" + signature;
+            if (_readSignature == readSignature) return;
+            await Task.Delay(250, token);
+            if (token.IsCancellationRequested || SelectedChat?.Model.Id != chatId) return;
             await _api.MarkReadAsync(chatId);
             _readSignature = readSignature;
             if (SelectedChat is not null)
@@ -1566,7 +2489,19 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
                 _unreadCounts.Remove(chatId);
             }
         }
+        catch (OperationCanceledException) { }
+        catch { /* отметка прочтения не критична */ }
     }
+
+    /// <summary>True while a chat's history is being fetched and rendered; the chat
+    /// area shows a spinner instead of an empty (or half-built) list.</summary>
+    public bool IsMessagesLoading { get => _isMessagesLoading; private set => SetProperty(ref _isMessagesLoading, value); }
+    private bool _isMessagesLoading;
+
+    /// <summary>True when the user scrolled up away from the newest messages;
+    /// drives the floating "jump to bottom" button.</summary>
+    public bool IsScrolledUpFromEnd { get => _isScrolledUpFromEnd; set => SetProperty(ref _isScrolledUpFromEnd, value); }
+    private bool _isScrolledUpFromEnd;
 
     private async Task RefreshPinnedAsync(string chatId)
     {
@@ -1607,6 +2542,13 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         for (int i = 0; i < ordered.Count; i++)
             separators[i] = i == 0 || days[i] != days[i - 1];
 
+        // Reuse view models whose underlying message is unchanged. A full rebuild
+        // (realtime merge, edit, pending-upload completion) then keeps thumbnails,
+        // players and download state instead of flickering the history back to
+        // placeholders and re-decoding every media card.
+        var previousVms = new Dictionary<string, MessageViewModel>(Messages.Count);
+        foreach (MessageViewModel old in Messages) previousVms[old.Id] = old;
+
         Messages.Clear();
         for (int i = 0; i < ordered.Count; i++)
         {
@@ -1615,29 +2557,193 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
             bool nextInGroup = i + 1 < ordered.Count
                                && !separators[i + 1]
                                && IsSameGroup(message, ordered[i + 1]);
-            var vm = new MessageViewModel(this, message)
+            MessageViewModel vm;
+            if (previousVms.TryGetValue(message.Id, out MessageViewModel? reused) && reused.Model == message)
             {
-                ShowDaySeparator = separators[i],
-                DaySeparator = FormatDaySeparator(days[i]),
-                IsGroupStart = previousInGroup,
-                IsGroupEnd = !nextInGroup
-            };
-            Messages.Add(vm);
-            if (message.IsVoice && _listenedVoices.Contains(message.Id))
-                vm.MarkListened();
-            string? senderAvatar = DisplayAvatar(message.Sender.AvatarDisplayUrl, message.Sender.AvatarUrl);
-            if (!string.IsNullOrWhiteSpace(senderAvatar))
-                _ = LoadSenderAvatarAsync(vm, ResolveMediaUrl(senderAvatar));
-            if (!message.IsVoice && message.ParseMedia() is MediaPayload media && IsMediaKind(media.Kind))
-            {
-                _ = LoadMessageThumbnailAsync(vm, ResolveMediaUrl(media.Url), video: vm.IsVideo);
-                if (vm.IsVideo) _ = LoadInlineVideoAsync(vm, ResolveMediaUrl(media.Url), media.FileName);
+                vm = reused;
+                vm.ShowDaySeparator = separators[i];
+                vm.DaySeparator = FormatDaySeparator(days[i]);
+                vm.IsGroupStart = previousInGroup;
+                vm.IsGroupEnd = !nextInGroup;
             }
-            RequestLinkPreview(vm);
+            else
+            {
+                vm = AttachMessageViewModel(message, separators[i], days[i],
+                    previousInGroup, nextInGroup, allowInlineVideoPrefetch: i >= ordered.Count - 12);
+            }
+            Messages.Add(vm);
         }
         // Applied after layout, otherwise ScrollToEnd clamps against the old Extent.
         if (wasNearEnd) _window.ScrollToMessagesEnd();
         else _window.RestoreMessagesOffset(previousOffset);
+    }
+
+    /// <summary>Builds the view model for one message and kicks off its async
+    /// loads (avatar, thumbnails, poll state, link preview). Shared by the full
+    /// render and by incremental appends.</summary>
+    private MessageViewModel AttachMessageViewModel(
+        ChatMessage message, bool showSeparator, DateTime day,
+        bool previousInGroup, bool nextInGroup, bool allowInlineVideoPrefetch)
+    {
+        var vm = new MessageViewModel(this, message)
+        {
+            ShowDaySeparator = showSeparator,
+            DaySeparator = FormatDaySeparator(day),
+            IsGroupStart = previousInGroup,
+            IsGroupEnd = !nextInGroup
+        };
+        if (message.IsVoice && _listenedVoices.Contains(message.Id))
+            vm.MarkListened();
+        string? senderAvatar = DisplayAvatar(message.Sender.AvatarDisplayUrl, message.Sender.AvatarUrl);
+        if (!string.IsNullOrWhiteSpace(senderAvatar))
+            _ = LoadSenderAvatarAsync(vm, ResolveMediaUrl(senderAvatar));
+        if (!message.IsVoice && message.ParseMedia() is MediaPayload media && IsMediaKind(media.Kind))
+        {
+            string resolvedUrl = ResolveMediaUrl(media.Url);
+            // Content already on disk (downloaded earlier) renders immediately
+            // even with auto-download off.
+            string? cachedFile = _images.TryGetCachedFilePath(resolvedUrl, media.FileName);
+            if (cachedFile is not null)
+            {
+                vm.SetDownloaded(cachedFile);
+                if (vm.IsVideo) vm.InlineVideoUrl = cachedFile;
+                // Only photos and videos decode a preview; documents stay cards.
+                if (vm.IsPhoto || vm.IsVideo)
+                {
+                    // Photos decode straight from the local file; videos grab the
+                    // poster frame through the remote URL as usual.
+                    string thumbUrl = vm.IsVideo ? resolvedUrl : new Uri(cachedFile).AbsoluteUri;
+                    _ = LoadMessageThumbnailAsync(vm, thumbUrl, video: vm.IsVideo);
+                }
+                else if (vm.IsTextFile)
+                {
+                    _ = LoadTextPreviewAsync(vm, cachedFile);
+                }
+            }
+            else if (_settings.AutoDownloadMedia)
+            {
+                // Poster capture spins up a WebView and plays the video — expensive.
+                // Only the recent tail gets posters; older videos show the dark tile
+                // until opened (their inline download would hammer the machine too).
+                bool recentVideo = vm.IsVideo && allowInlineVideoPrefetch;
+                if (vm.IsVideo && recentVideo)
+                {
+                    _ = LoadMessageThumbnailAsync(vm, resolvedUrl, video: true);
+                    _ = LoadInlineVideoAsync(vm, resolvedUrl, media.FileName);
+                }
+                else if (vm.IsVideo)
+                {
+                    vm.MarkThumbnailFailed(); // stop the spinner; tile loads on open
+                }
+                else if (vm.IsPhoto)
+                {
+                    _ = LoadMessageThumbnailAsync(vm, resolvedUrl, video: false);
+                }
+                else if (vm.IsTextFile)
+                {
+                    // Text files are usually small; fetching them yields a preview.
+                    _ = DownloadTextPreviewAsync(vm, resolvedUrl, media.FileName);
+                }
+            }
+        }
+        else if (message.IsVoice && message.ParseVoice() is VoicePayload voice && !_settings.AutoDownloadMedia)
+        {
+            string voiceUrl = ResolveMediaUrl(voice.Url);
+            string? cachedVoice = _images.TryGetCachedFilePath(voiceUrl, FileNameForVoiceUrl(voiceUrl));
+            if (cachedVoice is not null) vm.SetDownloaded(cachedVoice);
+        }
+        else if (vm.HasPoll)
+        {
+            _ = LoadPollStateAsync(vm);
+        }
+        RequestLinkPreview(vm);
+        return vm;
+    }
+
+    /// <summary>Fetches the live poll state (counts, voters, closed, my vote) and
+    /// applies it to the poll card in place — no chat reload.</summary>
+    private async Task LoadPollStateAsync(MessageViewModel target)
+    {
+        ParsedPoll? poll = target.Model.ParsePoll();
+        if (poll is null || SelectedChat is null) return;
+        try
+        {
+            PollDto state = await _api.GetPollAsync(SelectedChat.Model.Id, poll.PollId);
+            await Dispatcher.UIThread.InvokeAsync(() => target.ApplyPollState(state));
+        }
+        catch
+        {
+            // The card keeps the payload's static options; voting still works.
+        }
+    }
+
+    private DateTime _lastAutoScrollUtc = DateTime.MinValue;
+
+    /// <summary>Scrolls to the end when the user is near it. Debounced: a batch of
+    /// finishing thumbnails must not trigger dozens of relayouts in a row.</summary>
+    private void ScrollToEndIfNearThrottled()
+    {
+        DateTime now = DateTime.UtcNow;
+        if ((now - _lastAutoScrollUtc).TotalMilliseconds < 250) return;
+        _lastAutoScrollUtc = now;
+        _window.ScrollToMessagesEndIfNear();
+    }
+
+    /// <summary>Applies a freshly fetched history without rebuilding the whole UI
+    /// when the change is append-only — a sent or received message, the common
+    /// case. Replaced upload placeholders are dropped; anything else (edits in
+    /// the middle, deletions) falls back to a full re-render.</summary>
+    private void ApplyMessageDelta(IReadOnlyList<ChatMessage> fresh)
+    {
+        string chatId = SelectedChat?.Model.Id ?? string.Empty;
+        List<ChatMessage> ordered = fresh.Concat(_pendingMessages)
+            .OrderBy(m => m.CreatedAt).ToList();
+        string signature = chatId + "|" + BuildMessageSignature(ordered);
+
+        var expectedIds = ordered.Select(m => m.Id).ToList();
+        var expectedSet = new HashSet<string>(expectedIds);
+
+        // 1. Drop pending upload placeholders that now have a server counterpart.
+        bool removedPending = false;
+        for (int i = Messages.Count - 1; i >= 0; i--)
+        {
+            if (!Messages[i].Id.StartsWith("local:", StringComparison.Ordinal)) continue;
+            if (!expectedSet.Contains(Messages[i].Id))
+            {
+                Messages.RemoveAt(i);
+                removedPending = true;
+            }
+        }
+
+        // 2. The remaining VMs must be an exact prefix of the expected list.
+        var currentIds = Messages.Select(m => m.Id).ToList();
+        bool prefix = currentIds.Count <= expectedIds.Count;
+        for (int i = 0; prefix && i < currentIds.Count; i++)
+            prefix = currentIds[i] == expectedIds[i];
+        if (!prefix)
+        {
+            _renderedMessageSignature = string.Empty; // force the full rebuild
+            RenderMessages();
+            return;
+        }
+
+        // 3. Append just the new tail.
+        for (int k = currentIds.Count; k < expectedIds.Count; k++)
+        {
+            ChatMessage message = ordered[k];
+            ChatMessage? previous = k > 0 ? ordered[k - 1] : null;
+            DateTime day = message.CreatedAt.ToLocalTime().Date;
+            bool newDay = previous is null || previous.CreatedAt.ToLocalTime().Date != day;
+            bool inGroup = previous is not null && !newDay && IsSameGroup(previous, message);
+            if (inGroup && Messages.Count > 0)
+                Messages[^1].IsGroupEnd = false;
+            Messages.Add(AttachMessageViewModel(message, newDay, day,
+                previousInGroup: inGroup, nextInGroup: false, allowInlineVideoPrefetch: true));
+        }
+
+        _renderedMessageSignature = signature;
+        if (removedPending || expectedIds.Count > currentIds.Count)
+            _window.ScrollToMessagesEndIfNear();
     }
 
     private async Task<Bitmap?> LoadBitmapFromUrlAsync(string url, int maxDimension)
@@ -1653,9 +2759,17 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     {
         try
         {
-            string local = _images.TryGetCachedFilePath(url, fileName)
-                ?? await _images.DownloadToFileAsync(url, fileName).ConfigureAwait(true);
-            await Dispatcher.UIThread.InvokeAsync(() => target.InlineVideoUrl = local);
+            await _videoPrefetchGate.WaitAsync().ConfigureAwait(true);
+            try
+            {
+                string local = _images.TryGetCachedFilePath(url, fileName)
+                    ?? await _images.DownloadToFileAsync(url, fileName).ConfigureAwait(true);
+                await Dispatcher.UIThread.InvokeAsync(() => target.InlineVideoUrl = local);
+            }
+            finally
+            {
+                _videoPrefetchGate.Release();
+            }
         }
         catch
         {
@@ -1663,23 +2777,164 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         }
     }
 
+    /// <summary>Reads the first kilobytes of a downloaded text file and shows them
+    /// on the file card. Runs after the file lands in the cache.</summary>
+    private async Task LoadTextPreviewAsync(MessageViewModel target, string localPath)
+    {
+        try
+        {
+            const int maxBytes = 2048;
+            var buffer = new byte[maxBytes];
+            int read;
+            await using (FileStream stream = new(localPath, FileMode.Open, FileAccess.Read,
+                FileShare.Read, maxBytes, FileOptions.SequentialScan))
+            {
+                read = await stream.ReadAsync(buffer.AsMemory(0, maxBytes));
+            }
+            if (read <= 0) return;
+            string text = Encoding.UTF8.GetString(buffer, 0, read);
+            if (text.Length > 0 && text[0] == '\uFEFF') text = text[1..]; // strip BOM
+            if (read == maxBytes) text += Environment.NewLine + "…";
+            text = text.Replace("\r\n", "\n").TrimEnd();
+            string preview = text;
+            await Dispatcher.UIThread.InvokeAsync(() => target.SetTextPreview(preview));
+        }
+        catch
+        {
+            // The card simply shows no preview for binary/unreadable files.
+        }
+    }
+
+    /// <summary>Fetches a text file into the shared media cache so the card can
+    /// show a content preview (auto-download mode only).</summary>
+    private async Task DownloadTextPreviewAsync(MessageViewModel target, string url, string fileName)
+    {
+        try
+        {
+            string local = _images.TryGetCachedFilePath(url, fileName)
+                ?? await _images.DownloadToFileAsync(url, fileName);
+            await Dispatcher.UIThread.InvokeAsync(() => target.SetDownloaded(local));
+            await LoadTextPreviewAsync(target, local);
+        }
+        catch
+        {
+            // Keep the plain download card on failure.
+        }
+    }
+
     private async Task LoadMessageThumbnailAsync(MessageViewModel target, string url, bool video = false)
     {
         try
         {
-            Bitmap? bitmap = video
-                ? await _window.GetVideoPosterAsync(url)
-                : await LoadBitmapFromUrlAsync(url, 640);
-            if (bitmap is not null)
+            await _thumbnailGate.WaitAsync();
+            try
             {
-                target.SetThumbnail(bitmap);
-                _window.ScrollToMessagesEndIfNear();
+                // A small pause between starts keeps the decode pipeline from
+                // bursting right after a chat opens.
+                await Task.Delay(25);
+                Bitmap? bitmap = video
+                    ? await _window.GetVideoPosterAsync(url)
+                    : await LoadBitmapFromUrlAsync(url, 640);
+                if (bitmap is not null)
+                {
+                    target.SetThumbnail(bitmap);
+                    ScrollToEndIfNearThrottled();
+                }
+                else
+                {
+                    // No poster/thumb — stop the spinner, show a placeholder.
+                    target.MarkThumbnailFailed();
+                }
+            }
+            finally
+            {
+                _thumbnailGate.Release();
             }
         }
         catch
         {
-            // Placeholder stays visible.
+            target.MarkThumbnailFailed();
         }
+    }
+
+    /// <summary>Downloads a message's media (photo, video, file or voice note) into
+    /// the local cache with live progress on the card. Returns true when the file
+    /// is ready to use; no-op when it is already downloaded or running.</summary>
+    internal async Task<bool> DownloadMediaAsync(MessageViewModel target)
+    {
+        MediaPayload? media = target.Model.ParseMedia();
+        VoicePayload? voice = target.Model.ParseVoice();
+        string? remoteUrl = media?.Url ?? voice?.Url;
+        if (string.IsNullOrWhiteSpace(remoteUrl)) return false;
+        if (target.IsDownloading) return false;
+        if (target.LocalMediaPath is not null)
+        {
+            OpenLocalMediaFile(target);
+            return true;
+        }
+
+        string url = ResolveMediaUrl(remoteUrl);
+        string fileName = media?.FileName ?? FileNameForVoiceUrl(url);
+        target.BeginDownload();
+        var progress = new Progress<double>(p => target.SetDownloadProgress(p / 100.0));
+        try
+        {
+            string local = await _images.DownloadToFileAsync(url, fileName, progress);
+            if (string.IsNullOrWhiteSpace(local) || !File.Exists(local))
+                throw new InvalidOperationException("the file was not saved.");
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                target.SetDownloaded(local);
+                if (target.IsVideo) target.InlineVideoUrl = local;
+            });
+            if (target.IsTextFile)
+                await LoadTextPreviewAsync(target, local);
+            if (target.IsPhoto)
+            {
+                Bitmap? bitmap = await _images.LoadFromFileAsync(local, 640);
+                if (bitmap is not null) target.SetThumbnail(bitmap);
+                else target.MarkThumbnailFailed();
+            }
+            else if (target.IsVideo)
+            {
+                Bitmap? poster = await _window.GetVideoPosterAsync(url);
+                if (poster is not null) target.SetThumbnail(poster);
+                else target.MarkThumbnailFailed();
+            }
+            StatusText = "Downloaded " + fileName;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            await Dispatcher.UIThread.InvokeAsync(target.MarkDownloadFailed);
+            StatusText = "Download failed: " + ex.Message;
+            AppLog.Error("Media download failed: " + ex.Message);
+            return false;
+        }
+    }
+
+    private void OpenLocalMediaFile(MessageViewModel target)
+    {
+        if (target.LocalMediaPath is not { } path || !File.Exists(path)) return;
+        try
+        {
+            Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            StatusText = "Could not open file: " + ex.Message;
+        }
+    }
+
+    /// <summary>Derives a stable cache file name for a voice note URL; the same
+    /// derivation is used for the disk-cache lookup after restarts.</summary>
+    private static string FileNameForVoiceUrl(string url)
+    {
+        string name = string.Empty;
+        if (Uri.TryCreate(url, UriKind.Absolute, out Uri? parsed))
+            name = Path.GetFileName(parsed.IsFile ? parsed.LocalPath : parsed.AbsolutePath);
+        if (string.IsNullOrWhiteSpace(name)) name = "voice.bin";
+        return name;
     }
 
     private void ClearConversation()
@@ -1712,7 +2967,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         ThreadTitle = chat.Title;
         ThreadStatus = chat.IsFavorites
             ? "Saved messages"
-            : chat.PeerTyping ? "typing…" : chat.PeerOnline ? "online" : PresenceText(chat.PeerLastSeenAt);
+            : chat.PeerTyping ? "typing…" : PeerStatusText(chat);
 
         PeerInitial = chat.IsFavorites ? string.Empty : InitialFor(chat.Title);
         PeerName = chat.Title;
@@ -1720,7 +2975,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         PeerBio = chat.IsFavorites
             ? "This is your Favorites. Save messages, links and photos here so you can find them later. Only you can see this chat."
             : string.Empty;
-        PeerPresence = chat.PeerTyping ? "typing…" : PresenceText(chat.PeerLastSeenAt);
+        PeerPresence = chat.PeerTyping ? "typing…" : PeerStatusText(chat);
+        NotifyPeerPresenceChanged();
         UpdateCallButtonState();
 
         if (chat.UnreadCount > 0)
@@ -1800,7 +3056,9 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     private async Task SendCurrentMessageAsync()
     {
         if (_sendingMessage || SelectedChat is null) return;
-        string text = DraftText.Trim();
+        // Avalonia's TextBox inserts "\r\n" for Shift+Enter; the server rejects
+        // bare "\r" as an ISO control char, so normalize to "\n" before sending.
+        string text = DraftText.Trim().Replace("\r\n", "\n").Replace("\r", "\n");
         if (text.Length == 0) return;
         if (text.Length > _settings.MaxTextLength)
         {
@@ -1848,7 +3106,9 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         _pendingMessages.Add(pending);
         DraftText = string.Empty;
         ClearComposer();
-        RenderMessages();
+        // Delta append: only the new bubble is added to the live list. A full
+        // RenderMessages() here rebuilt every container and stalled the UI.
+        ApplyMessageDelta(_messages);
 
         _sendingMessage = true;
         UpdateCanSend();
@@ -1857,9 +3117,12 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         {
             ChatMessage sent = await _api.SendMessageAsync(chatId, text, reply?.Id);
             _pendingMessages.Remove(pending);
-            // Upsert only this message. Reloading the whole conversation made the
-            // list jump after every send, especially when it was already at the end.
-            UpsertMessage(sent);
+            // Replace the local placeholder with the real message through the
+            // delta path: the local bubble is dropped, the sent one appended —
+            // no history fetch, no list rebuild.
+            if (_messages.All(m => m.Id != sent.Id))
+                _messages = _messages.Append(sent).ToList();
+            ApplyMessageDelta(_messages);
             // Sending always means the author wants to see the newest message.
             // RenderMessages() re-evaluates "near end" from a scroll offset that may
             // not have settled yet, so force the final position explicitly.
@@ -1872,7 +3135,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
             _pendingMessages.Remove(pending);
             if (string.IsNullOrWhiteSpace(DraftText)) DraftText = text;
             StatusText = ex.Message;
-            RenderMessages();
+            ApplyMessageDelta(_messages);
         }
         finally
         {
@@ -1883,16 +3146,19 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
 
     private void UpdateCanSend() => OnPropertyChanged(nameof(CanSend));
 
-    private async Task NotifyTypingAsync()
+    /// <summary>Typing notifications are now a release feature: sent on every
+    /// composer change, with an explicit <c>stopped</c> signal on pause/clear.</summary>
+    private async Task NotifyTypingAsync(bool stopped = false)
     {
         string? chatId = SelectedChat?.Model.Id;
-        if (chatId is null || !_settings.ExperimentalTyping) return;
+        if (chatId is null) return;
         _typingResetCts?.Cancel();
         _typingResetCts = new CancellationTokenSource();
         CancellationToken token = _typingResetCts.Token;
         try
         {
-            await _api.SendTypingAsync(chatId);
+            await _api.SendTypingAsync(chatId, stopped);
+            if (stopped) return;
             await Task.Delay(2500, token);
             if (SelectedChat?.Model.Id == chatId) TypingText = string.Empty;
         }
@@ -1904,45 +3170,101 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
 
     private void ToggleEmoji()
     {
-        IsEmojiOpen = !IsEmojiOpen;
-        if (IsEmojiOpen) IsPollComposerOpen = false;
+        // The popup uses light dismiss, so clicking the toggle while it is open
+        // would close and instantly reopen it — the button only opens; closing
+        // happens via the ✕ button, an outside click, Escape or a chat switch.
+        IsEmojiOpen = true;
+        IsPollComposerOpen = false;
     }
 
     private void TogglePollComposer()
     {
         IsPollComposerOpen = !IsPollComposerOpen;
-        if (IsPollComposerOpen) IsEmojiOpen = false;
+        if (IsPollComposerOpen)
+        {
+            IsEmojiOpen = false;
+            ResetPollComposer();
+        }
+    }
+
+    private void ResetPollComposer()
+    {
+        PollQuestion = string.Empty;
+        PollOptionInputs.Clear();
+        PollOptionInputs.Add(new PollOptionInput());
+        PollOptionInputs.Add(new PollOptionInput());
     }
 
     private void CancelPoll()
     {
         IsPollComposerOpen = false;
-        PollQuestion = string.Empty;
-        PollOptionsText = string.Empty;
+        ResetPollComposer();
+    }
+
+    private void AddPollOption()
+    {
+        if (PollOptionInputs.Count >= 10) return;
+        PollOptionInputs.Add(new PollOptionInput());
+        OnPropertyChanged(nameof(PollOptionsRemainingText));
+        OnPropertyChanged(nameof(CanAddPollOption));
+    }
+
+    private void RemovePollOption(object? parameter)
+    {
+        if (PollOptionInputs.Count <= 2) return;
+        if (parameter is PollOptionInput input) PollOptionInputs.Remove(input);
+        OnPropertyChanged(nameof(PollOptionsRemainingText));
+        OnPropertyChanged(nameof(CanAddPollOption));
     }
 
     private async Task CreatePollAsync()
     {
         string question = PollQuestion.Trim();
-        List<string> options = PollOptionsText
-            .Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
-            .Select(o => o.Trim()).Where(o => o.Length > 0).Take(10).ToList();
+        List<string> options = PollOptionInputs
+            .Select(o => o.Text.Trim()).Where(o => o.Length > 0).Take(10).ToList();
         if (question.Length == 0 || options.Count < 2)
         {
             StatusText = "A poll needs a question and at least two options.";
             return;
         }
         if (SelectedChat is null) return;
+        string chatId = SelectedChat.Model.Id;
+
+        // Optimistic local poll card: rendered immediately from the composer
+        // data; the realtime echo replaces it with the server message (the
+        // "local:" placeholder is dropped by ApplyMessageDelta).
+        var pollOptions = options.Select((t, i) => new PollOption($"opt{i + 1}", t, 0)).ToList();
+        string pollJson = JsonSerializer.Serialize(new
+        {
+            pollId = "local",
+            question,
+            options = pollOptions.Select(o => new { id = o.Id, text = o.Text, votes = 0 })
+        });
+        ChatMessage pending = new(
+            "local:poll-" + (++_pendingSequence),
+            chatId,
+            new ChatMessageSender(_user.Id, _user.Username, _user.Nickname, _user.AvatarUrl),
+            string.Empty,
+            string.Empty,
+            DateTimeOffset.UtcNow,
+            null,
+            "sending",
+            Kind: "poll",
+            PollJson: pollJson);
+        _pendingMessages.Add(pending);
+        CancelPoll();
+        ApplyMessageDelta(_messages);
 
         try
         {
-            await _api.CreatePollAsync(SelectedChat.Model.Id, question, options);
-            CancelPoll();
-            await LoadMessagesAsync(SelectedChat.Model.Id);
+            await _api.CreatePollAsync(chatId, question, options);
             StatusText = "Poll created.";
+            // The realtime echo delivers the real poll message; nothing else to do.
         }
         catch (Exception ex)
         {
+            _pendingMessages.Remove(pending);
+            ApplyMessageDelta(_messages);
             StatusText = "Poll was not created: " + ex.Message;
         }
     }
@@ -2002,8 +3324,22 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
 
     private async Task AttachFileAsync()
     {
+        // Media picker: the dialog filters to images and videos.
+        string? path = await _window.PickFileAsync(audioOnly: false, mediaOnly: true);
+        if (path is null) return;
+        await SendFileAsync(path);
+    }
+
+    private async Task AttachDocumentAsync()
+    {
+        // Document picker: no filter — every file type is allowed (doc, zip, exe…).
         string? path = await _window.PickFileAsync(audioOnly: false);
         if (path is null) return;
+        await SendFileAsync(path);
+    }
+
+    private async Task SendFileAsync(string path)
+    {
         string ext = Path.GetExtension(path).ToLowerInvariant();
         string kind = new[] { ".jpg", ".jpeg", ".png", ".gif", ".webp" }.Contains(ext) ? "photo"
             : new[] { ".mp4", ".webm", ".mov" }.Contains(ext) ? "video" : "file";
@@ -2023,9 +3359,11 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
             string ext = Path.GetExtension(path);
             if (string.IsNullOrWhiteSpace(ext)) ext = ".webm";
             StatusText = "Sending voice message…";
-            await _api.SendVoiceAsync(SelectedChat.Model.Id, bytes, "voice" + ext, mime, 0, _replyingTo?.Id);
+            ChatMessage sent = await _api.SendVoiceAsync(SelectedChat.Model.Id, bytes, "voice" + ext, mime, 0, _replyingTo?.Id);
             ClearComposer();
-            await LoadMessagesAsync(SelectedChat.Model.Id);
+            if (_messages.All(m => m.Id != sent.Id))
+                _messages = _messages.Append(sent).ToList();
+            ApplyMessageDelta(_messages);
             StatusText = "Voice message sent.";
         }
         catch (Exception ex)
@@ -2147,6 +3485,78 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         {
             if (logErrors) AppLog.Error("Voice script failed: " + ex.Message);
             return null;
+        }
+    }
+
+    // ---------- расшифровка голосовых (Vosk на сервере) ----------
+
+    /// <summary>Расшифровать голосовое: voice-WebView рендерит WAV 16 кГц моно,
+    /// сервер распознаёт офлайн-движком Vosk (русский + английский).</summary>
+    public async Task RequestTranscriptAsync(MessageViewModel target)
+    {
+        if (target is null || target.IsTranscriptBusy) return;
+        try
+        {
+            target.SetTranscriptBusy(true);
+
+            VoicePayload? voice = target.Model.ParseVoice();
+            string? remoteUrl = voice?.Url
+                ?? (target.IsAudioAttachment && target.Model.ParseMedia() is MediaPayload audio ? audio.Url : null);
+            if (remoteUrl is null)
+            {
+                target.SetTranscriptEmpty();
+                return;
+            }
+
+            byte[] bytes = target.LocalMediaPath is { } localPath && File.Exists(localPath)
+                ? await File.ReadAllBytesAsync(localPath)
+                : await _voiceCache.GetAsync(ResolveMediaUrl(remoteUrl));
+
+            await EnsureVoiceRecorderReadyAsync();
+
+            // Движок распознавания: voice-WebView рендерит WAV 16 кГц моно.
+            ApiClient.VoiceTranscriptResult? engineResult = null;
+            try
+            {
+                var pendingWav = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+                _transcriptWavRequests[target.Id] = pendingWav;
+                string renderScript = "window.voiceTranscriber && window.voiceTranscriber.renderWav("
+                    + JsonSerializer.Serialize(new { id = target.Id, base64 = Convert.ToBase64String(bytes) })
+                    + ");";
+                await RunVoiceScriptAsync(renderScript);
+                Task wavTimeout = Task.Delay(TimeSpan.FromSeconds(45));
+                Task wavFinished = await Task.WhenAny(pendingWav.Task, wavTimeout);
+                byte[] wav = wavFinished == pendingWav.Task ? await pendingWav.Task : Array.Empty<byte>();
+                if (wav.Length > 0)
+                    engineResult = await _api.RecognizeVoiceAsync(target.Id, wav);
+            }
+            catch (Exception engineEx)
+            {
+                AppLog.Error("Voice speech engine failed: " + engineEx.Message);
+            }
+            finally
+            {
+                _transcriptWavRequests.Remove(target.Id);
+            }
+
+            if (engineResult is { } engine && (!string.IsNullOrWhiteSpace(engine.Text) || engine.Source == "engine"))
+            {
+                // Движок ответил (текст или честное «тишина/не разобрал») — это и есть результат.
+                target.SetTranscript(engine.Text, string.IsNullOrWhiteSpace(engine.Text) ? "none" : engine.Source);
+            }
+            else
+            {
+                target.SetTranscriptEmpty();
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Voice transcript failed: " + ex.Message);
+            target.SetTranscriptEmpty();
+        }
+        finally
+        {
+            target.SetTranscriptBusy(false);
         }
     }
 
@@ -2315,6 +3725,21 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
                         tcs?.TrySetResult(new VoiceRecordingResult(false, Array.Empty<byte>(), "audio/webm", 0, null));
                         break;
                     }
+                    case "transcript:wav":
+                    {
+                        // WAV 16 кГц для серверного движка распознавания.
+                        string wavId = ReadString(root, "id") ?? string.Empty;
+                        string wavBase64 = ReadString(root, "wavBase64") ?? string.Empty;
+                        byte[] wav = string.IsNullOrWhiteSpace(wavBase64)
+                            ? Array.Empty<byte>()
+                            : Convert.FromBase64String(wavBase64);
+                        if (_transcriptWavRequests.TryGetValue(wavId, out TaskCompletionSource<byte[]>? pendingWav))
+                        {
+                            _transcriptWavRequests.Remove(wavId);
+                            pendingWav.TrySetResult(wav);
+                        }
+                        break;
+                    }
                     case "level":
                     {
                         if (DateTime.UtcNow - _lastVoiceWaveAt < TimeSpan.FromMilliseconds(100)) break;
@@ -2480,11 +3905,14 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
                 UpdateUploadProgress(pending.Id, ratio);
                 StatusText = $"Uploading {name}… {ratio:P0}";
             });
-            await new MediaUploadService(_api).UploadAsync(
+            ChatMessage sent = await new MediaUploadService(_api).UploadAsync(
                 chatId, path, kind, _settings.MaxFileBytes, progress);
             _pendingMessages.Remove(pending);
+            // Render the server's message immediately — no history re-fetch.
+            if (_messages.All(m => m.Id != sent.Id))
+                _messages = _messages.Append(sent).ToList();
+            ApplyMessageDelta(_messages);
             ClearComposer();
-            await LoadMessagesAsync(chatId);
             StatusText = "File sent.";
         }
         catch (Exception ex)
@@ -2541,14 +3969,32 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
 
     private async Task ToggleVoicePlayAsync(MessageViewModel target, double from = 0)
     {
+        if (target.IsUploading)
+        {
+            StatusText = "Still uploading…";
+            return;
+        }
+        // Audio attachments (mp3, wav, ...) play through the same voice pipeline.
         VoicePayload? voice = target.Model.ParseVoice();
-        if (voice is null)
+        string? remoteUrl;
+        if (voice is not null) remoteUrl = voice.Url;
+        else if (target.IsAudioAttachment && target.Model.ParseMedia() is MediaPayload audio)
+            remoteUrl = audio.Url;
+        else
         {
             StatusText = "Voice message is unavailable.";
             return;
         }
 
-        string url = ResolveMediaUrl(voice.Url);
+        // Auto-download off: fetch the audio first, showing progress on the bubble.
+        if (target.LocalMediaPath is null && !_settings.AutoDownloadMedia
+            && (voice is not null || target.NeedsDownload))
+        {
+            bool downloaded = await DownloadMediaAsync(target);
+            if (!downloaded) return;
+        }
+
+        string url = ResolveMediaUrl(remoteUrl);
         if (string.IsNullOrWhiteSpace(url)) return;
 
         try
@@ -2571,7 +4017,9 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
             }
 
             await StopVoiceAsync();
-            byte[] bytes = await _voiceCache.GetAsync(url);
+            byte[] bytes = target.LocalMediaPath is { } localPath && File.Exists(localPath)
+                ? await File.ReadAllBytesAsync(localPath)
+                : await _voiceCache.GetAsync(url);
             await EnsureVoiceRecorderReadyAsync();
 
             _activeVoiceMessageId = target.Id;
@@ -2730,6 +4178,18 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     {
         MediaPayload? media = target.Model.ParseMedia();
         if (media is null || !IsMediaKind(media.Kind)) return;
+        // While the card still shows its loading spinner the media isn't cached yet;
+        // opening the preview would sit on a frozen gray frame. A failed thumbnail
+        // still allows opening — the preview downloads the file itself.
+        if (target.IsUploading) return;
+        // Auto-download off: the first tap downloads the content, the card shows
+        // the progress; the preview opens once it is on disk.
+        if (target.NeedsDownload)
+        {
+            _ = DownloadMediaAsync(target);
+            return;
+        }
+        if (target.IsMediaLoading) return;
 
         _activeMedia = media;
         _activeMediaUrl = ResolveMediaUrl(media.Url);
@@ -2740,13 +4200,24 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         bool video = target.IsVideo;
         PreviewIsVideo = video;
         PreviewIsImage = !video;
+        PreviewIsLoading = true;
         IsMediaPreviewOpen = true;
+        // Safety net: never leave the blocking spinner up for more than 8 seconds.
+        _previewLoadingSafetyTimer?.Stop();
+        _previewLoadingSafetyTimer ??= new DispatcherTimer(TimeSpan.FromSeconds(8), DispatcherPriority.Background,
+            (_, _) =>
+            {
+                _previewLoadingSafetyTimer!.Stop();
+                PreviewIsLoading = false;
+            });
+        _previewLoadingSafetyTimer.Start();
 
         try
         {
             // Play and decode from a local cached file. Remote URLs can be CORS-blocked
             // inside the WebView and file:// URLs cannot be fetched by HttpClient.
             string localPath = await EnsureActiveMediaFileAsync();
+            target.SetDownloaded(localPath);
             string localUrl = new Uri(localPath).AbsoluteUri;
             if (!IsMediaPreviewOpen) return;
 
@@ -2772,6 +4243,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         catch (Exception ex)
         {
             _previewLoadFailed = true;
+            PreviewIsLoading = false;
             OnPropertyChanged(nameof(PreviewIsFallback));
             StatusText = "Could not open media: " + ex.Message;
             AppLog.Error("Media preview failed: " + ex.Message);
@@ -2786,12 +4258,14 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
             if (!IsMediaPreviewOpen || !PreviewIsImage) return;
             PreviewBitmap = bitmap;
             _previewLoadFailed = bitmap is null;
+            PreviewIsLoading = false;
             OnPropertyChanged(nameof(PreviewIsFallback));
             if (bitmap is null) StatusText = "Preview could not decode this image.";
         }
         catch (Exception ex)
         {
             _previewLoadFailed = true;
+            PreviewIsLoading = false;
             OnPropertyChanged(nameof(PreviewIsFallback));
             StatusText = "Preview failed: " + ex.Message;
         }
@@ -2807,6 +4281,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         IsMediaPreviewOpen = false;
         PreviewBitmap = null;
         _previewLoadFailed = false;
+        PreviewIsLoading = false;
         OnPropertyChanged(nameof(PreviewIsFallback));
         _activeMedia = null;
         _activeMediaUrl = null;
@@ -2887,7 +4362,14 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         if (_videoPlayer is not null) return _videoPlayer;
         _videoPlayer = new NativeVideoPlayer();
         _videoPlayer.Loop = _previewLoopEnabled;
-        _videoPlayer.PlayStateChanged += isPlaying => PreviewIsPlaying = isPlaying;
+        _videoPlayer.PlayStateChanged += isPlaying =>
+        {
+            PreviewIsPlaying = isPlaying;
+            // First frames arrived — hide the preview loading spinner.
+            if (isPlaying) PreviewIsLoading = false;
+        };
+        // Belt and braces: the first rendered frame is the real "it's visible" signal.
+        _videoPlayer.FrameInvalidated += () => PreviewIsLoading = false;
         _videoPlayer.DurationSecondsChanged += seconds =>
         {
             _previewDurationSeconds = seconds;
@@ -2941,17 +4423,52 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
 
     private async Task VotePollAsync(MessageViewModel target, string pollId, string optionId)
     {
-        _ = target;
         if (SelectedChat is null) return;
         try
         {
-            await _api.VotePollAsync(SelectedChat.Model.Id, pollId, optionId);
-            await LoadMessagesAsync(SelectedChat.Model.Id);
+            PollDto state = await _api.VotePollAsync(SelectedChat.Model.Id, pollId, optionId);
+            target.ApplyPollState(state);
             StatusText = "Vote recorded.";
         }
         catch (Exception ex)
         {
             StatusText = "Vote failed: " + ex.Message;
+        }
+    }
+
+    /// <summary>Ends the poll (creator only) and updates the card in place.</summary>
+    public async Task EndPollAsync(MessageViewModel target)
+    {
+        ParsedPoll? poll = target.Model.ParsePoll();
+        if (poll is null || SelectedChat is null) return;
+        CloseMessageMenu();
+        try
+        {
+            PollDto state = await _api.ClosePollAsync(SelectedChat.Model.Id, poll.PollId);
+            target.ApplyPollState(state);
+            StatusText = "Poll ended.";
+        }
+        catch (Exception ex)
+        {
+            StatusText = "Could not end the poll: " + ex.Message;
+        }
+    }
+
+    /// <summary>Withdraws the own vote so the user can pick another option.</summary>
+    public async Task WithdrawPollVoteAsync(MessageViewModel target)
+    {
+        ParsedPoll? poll = target.Model.ParsePoll();
+        if (poll is null || SelectedChat is null) return;
+        CloseMessageMenu();
+        try
+        {
+            PollDto state = await _api.WithdrawPollVoteAsync(SelectedChat.Model.Id, poll.PollId);
+            target.ApplyPollState(state);
+            StatusText = "Vote withdrawn — tap an option to vote again.";
+        }
+        catch (Exception ex)
+        {
+            StatusText = "Could not withdraw the vote: " + ex.Message;
         }
     }
 
@@ -2975,8 +4492,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     // Matches the web client: the label depends on the message's current pin scope.
     public string MessageMenuPinRemoveLabel =>
         string.Equals(_messageMenuTarget?.Model.PinScope, "chat", StringComparison.Ordinal)
-            ? "Remove shared pin"
-            : "Remove my pin";
+            ? "Unpin for me and peer"
+            : "Unpin for me";
 
     public void OpenMessageMenu(MessageViewModel target, double x, double y)
     {
@@ -3202,12 +4719,28 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
                 string? userId = ReadString(root, "userId");
                 bool online = root.TryGetProperty("online", out JsonElement onlineNode)
                               && onlineNode.ValueKind == JsonValueKind.True;
+                string? status = ReadString(root, "status");
+                DateTimeOffset? statusUntil =
+                    root.TryGetProperty("statusUntil", out JsonElement untilNode)
+                    && untilNode.ValueKind == JsonValueKind.String
+                    && DateTimeOffset.TryParse(untilNode.GetString(), CultureInfo.InvariantCulture,
+                        DateTimeStyles.RoundtripKind, out DateTimeOffset parsedUntil)
+                        ? parsedUntil : null;
                 foreach (ChatViewModel chat in Chats)
                 {
                     if (!string.Equals(chat.Model.PeerUserId, userId, StringComparison.Ordinal)) continue;
-                    chat.Update(chat.Model with { PeerOnline = online });
+                    chat.Update(chat.Model with
+                    {
+                        PeerOnline = online,
+                        PeerStatus = status ?? string.Empty,
+                        PeerStatusUntil = statusUntil
+                    });
                     if (SelectedChat?.Model.Id == chat.Model.Id)
-                        PeerPresence = online ? "online" : "offline";
+                    {
+                        PeerPresence = PeerStatusText(chat.Model);
+                        ThreadStatus = chat.Model.PeerTyping ? "typing…" : PeerStatusText(chat.Model);
+                        NotifyPeerPresenceChanged();
+                    }
                 }
                 return;
             }
@@ -3231,20 +4764,23 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
                                     // Message in the open chat.
                                     SoundService.Play(AppSound.Receive);
                                 }
-                                else if (_settings.ShowMessageNotifications
-                                    && !string.IsNullOrWhiteSpace(eventChatId))
+                                else if (!string.IsNullOrWhiteSpace(eventChatId))
                                 {
-                                    // Message elsewhere: notify sound together with a toast.
+                                    // Message elsewhere. Muted chats still count unread
+                                    // badges but stay silent: no sound, no toast.
                                     IncrementUnread(eventChatId);
-                                    StatusText = SenderName(created) + ": " + Shorten(MessageDisplayText(created), 120);
-                                    SoundService.Play(AppSound.Notify);
-                                    string toastBody = _settings.HideMessageTextInNotifications
-                                        ? "Text"
-                                        : Shorten(MessageDisplayText(created), 110);
-                                    NotificationService.ShowMessage(
-                                        SenderName(created),
-                                        string.IsNullOrWhiteSpace(toastBody) ? "New message" : toastBody,
-                                        new NotificationAction("Open", () => _ = OpenChatFromNotificationAsync(eventChatId)));
+                                    if (_settings.ShowMessageNotifications && !IsChatMuted(eventChatId))
+                                    {
+                                        StatusText = SenderName(created) + ": " + Shorten(MessageDisplayText(created), 120);
+                                        SoundService.Play(AppSound.Notify);
+                                        string toastBody = _settings.HideMessageTextInNotifications
+                                            ? "Text"
+                                            : Shorten(MessageDisplayText(created), 110);
+                                        NotificationService.ShowMessage(
+                                            SenderName(created),
+                                            string.IsNullOrWhiteSpace(toastBody) ? "New message" : toastBody,
+                                            new NotificationAction("Open", () => _ = OpenChatFromNotificationAsync(eventChatId)));
+                                    }
                                 }
                             }
                         }
@@ -3252,6 +4788,32 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
                     QueueRealtimeRefresh(chats: true, messages: eventChatId == SelectedChat?.Model.Id);
                     break;
                 case "poll.updated":
+                    if (root.TryGetProperty("poll", out JsonElement pollNode)
+                        && eventChatId == SelectedChat?.Model.Id)
+                    {
+                        PollDto? pollState = JsonSerializer.Deserialize<PollDto>(
+                            pollNode.GetRawText(), new JsonSerializerOptions(JsonSerializerDefaults.Web));
+                        if (pollState is not null)
+                        {
+                            foreach (MessageViewModel message in Messages)
+                                if (message.HasPoll && message.PollId == pollState.Id)
+                                    message.ApplyPollState(pollState);
+                        }
+                    }
+                    QueueRealtimeRefresh(chats: false, messages: false);
+                    break;
+                case "message.transcript":
+                    // Чужая расшифровка/правка голосового — сразу показываем текст.
+                    if (root.TryGetProperty("messageId", out JsonElement transcriptIdNode)
+                        && root.TryGetProperty("text", out JsonElement transcriptTextNode)
+                        && transcriptIdNode.GetString() is { } transcriptMessageId
+                        && transcriptTextNode.GetString() is { } transcriptText)
+                    {
+                        foreach (MessageViewModel transcriptMessage in Messages)
+                            if (transcriptMessage.Id == transcriptMessageId)
+                                transcriptMessage.SetTranscript(transcriptText, "user");
+                    }
+                    break;
                 case "message.deleted":
                 case "message.pinned":
                 case "messages.read":
@@ -3323,7 +4885,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
                 _realtimeRefreshMessages = false;
                 _realtimeRefreshChatId = null;
                 if (chats) await RefreshChatsAsync(selectFirst: false);
-                if (messages) await LoadMessagesAsync();
+                if (messages) await LoadMessagesAsync(showSpinner: false);
             }
         }
         catch (Exception ex)
@@ -3342,7 +4904,9 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         switch (status)
         {
             case RealtimeStatus.Connected:
-                ChatsTitle = "Chats · connected";
+                ChatsTitle = "Chats";
+                ConnectionLabel = "connected";
+                IsConnectionOk = true;
                 IsConnectionFailed = false;
                 if (_realtimeWasDisconnected)
                 {
@@ -3351,11 +4915,15 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
                 }
                 break;
             case RealtimeStatus.Reconnecting:
-                ChatsTitle = "Chats · reconnecting";
+                ChatsTitle = "Chats";
+                ConnectionLabel = $"reconnecting… (attempt {attempt})";
+                IsConnectionOk = false;
                 _realtimeWasDisconnected = true;
                 break;
             case RealtimeStatus.Failed:
-                ChatsTitle = "Chats · error";
+                ChatsTitle = "Chats";
+                ConnectionLabel = "error";
+                IsConnectionOk = false;
                 IsConnectionFailed = true;
                 break;
         }
@@ -3385,14 +4953,36 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     {
         string? callId = ReadString(root, "callId");
         if (string.IsNullOrEmpty(callId) || _calls is null) return;
-        string peerName = SelectedChat?.Model.Title ?? "GoPing user";
+        string? chatId = ReadString(root, "chatId");
+        string? fromUserId = ReadString(root, "fromUserId");
+        // The server sends the caller's display name with the invite; fall back to
+        // the local chat list so a call never shows a generic placeholder when we
+        // actually know the person.
+        string peerName = ReadString(root, "fromName") ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(peerName))
+        {
+            ChatSummary? known = _allChats.FirstOrDefault(c =>
+                (!string.IsNullOrWhiteSpace(chatId) && c.Id == chatId)
+                || (!string.IsNullOrWhiteSpace(fromUserId) && c.PeerUserId == fromUserId));
+            peerName = known?.Title
+                       ?? (type == "call.invite" ? "GoPing user" : SelectedChat?.Model.Title ?? "GoPing user");
+        }
         switch (type)
         {
             case "call.invite":
+                // A muted chat is fully silent: no ring UI, no sound, and the
+                // window never raises. The caller just hears ringing until TTL.
+                if (IsChatMuted(chatId)
+                    || (!string.IsNullOrWhiteSpace(fromUserId)
+                        && _allChats.Any(c => c.PeerUserId == fromUserId && c.Muted)))
+                {
+                    AppLog.Info("Incoming call ignored: chat is muted.");
+                    break;
+                }
                 await _calls.HandleInviteAsync(
                     callId,
-                    ReadString(root, "chatId") ?? string.Empty,
-                    ReadString(root, "fromUserId") ?? string.Empty,
+                    chatId ?? string.Empty,
+                    fromUserId ?? string.Empty,
                     peerName);
                 break;
             case "call.accepted":
@@ -3402,7 +4992,10 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
                 await _calls.HandleRejectedAsync(callId);
                 break;
             case "call.ended":
-                await _calls.HandleEndedAsync(callId);
+                await _calls.HandleEndedAsync(callId, ReadString(root, "reason"));
+                break;
+            case "call.unavailable":
+                _calls.HandleUnavailableAsync(callId);
                 break;
             case "call.signal":
                 await _calls.HandleSignalAsync(
@@ -3443,21 +5036,43 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         }
     }
 
+    /// <summary>
+    /// Универсальная панель-уведомление (в стиле запроса разрешений): заголовок,
+    /// текст, иконка и сколько угодно кнопок. Последняя кнопка становится
+    /// основной (primary), остальные — secondary. Панель не исчезает сама:
+    /// её закрывает кнопка или CloseNotice.
+    /// </summary>
+    public void ShowNotice(string title, string body, MaterialIconKind icon,
+        params (string Label, Action OnClick)[] buttons)
+    {
+        NoticeTitle = title;
+        NoticeBody = body;
+        NoticeIcon = icon;
+        NoticeButtons.Clear();
+        for (int i = 0; i < buttons.Length; i++)
+        {
+            var (label, onClick) = buttons[i];
+            bool primary = i == buttons.Length - 1;
+            NoticeButtons.Add(new NoticeButton(label,
+                new RelayCommand(_ => { CloseNotice(); onClick(); }), primary, !primary));
+        }
+        IsNoticeVisible = true;
+    }
+
+    public void CloseNotice() => IsNoticeVisible = false;
+
+    /// <summary>Escape в окне нажимает первую кнопку панели (обычно это «отмена»).</summary>
+    public void ExecuteFirstNoticeButton()
+        => NoticeButtons.FirstOrDefault()?.Command.Execute(null);
+
     private Task<bool> RequestPermissionAsync(string title, string body)
     {
         _permissionTcs?.TrySetResult(false);
         _permissionTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        PermissionTitle = title;
-        PermissionBody = body;
-        IsPermissionPromptVisible = true;
+        ShowNotice(title, body, MaterialIconKind.Microphone,
+            ("Deny", () => _permissionTcs?.TrySetResult(false)),
+            ("Allow", () => _permissionTcs?.TrySetResult(true)));
         return _permissionTcs.Task;
-    }
-
-    private void CompletePermission(bool allowed)
-    {
-        IsPermissionPromptVisible = false;
-        _permissionTcs?.TrySetResult(allowed);
-        _permissionTcs = null;
     }
 
     private async Task<bool> EnsureMicrophonePermissionAsync(string reason)
@@ -3531,6 +5146,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
             case global::GoPing.Services.CallStatus.Idle:
             case global::GoPing.Services.CallStatus.Ended:
             case global::GoPing.Services.CallStatus.Busy:
+            case global::GoPing.Services.CallStatus.NoAnswer:
                 SoundService.StopRingtone();
                 _callDurationTimer.Stop();
                 _callConnectedAt = null;
@@ -3541,10 +5157,25 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
                 IsLocalSpeaking = false;
                 IsRemoteSpeaking = false;
                 IsCallOverlayVisible = false;
+                IsShareSettingsVisible = false;
                 IsVolumePanelVisible = false;
                 CallPeerAvatar = null;
+                CallScreenFrame = null;
+                OwnScreenFrame = null;
                 if (IsCallVideoVisible) SetCallVideoVisible(false);
                 CloseScreenPicker();
+                if (status == global::GoPing.Services.CallStatus.NoAnswer)
+                {
+                    // Ошибка и цитата в универсальной панельке: первая строка
+                    // текста это заголовок, остальное тело. Панель сама не
+                    // исчезает, её закрывает кнопка «Понятно».
+                    int noticeSplit = text.IndexOf('\n');
+                    ShowNotice(
+                        noticeSplit > 0 ? text[..noticeSplit] : text,
+                        noticeSplit > 0 ? text[(noticeSplit + 1)..] : string.Empty,
+                        MaterialIconKind.PhoneMissed,
+                        ("Понятно", () => { }));
+                }
                 break;
         }
         UpdateSelfPreview();
@@ -3585,7 +5216,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     {
         IsLocalSpeaking = local;
         IsRemoteSpeaking = remote;
-        CallStatus = local ? "You are speaking" : remote ? "Peer is speaking" : "Connected";
+        // CallStatus stays a pure call-state line (Calling/Connecting/…);
+        // speaking is shown by the ring indicators only.
     }
 
     private void OnCallStatsUpdated(CallStatsSnapshot stats)
@@ -3599,14 +5231,19 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     private void OnCallScreenShareStateChanged(bool active, string? source)
     {
         IsScreenSharing = active;
-        CallStatus = active ? "Sharing " + (source ?? "screen") : "Screen sharing stopped";
+        if (!active)
+        {
+            IsShareSettingsVisible = false;
+            // When the share stops the last frames must not stay frozen on screen.
+            CallScreenFrame = null;
+            OwnScreenFrame = null;
+            if (!string.IsNullOrEmpty(source)) CallStatus = source;
+        }
     }
 
     private void OnCallPeerMediaStateChanged(bool peerMuted, bool peerDeafened)
     {
-        if (peerMuted) CallStatus = "Peer microphone muted";
-        else if (peerDeafened) CallStatus = "Peer audio deafened";
-        else CallStatus = "Peer microphone on";
+        // Peer mic state is reflected by the mic icon, not by CallStatus.
     }
 
     private void OnCallBusy(string message)
@@ -3617,6 +5254,14 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
 
     private void UpdateCallDuration()
     {
+        // The peer may stop sharing without an explicit local event (track ended,
+        // signal lost): drop the stale last frame instead of freezing on it.
+        if (CallScreenFrame is not null
+            && DateTimeOffset.UtcNow - _lastScreenFrameUtc > TimeSpan.FromSeconds(2))
+        {
+            CallScreenFrame = null;
+        }
+
         if (_callConnectedAt is not DateTime started) return;
         TimeSpan elapsed = DateTime.UtcNow - started;
         CallDuration = $"{(int)elapsed.TotalMinutes}:{elapsed.Seconds:00}";
@@ -3757,6 +5402,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         {
             CallStatus = "Starting screen share…";
             await _calls.StartScreenShareAsync(source);
+            CallStatus = "Screen sharing";
         }
         catch (Exception ex)
         {
@@ -3793,12 +5439,24 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         catch (Exception ex) { CallStatus = ex.Message; }
     }
 
-    private void SetPeerCallVolume(object? parameter)
+    /// <summary>"Refresh" in the share popup: restart the share for the same
+    /// source so the new FPS / resolution / bitrate settings take effect.
+    /// The restart is silent for viewers (no ss-stop): a fresh ss-offer
+    /// re-anchors them and their picture keeps playing.</summary>
+    private async Task RestartShareWithSettingsAsync()
     {
-        if (parameter is null) return;
-        if (parameter is double d) PeerCallVolume = d;
-        else if (double.TryParse(parameter.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double value))
-            PeerCallVolume = value;
+        IsShareSettingsVisible = false;
+        if (!IsScreenSharing || _calls is null) return;
+        try
+        {
+            CallStatus = "Updating screen share…";
+            await _calls.RestartScreenShareAsync();
+            CallStatus = "Screen sharing";
+        }
+        catch (Exception ex)
+        {
+            CallStatus = ex.Message;
+        }
     }
 
     // ---------- My avatar ----------
@@ -3867,21 +5525,21 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         }
 
         IsPeerPanelVisible = true;
-        if (_window is not null)
-            _window.SetPeerPanelWidth(300);
+        _window?.AnimatePeerPanel(true);
     }
 
     private void ClosePeerPanel()
     {
+        if (!IsPeerPanelVisible) return;
         IsPeerPanelVisible = false;
-        if (_window is not null)
-            _window.SetPeerPanelWidth(0);
+        _window?.AnimatePeerPanel(false);
     }
 
     // ---------- Own profile (same layout as the original WPF client) ----------
 
     private void OpenProfile()
     {
+        IsProfileCardOpen = false;
         ClosePeerPanel();
         IsSettingsOpen = false;
         IsConsoleOpen = false;
@@ -3893,6 +5551,128 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     }
 
     private void CloseProfile() => IsProfileOpen = false;
+
+    /// <summary>Presence dot near the peer avatar in the chat header / profile panel.</summary>
+    public bool HasPeerPresenceDot => SelectedChat is { } chat && chat.Model.PeerOnline;
+
+    public IBrush PeerPresenceBrush => SelectedChat?.Model.PeerStatus switch
+    {
+        "idle" => StatusIdleBrush,
+        "dnd" => StatusDndBrush,
+        _ => StatusOnlineBrush,
+    };
+
+    /// <summary>Status line inside the peer profile panel: colored dot + capitalized label.</summary>
+    public string PeerStatusLabel
+    {
+        get
+        {
+            ChatSummary? chat = SelectedChat?.Model;
+            if (chat is null || chat.IsFavorites) return string.Empty;
+            return chat.PeerTyping ? "typing…" : PeerStatusText(chat);
+        }
+    }
+
+    private void NotifyPeerPresenceChanged()
+    {
+        OnPropertyChanged(nameof(HasPeerPresenceDot));
+        OnPropertyChanged(nameof(PeerPresenceBrush));
+        OnPropertyChanged(nameof(PeerStatusLabel));
+    }
+
+    /// <summary>
+    /// Re-renders every presence text against the current time (statuses and
+    /// "Last seen …" lines age in place instead of freezing at render time).
+    /// </summary>
+    private void RefreshPresenceTexts()
+    {
+        foreach (ChatViewModel chat in Chats)
+            chat.RaisePresenceAged();
+
+        RefreshHeroBackground();
+
+        if (SelectedChat is { } selected && !selected.IsFavorites)
+        {
+            ThreadStatus = selected.Model.PeerTyping ? "typing…" : PeerStatusText(selected.Model);
+            PeerPresence = ThreadStatus;
+            NotifyPeerPresenceChanged();
+        }
+    }
+
+    /// <summary>
+    /// Re-reads the chat list so my own status change (e.g. Invisible) instantly
+    /// re-renders every peer the way the server now filters presence for me.
+    /// </summary>
+    private async Task RefreshPresenceViewsAsync()
+    {
+        try
+        {
+            await RefreshChatsAsync(selectFirst: false, selectChatId: SelectedChat?.Model.Id);
+            if (SelectedChat is { } chat)
+            {
+                PeerPresence = chat.Model.PeerTyping ? "typing…" : PeerStatusText(chat.Model);
+                ThreadStatus = chat.Model.PeerTyping ? "typing…" : PeerStatusText(chat.Model);
+                NotifyPeerPresenceChanged();
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Presence refresh failed: " + ex.Message);
+        }
+    }
+
+    /// <summary>Applies a status chosen in the profile card. Parameter: "status" or "status:minutes"
+    /// (0 minutes = until I turn it back on).</summary>
+    private void SetStatus(object? parameter)
+    {
+        string raw = parameter as string ?? "online";
+        int separator = raw.IndexOf(':');
+        string status = separator < 0 ? raw : raw[..separator];
+        string minutesPart = separator < 0 ? string.Empty : raw[(separator + 1)..];
+        int? minutes = int.TryParse(minutesPart, out int parsed) && parsed > 0 ? parsed : null;
+        _ = ApplyStatusAsync(status, minutes);
+    }
+
+    private async Task ApplyStatusAsync(string status, int? minutes)
+    {
+        IsStatusMenuOpen = false;
+        CollapseStatusSections();
+        try
+        {
+            await _api.SetStatusAsync(status, minutes);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Set status failed: " + ex.Message);
+        }
+
+        // Сервер держит статус и снимет его сам; здесь просто отражаем выбор сразу.
+        DateTimeOffset? until = minutes is int m ? DateTimeOffset.Now.AddMinutes(m) : null;
+        _user = _user with { Status = status, StatusUntil = until };
+        OnPropertyChanged(nameof(User));
+        OnPropertyChanged(nameof(MyStatus));
+        OnPropertyChanged(nameof(MyStatusLabel));
+        OnPropertyChanged(nameof(MyStatusBrush));
+        // Свой клиент не получает собственное presence-событие — перечитываем список,
+        // чтобы скрытие/возврат чужих статусов применились мгновенно.
+        _ = RefreshPresenceViewsAsync();
+    }
+
+    /// <summary>Copies my user id to the clipboard from the profile card.</summary>
+    private async Task CopyMyIdAsync()
+    {
+        IsProfileCardOpen = false;
+        try
+        {
+            TopLevel? top = _window is not null ? TopLevel.GetTopLevel(_window) : null;
+            if (top?.Clipboard is { } clipboard)
+                await clipboard.SetTextAsync(_user.Id);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Copy ID failed: " + ex.Message);
+        }
+    }
 
     private async Task SaveProfileAsync()
     {
@@ -3919,6 +5699,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
             UserProfile updated = await _api.UpdateProfileAsync(nickname, username, bio);
             _user = updated;
             OnPropertyChanged(nameof(User));
+            OnPropertyChanged(nameof(HasMyBio));
             OnPropertyChanged(nameof(HasUploadedAvatar));
             await LoadMyAvatarAsync();
             ProfileStatus = "Saved.";
@@ -3992,10 +5773,32 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
 
     private void UpdateCacheSizeText()
     {
-        long bytes = CacheService.EstimateSize();
-        CacheSizeText = bytes > 0
-            ? $"Local cache: {bytes / (1024.0 * 1024.0):F1} MB"
-            : "Local cache: empty";
+        // Called from a background task: both estimates enumerate whole folders.
+        long systemBytes = CacheService.EstimateSize();
+        (long mediaBytes, int mediaFiles) = MediaImageService.EstimateMediaCache();
+        global::Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+        {
+            string FormatMb(long bytes) => $"{bytes / (1024.0 * 1024.0):F1} MB";
+            CacheSizeText = systemBytes > 0 ? FormatMb(systemBytes) : "empty";
+            MediaCacheSizeText = mediaFiles > 0
+                ? $"{mediaFiles} file{((mediaFiles == 1) ? string.Empty : "s")}, {FormatMb(mediaBytes)}"
+                : "empty";
+            long total = systemBytes + mediaBytes;
+            TotalCacheSizeText = total > 0 ? FormatMb(total) : "empty";
+            ClearAllCacheButtonText = total > 0 ? $"Clear everything  ·  {FormatMb(total)}" : "Clear everything";
+
+            // Telegram-style donut: shares of the total on-disk usage.
+            double systemShare = total > 0 ? systemBytes / (double)total : 0;
+            double mediaShare = total > 0 ? mediaBytes / (double)total : 0;
+            SystemCachePercentText = total > 0 ? $"{systemShare * 100.0:F0}%" : "0%";
+            MediaCachePercentText = total > 0 ? $"{mediaShare * 100.0:F0}%" : "0%";
+            var segments = new List<GoPing.Controls.DonutSegment>();
+            if (systemBytes > 0)
+                segments.Add(new GoPing.Controls.DonutSegment { Value = systemBytes, Brush = new SolidColorBrush(Color.FromRgb(0x5B, 0x8D, 0xEF)) });
+            if (mediaBytes > 0)
+                segments.Add(new GoPing.Controls.DonutSegment { Value = mediaBytes, Brush = new SolidColorBrush(Color.FromRgb(0xF0, 0xB2, 0x32)) });
+            CacheDonutSegments = segments;
+        });
     }
 
     private void ClearCache()
@@ -4006,12 +5809,148 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
             ? $"About {before / (1024.0 * 1024.0):F1} MB will be removed on restart."
             : "Cache is already empty.";
         AppLog.Info("Cache cleanup scheduled.");
+        _ = Task.Run(UpdateCacheSizeText);
+    }
+
+    // ---------- Chat context menu ----------
+
+    /// <summary>True when the chat is muted for this account (server-side flag).</summary>
+    public bool IsChatMuted(string? chatId)
+        => !string.IsNullOrWhiteSpace(chatId) && _allChats.Any(c => c.Id == chatId && c.Muted);
+
+    private async Task ToggleChatPinAsync(ChatViewModel? chat)
+    {
+        // Favorites can be pinned too: it is a regular chat in the list now.
+        if (chat is null || _api is null) return;
+        bool pinned = !chat.Model.Pinned;
+        try
+        {
+            await _api.SetChatPinnedAsync(chat.Model.Id, pinned);
+            chat.Update(chat.Model with { Pinned = pinned });
+            StatusText = pinned ? "Chat pinned." : "Chat unpinned.";
+            AppLog.Info("Chat " + chat.Model.Id + (pinned ? " pinned." : " unpinned."));
+            _ = RefreshAsync();
+        }
+        catch (Exception ex)
+        {
+            StatusText = "Could not update pin: " + ex.Message;
+        }
+    }
+
+    /// <summary>Mutes or unmutes a chat. minutes = null mutes until turned back.</summary>
+    public async Task MuteChatAsync(ChatViewModel? chat, bool mute, int? minutes)
+    {
+        if (chat is null || _api is null) return;
+        try
+        {
+            await _api.SetChatMutedAsync(chat.Model.Id, mute, minutes);
+            chat.Update(chat.Model with { Muted = mute, MutedUntil = mute && minutes != null ? DateTimeOffset.Now.AddMinutes(minutes.Value) : null });
+            StatusText = mute
+                ? minutes is null
+                    ? "Muted: no notifications or calls from this chat until you turn it back."
+                    : $"Muted for {minutes} min: no notifications or calls."
+                : "Notifications and calls are back on.";
+            AppLog.Info("Chat " + chat.Model.Id + (mute ? " muted" : " unmuted")
+                        + (mute && minutes != null ? " for " + minutes + " min." : "."));
+            _ = RefreshAsync();
+        }
+        catch (Exception ex)
+        {
+            StatusText = "Could not update mute: " + ex.Message;
+        }
+    }
+
+    private void ConfirmDeleteChat(ChatViewModel? chat)
+    {
+        if (chat is null || chat.IsFavorites) return;
+        ShowNotice(
+            "Delete chat?",
+            "The chat with " + chat.Title + " will be deleted for both of you, along with its history. This cannot be undone.",
+            MaterialIconKind.DeleteOutline,
+            ("Delete", () => _ = DeleteChatConfirmedAsync(chat)),
+            ("Cancel", () => { }));
+    }
+
+    private async Task DeleteChatConfirmedAsync(ChatViewModel? chat)
+    {
+        if (chat is null || _api is null) return;
+        try
+        {
+            await _api.DeleteChatAsync(chat.Model.Id);
+            StatusText = "Chat deleted.";
+            AppLog.Info("Chat " + chat.Model.Id + " deleted.");
+            await RefreshAsync();
+        }
+        catch (Exception ex)
+        {
+            StatusText = "Could not delete chat: " + ex.Message;
+        }
+    }
+
+    private async Task CopyChatIdAsync(ChatViewModel? chat)
+    {
+        string id = chat?.Model.PeerUserId ?? chat?.Model.Id ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(id)) return;
+        try
+        {
+            TopLevel? top = _window is not null ? TopLevel.GetTopLevel(_window) : null;
+            if (top?.Clipboard is { } clipboard)
+                await clipboard.SetTextAsync(id);
+            StatusText = "ID copied.";
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Copy chat ID failed: " + ex.Message);
+        }
+    }
+
+    private async Task StartCallForChatAsync(ChatViewModel? chat)
+    {
+        if (chat is null || chat.IsFavorites) return;
+        SelectedChat = chat;
+        await StartCallAsync();
+    }
+
+    // ---------- Console helpers ----------
+
+    private async Task CopyConsoleAsync()
+    {
+        string text = string.Join(Environment.NewLine, ConsoleLines);
+        if (text.Length == 0)
+        {
+            StatusText = "Console is empty.";
+            return;
+        }
+        await _window.CopyToClipboardAsync(text);
+        StatusText = "Console copied to clipboard.";
+    }
+
+    private void CopyConsole() => _ = CopyConsoleAsync();
+
+    private void OpenLogFile()
+    {
+        string? path = AppLog.FilePath;
+        try
+        {
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+            {
+                StatusText = "Log file does not exist yet.";
+                return;
+            }
+            Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            StatusText = "Could not open log file: " + ex.Message;
+            AppLog.Error("Open log file failed: " + ex.Message);
+        }
     }
 
     // ---------- Updates (restored from the original WPF desktop client) ----------
 
     private void OpenSettings()
     {
+        IsProfileCardOpen = false;
         ApplyUpdateSettingsToUi();
         IsSettingsOpen = true;
     }
@@ -4224,6 +6163,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
 
     private async Task SignOutAsync()
     {
+        IsProfileCardOpen = false;
         try { await _api.LogoutAsync(); }
         catch { /* local sign-out still succeeds */ }
         SessionStore.Clear();
@@ -4237,9 +6177,9 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     private void InitializeEmojis()
     {
         foreach (UnicodeEmojiCategory category in UnicodeEmojiCatalog.Categories)
-            EmojiCategories.Add(category.Name);
+            EmojiCategories.Add(new EmojiCategoryChip(this, category.Name));
         if (EmojiCategories.Count > 0)
-            _selectedEmojiCategory = EmojiCategories[0];
+            _selectedEmojiCategory = EmojiCategories[0].Name;
         RefreshEmojis();
     }
 
@@ -4255,14 +6195,17 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
             : category?.Items ?? UnicodeEmojiCatalog.Categories.SelectMany(c => c.Items);
         foreach (UnicodeEmoji emoji in source.Take(160))
             Emojis.Add(new EmojiItem(this, emoji.Char, emoji.Name));
+        foreach (EmojiCategoryChip chip in EmojiCategories)
+            chip.IsSelected = chip.Name == SelectedEmojiCategory;
         OnPropertyChanged(nameof(SelectedEmojiCategory));
     }
 
     private void SelectEmoji(string emoji)
     {
-        DraftText += emoji;
         IsEmojiOpen = false;
-        _window.FocusMessageBox();
+        // Insert at the caret instead of appending: the picker may be opened
+        // with the cursor in the middle of the draft.
+        _window.InsertIntoComposer(emoji);
     }
 
     // ---------- Helpers ----------
@@ -4770,14 +6713,31 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     private static string? DisplayAvatar(string? generated, string? uploaded)
         => string.IsNullOrWhiteSpace(generated) ? uploaded : generated;
 
+    /// <summary>Presence line for a peer: manual status while valid, otherwise online/last seen.</summary>
+    private static string PeerStatusText(ChatSummary chat)
+    {
+        string? status = string.IsNullOrWhiteSpace(chat.PeerStatus) ? null : chat.PeerStatus;
+        if (status is not null && chat.PeerStatusUntil is DateTimeOffset until && until <= DateTimeOffset.Now)
+            status = null;
+        return status switch
+        {
+            "online" => "Online",
+            "idle" => "Idle",
+            "dnd" => "Do Not Disturb",
+            _ => chat.PeerOnline ? "Online" : PresenceText(chat.PeerLastSeenAt)
+        };
+    }
+
     private static string PresenceText(DateTimeOffset? lastSeenAt)
     {
-        if (lastSeenAt is null) return "last seen recently";
+        if (lastSeenAt is null) return "Last seen recently";
         TimeSpan delta = DateTimeOffset.UtcNow - lastSeenAt.Value;
-        if (delta < TimeSpan.FromMinutes(5)) return "last seen just now";
-        if (delta < TimeSpan.FromHours(1)) return $"last seen {(int)delta.TotalMinutes}m ago";
-        if (delta < TimeSpan.FromHours(24)) return $"last seen {(int)delta.TotalHours}h ago";
-        return "last seen " + lastSeenAt.Value.LocalDateTime.ToString("d MMM", CultureInfo.InvariantCulture);
+        // "Just now" only for the first minute — after that show the real age,
+        // otherwise an invisible user looks permanently "just now" for 5 minutes.
+        if (delta < TimeSpan.FromMinutes(1)) return "Last seen just now";
+        if (delta < TimeSpan.FromHours(1)) return $"Last seen {(int)delta.TotalMinutes}m ago";
+        if (delta < TimeSpan.FromHours(24)) return $"Last seen {(int)delta.TotalHours}h ago";
+        return "Last seen " + lastSeenAt.Value.LocalDateTime.ToString("d MMM", CultureInfo.InvariantCulture);
     }
 
     private static string FormatDaySeparator(DateTime day)
@@ -4815,9 +6775,12 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
             ? mode!.ToUpperInvariant() : "Auto";
 
     private static string NormalizeQuality(string? quality)
-        => string.Equals(quality, "FHD", StringComparison.OrdinalIgnoreCase)
-           || string.Equals(quality, "Native", StringComparison.OrdinalIgnoreCase)
-            ? quality!.ToUpperInvariant() : "HD";
+        => quality?.Trim().ToLowerInvariant() switch
+        {
+            "720p" or "hd" or "standard" or "sd" or "960p" or "high" => "720p",
+            "1440p" or "qhd" or "4k" or "uhd" or "2160p" => "1440p", // 4K removed: too heavy
+            _ => "1080p"
+        };
 
     private static SolidColorBrush BubbleBrush(bool dark, bool mine)
         => mine
@@ -4873,6 +6836,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     public void ScrollToMessage(string messageId)
     {
         MessageViewModel? target = Messages.FirstOrDefault(m => m.Model.Id == messageId);
+        target?.BeginHighlight();
         if (target is not null) _window.ScrollToMessage(target);
         else _window.ScrollToMessagesEnd();
     }
@@ -4920,7 +6884,12 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
             _model = model;
             _unread = model.UnreadCount;
             _typing = model.PeerTyping;
+            MuteForCommand = new RelayCommand(p => _ = owner.MuteChatAsync(this, true, ParseMinutes(p as string)));
+            UnmuteCommand = new RelayCommand(_ => _ = owner.MuteChatAsync(this, false, null));
         }
+
+        private static int? ParseMinutes(string? text)
+            => int.TryParse(text, out int minutes) && minutes > 0 ? minutes : null;
 
         public ChatSummary Model => _model;
         public string Title => _model.IsFavorites ? "Favorites" : _model.Title;
@@ -4939,9 +6908,37 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         };
         public bool IsFavorites => _model.IsFavorites;
         public bool IsOnline => _model.PeerOnline;
+        /// <summary>Color of the presence dot in the chat list: green/amber/red by peer status.</summary>
+        public IBrush PresenceBrush => _model.PeerStatus switch
+        {
+            "idle" => StatusIdleBrush,
+            "dnd" => StatusDndBrush,
+            _ => StatusOnlineBrush,
+        };
         public bool IsTyping => _typing;
         public bool HasUnread => _unread > 0;
         public string UnreadText => _unread > 99 ? "99+" : _unread.ToString(CultureInfo.InvariantCulture);
+        public bool IsPinned => _model.Pinned;
+        public bool IsMuted => _model.Muted;
+        public string PinMenuHeader => _model.Pinned ? "Unpin chat" : "Pin chat";
+        public string MuteMenuHeader => _model.Muted ? "Unmute" : "Mute";
+
+        /// <summary>Human-readable time left while the chat is muted, e.g. "2h 13m left".</summary>
+        public string MuteRemainingText
+        {
+            get
+            {
+                if (!_model.Muted) return string.Empty;
+                if (_model.MutedUntil is null) return "Muted until I turn it back";
+                TimeSpan left = _model.MutedUntil.Value - DateTimeOffset.Now;
+                if (left <= TimeSpan.Zero) return "Mute expired";
+                string text = left.TotalHours >= 1
+                    ? $"{(int)left.TotalHours}h {left.Minutes}m"
+                    : $"{(int)left.TotalMinutes}m";
+                return $"Muted, {text} left";
+            }
+        }
+
         public Brush PreviewBrush => _typing || _unread > 0 ? _owner.AccentBrush : _owner.MutedBrush;
         public Bitmap? Avatar => _avatar;
         public bool HasAvatar => _avatar is not null;
@@ -4958,9 +6955,31 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
             OnPropertyChanged(nameof(TimeText));
             OnPropertyChanged(nameof(IsFavorites));
             OnPropertyChanged(nameof(IsOnline));
+            OnPropertyChanged(nameof(PresenceBrush));
             OnPropertyChanged(nameof(IsTyping));
             OnPropertyChanged(nameof(HasUnread));
             OnPropertyChanged(nameof(UnreadText));
+            OnPropertyChanged(nameof(IsPinned));
+            OnPropertyChanged(nameof(IsMuted));
+            OnPropertyChanged(nameof(PinMenuHeader));
+            OnPropertyChanged(nameof(MuteMenuHeader));
+            OnPropertyChanged(nameof(MuteRemainingText));
+        }
+
+        /// <summary>Commands for the chat row context menu; they delegate to the owner.</summary>
+        public ICommand TogglePinCommand => _owner.ToggleChatPinCommand;
+        public ICommand DeleteChatCommand => _owner.DeleteChatCommand;
+        public ICommand CopyChatIdCommand => _owner.CopyChatIdCommand;
+        public ICommand StartCallCommand => _owner.StartCallFromChatCommand;
+
+        /// <summary>Mute forever (parameter ignored) or for N minutes ("30", "60", "480", "1440").</summary>
+        public ICommand MuteForCommand { get; }
+        public ICommand UnmuteCommand { get; }
+
+        /// <summary>Hook for the presence ticker: keeps list-row presence fresh.</summary>
+        public void RaisePresenceAged()
+        {
+            OnPropertyChanged(nameof(PresenceBrush));
         }
 
         public void SetUnread(int count)
@@ -5096,7 +7115,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
             _voiceFallbackDurationSec = model.ParseVoice()?.DurationSec ?? 0;
             _voiceSpeedText = FormatVoiceSpeed(owner.GetVoiceSpeed());
 
-            if (model.IsVoice)
+            if (model.IsVoice || IsAudioAttachment)
             {
                 // Deterministic decoration: the same message always gets the same bars.
                 int seed = 17;
@@ -5115,15 +7134,19 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
             CopyCommand = new RelayCommand(_ => owner.CopyAsync(this));
             OpenMediaCommand = new RelayCommand(_ => owner.OpenMedia(this));
             ToggleVoiceCommand = new RelayCommand(_ => owner.ToggleVoicePlayAsync(this));
+            DownloadMediaCommand = new RelayCommand(_ => _ = owner.DownloadMediaAsync(this));
+            EndPollCommand = new RelayCommand(_ => _ = owner.EndPollAsync(this));
+            RevoteCommand = new RelayCommand(_ => _ = owner.WithdrawPollVoteAsync(this));
             CycleVoiceSpeedCommand = new RelayCommand(_ => owner.CycleVoiceSpeed());
             ShowPinnedCommand = new RelayCommand(_ => owner.ScrollToMessage(model.Id));
+            // Расшифровка голосового (Vosk на сервере).
+            RequestTranscriptCommand = new RelayCommand(_ => _ = owner.RequestTranscriptAsync(this));
 
             PollOptions = new ObservableCollection<PollOptionViewModel>();
             if (_poll is not null)
             {
-                int total = _poll.PollOptions.Sum(o => o.Votes);
                 foreach (PollOption option in _poll.PollOptions)
-                    PollOptions.Add(new PollOptionViewModel(owner, this, _poll.PollId, option, total));
+                    PollOptions.Add(new PollOptionViewModel(this, option, 0, null));
             }
         }
 
@@ -5140,6 +7163,9 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         public ICommand CopyCommand { get; }
         public ICommand OpenMediaCommand { get; }
         public ICommand ToggleVoiceCommand { get; }
+        public ICommand DownloadMediaCommand { get; }
+        public ICommand EndPollCommand { get; }
+        public ICommand RevoteCommand { get; }
         public ICommand CycleVoiceSpeedCommand { get; }
         public ICommand ShowPinnedCommand { get; }
 
@@ -5160,14 +7186,23 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         public Brush BubbleForegroundBrush => IsMine ? _owner.PrimaryForegroundBrush : _owner.TextBrush;
         public Brush BubbleMutedBrush => IsMine ? _owner.PrimaryForegroundBrush : _owner.MutedBrush;
         public Brush BubbleAccentBrush => IsMine ? _owner.PrimaryForegroundBrush : _owner.AccentBrush;
-        public Brush BubbleBorderBrush => !string.IsNullOrWhiteSpace(Model.PinScope)
-            ? _owner.AccentBrush
+        public Brush BubbleBorderBrush => IsHighlighted
+            ? HighlightBorderBrush
             : IsMine ? _owner.PrimaryBrush : _owner.BorderAccentBrush;
+        /// <summary>Amber flash while jumping to this message from the pinned bar —
+        /// distinct from both the own-bubble green and the pinned accent border.
+        /// Applied through the BorderBrush/Thickness bindings: a style setter would
+        /// lose to the template's local values.</summary>
+        private static readonly Brush HighlightBorderBrush =
+            new SolidColorBrush(Color.FromRgb(0xF0, 0xB2, 0x32));
+        public Thickness BubbleBorderThickness => IsHighlighted ? new Thickness(2) : new Thickness(1);
         public Brush BubbleEmbedBrush => IsMine ? _owner.EmbedMineBrush : _owner.EmbedOtherBrush;
         public Brush BubbleEmbedBorderBrush => IsMine ? _owner.EmbedBorderMineBrush : _owner.EmbedBorderOtherBrush;
 
-        /// <summary>Inline previews pause while the full player overlay is open.</summary>
-        public bool InlinePreviewsEnabled => !_owner.IsMediaPreviewOpen;
+        /// <summary>Inline previews pause while the full player overlay is open,
+        /// while the message is still uploading and while the window has no focus
+        /// (the user is gaming — looping previews must not eat the machine).</summary>
+        public bool InlinePreviewsEnabled => !_owner.IsMediaPreviewOpen && _owner.IsWindowActive && !IsUploading;
         public string TimeText => Model.CreatedAt.LocalDateTime.ToString("HH:mm", CultureInfo.InvariantCulture);
         public string SenderLine => IsMine ? "You" : string.IsNullOrWhiteSpace(Model.Sender.Nickname) ? Model.Sender.Username : Model.Sender.Nickname;
         public string SenderName => string.IsNullOrWhiteSpace(Model.Sender.Nickname) ? Model.Sender.Username : Model.Sender.Nickname;
@@ -5175,7 +7210,79 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         public Bitmap? SenderAvatar => _senderAvatar;
         public bool HasSenderAvatar => _senderAvatar is not null;
         public bool ShowSenderLine => false;
-        public bool ShowPeerAvatar => IsNotMine && !IsCall;
+        public bool ShowPeerAvatar => IsNotMine;
+
+        private bool _isHighlighted;
+        private DispatcherTimer? _highlightTimer;
+        /// <summary>Flash highlight while the view scrolls to this message from the pinned bar.</summary>
+        public bool IsHighlighted
+        {
+            get => _isHighlighted;
+            private set
+            {
+                if (SetProperty(ref _isHighlighted, value))
+                {
+                    OnPropertyChanged(nameof(BubbleBorderBrush));
+                    OnPropertyChanged(nameof(BubbleBorderThickness));
+                }
+            }
+        }
+
+        // ---------- расшифровка голосового (Vosk на сервере) ----------
+
+        private bool _isTranscriptBusy;
+        private string? _transcriptText;
+        private string _transcriptSource = "none";
+
+        public bool IsTranscriptBusy { get => _isTranscriptBusy; private set => SetProperty(ref _isTranscriptBusy, value); }
+
+        /// <summary>null — ещё не запрашивали; "" — речь не распознана.</summary>
+        public string? TranscriptText
+        {
+            get => _transcriptText;
+            private set
+            {
+                if (SetProperty(ref _transcriptText, value))
+                {
+                    OnPropertyChanged(nameof(HasTranscript));
+                    OnPropertyChanged(nameof(ShowTranscriptButton));
+                    OnPropertyChanged(nameof(ShowTranscriptHint));
+                }
+            }
+        }
+
+        public string TranscriptSource
+        {
+            get => _transcriptSource;
+            private set => SetProperty(ref _transcriptSource, value);
+        }
+
+        public bool HasTranscript => !string.IsNullOrEmpty(_transcriptText);
+        public bool ShowTranscriptButton => !IsTranscriptBusy && (_transcriptText is null || string.IsNullOrEmpty(_transcriptText));
+        public bool ShowTranscriptHint => _transcriptText == string.Empty && !IsTranscriptBusy;
+        public bool IsVoiceOrAudio => IsVoice || IsAudioAttachment;
+
+        public void SetTranscriptBusy(bool busy) => IsTranscriptBusy = busy;
+
+        public void SetTranscriptEmpty() => SetTranscript(string.Empty, "none");
+
+        public void SetTranscript(string text, string source)
+        {
+            TranscriptSource = source;
+            TranscriptText = text ?? string.Empty;
+        }
+
+        public ICommand RequestTranscriptCommand { get; }
+
+        public void BeginHighlight()
+        {
+            IsHighlighted = true;
+            _highlightTimer?.Stop();
+            _highlightTimer = new DispatcherTimer(
+                TimeSpan.FromMilliseconds(1800), DispatcherPriority.Background,
+                (_, _) => { _highlightTimer?.Stop(); IsHighlighted = false; });
+            _highlightTimer.Start();
+        }
         public string DisplayText => _owner.MessageDisplayText(Model);
         public bool IsCall => Model.IsCall;
         public bool IsMissedCall => IsCall && _call.Status is "missed" or "declined" or "cancelled";
@@ -5241,16 +7348,70 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
 
         public bool HasPoll => _poll is not null;
         public string PollQuestion => _poll?.Question ?? string.Empty;
+        public string? PollId => _poll?.PollId;
+
+        /// <summary>Called by the option rows' vote buttons.</summary>
+        internal void VoteFor(string optionId)
+        {
+            if (_poll is not null) _owner.VotePollAsync(this, _poll.PollId, optionId);
+        }
+
+        // Live poll state, refreshed from the server without reloading the chat.
+        private bool _pollClosed;
+        private string? _myVoteOptionId;
+        private int _pollTotalVotes;
+
+        public bool IsPollClosed => _pollClosed;
+        /// <summary>Only the poll's creator can end it.</summary>
+        public bool CanEndPoll => HasPoll && IsMine && !_pollClosed
+            && !Model.Id.StartsWith("local:", StringComparison.Ordinal);
+        /// <summary>Re-vote appears for those who already voted while the poll is open.</summary>
+        public bool CanRevote => HasPoll && !_pollClosed && _myVoteOptionId is not null
+            && !Model.Id.StartsWith("local:", StringComparison.Ordinal);
+
+        /// <summary>Applies live poll state (counts, voters, my vote, closed) to the
+        /// card in place; option view models are mutated, not rebuilt.</summary>
+        public void ApplyPollState(PollDto state)
+        {
+            _pollClosed = state.Closed;
+            _myVoteOptionId = state.MyVoteOptionId;
+            _pollTotalVotes = state.TotalVotes;
+
+            bool sameSet = PollOptions.Count == state.Options.Count;
+            if (sameSet)
+            {
+                for (int i = 0; i < state.Options.Count; i++)
+                {
+                    if (PollOptions[i].OptionId != state.Options[i].Id) { sameSet = false; break; }
+                }
+            }
+            if (sameSet)
+            {
+                for (int i = 0; i < state.Options.Count; i++)
+                    PollOptions[i].Update(state.Options[i], state.TotalVotes, _myVoteOptionId);
+            }
+            else
+            {
+                PollOptions.Clear();
+                foreach (PollOption option in state.Options)
+                    PollOptions.Add(new PollOptionViewModel(this, option, state.TotalVotes, _myVoteOptionId));
+            }
+            OnPropertyChanged(nameof(IsPollClosed));
+            OnPropertyChanged(nameof(CanEndPoll));
+            OnPropertyChanged(nameof(CanRevote));
+            OnPropertyChanged(nameof(PollFooter));
+        }
+
         public string PollFooter
         {
             get
             {
                 if (_poll is null) return string.Empty;
-                int total = _poll.PollOptions.Sum(o => o.Votes);
-                return total == 0 ? "No votes yet" : $"{total} vote{(total == 1 ? string.Empty : "s")}";
+                int total = _pollTotalVotes;
+                string votes = total == 0 ? "No votes yet" : $"{total} vote{(total == 1 ? string.Empty : "s")}";
+                return _pollClosed ? votes + " · Final results" : votes + " · Tap to vote";
             }
         }
-
         public bool HasMedia => _media is not null && IsMediaKind(_media.Kind);
         public bool HasMediaAndNotVideo => HasMedia && !IsVideo;
 
@@ -5263,6 +7424,11 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
                 if (_inlineVideoUrl == value) return;
                 _inlineVideoUrl = value;
                 OnPropertyChanged(nameof(InlineVideoUrl));
+                OnPropertyChanged(nameof(IsMediaDownloaded));
+                OnPropertyChanged(nameof(IsMediaDownloadPending));
+                OnPropertyChanged(nameof(NeedsDownload));
+                OnPropertyChanged(nameof(IsMediaLoading));
+                OnPropertyChanged(nameof(IsThumbLoading));
             }
         }
         private string? _inlineVideoUrl;
@@ -5277,11 +7443,234 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
                 || new[] { ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp" }
                     .Contains(Path.GetExtension(_media.FileName).ToLowerInvariant()));
         public bool IsFileCard => HasMedia && !IsPhoto && !IsVideo;
+
+        // ---------- Text file preview ----------
+        // Only text files get a content preview; every other non-media file stays
+        // a compact badge card. Audio attachments already render as players.
+        private static readonly HashSet<string> TextFileExtensions = new(StringComparer.OrdinalIgnoreCase)
+        {
+            ".txt", ".md", ".log", ".json", ".xml", ".yaml", ".yml", ".csv", ".ini", ".cfg",
+            ".cs", ".js", ".ts", ".py", ".java", ".html", ".css", ".sql", ".bat", ".sh", ".ps1"
+        };
+
+        public bool IsTextFile => IsFileCard
+            && TextFileExtensions.Contains(Path.GetExtension(_media!.FileName));
+
+        private string _textPreview = string.Empty;
+        public string TextPreview => _textPreview;
+        public bool HasTextPreview => _textPreview.Length > 0;
+
+        public void SetTextPreview(string text)
+        {
+            _textPreview = text;
+            OnPropertyChanged(nameof(TextPreview));
+            OnPropertyChanged(nameof(HasTextPreview));
+        }
+
         public string MediaFileName => _media?.FileName ?? string.Empty;
         public string MediaMeta => _media is null ? string.Empty : $"{_media.Kind} · {FormatSize(_media.SizeBytes)}";
         public Bitmap? Thumbnail => _thumbnail;
         public bool HasThumbnail => _thumbnail is not null;
         public bool HasNoThumbnail => _thumbnail is null;
+
+        private bool _thumbnailFailed;
+        /// <summary>Spinner state: thumbnail still downloading / decoding.</summary>
+        public bool IsMediaLoading => !HasThumbnail && !_thumbnailFailed
+            && !(NeedsDownload && !IsDownloading);
+        /// <summary>Spinner shows while the media uploads to the server, downloads on
+        /// request, or the thumbnail loads; failed: placeholder instead of an endless
+        /// spinner.</summary>
+        public bool IsMediaSpinnerActive => IsUploading || IsDownloading || IsMediaLoading;
+        /// <summary>Plain (percent-less) spinner: only while a thumbnail loads and no
+        /// transfer overlay with its own spinner is shown.</summary>
+        public bool IsThumbLoading => IsMediaLoading && !IsUploading && !IsDownloading;
+        /// <summary>Thumbnail never arrived (download/decode failed): show a
+        /// placeholder instead of an endless spinner, and let the user open the
+        /// media in the preview anyway.</summary>
+        public bool IsMediaLoadFailed => _thumbnailFailed && !HasThumbnail;
+
+        internal void MarkThumbnailFailed()
+        {
+            if (_thumbnailFailed) return;
+            _thumbnailFailed = true;
+            OnPropertyChanged(nameof(IsMediaLoading));
+            OnPropertyChanged(nameof(IsMediaSpinnerActive));
+            OnPropertyChanged(nameof(IsThumbLoading));
+            OnPropertyChanged(nameof(IsMediaLoadFailed));
+        }
+
+        // ---------- Download-on-demand state (auto-download media setting) ----------
+
+        private bool _isDownloading;
+        private double _downloadProgressRatio;
+        private string? _localMediaPath;
+
+        /// <summary>Audio attachment (mp3/wav/...) — rendered and played like a voice note.</summary>
+        public bool IsAudioAttachment => HasMedia && !IsPhoto && !IsVideo && IsAudioMediaFile(_media!);
+
+        /// <summary>Media content is not on disk yet and auto-download is off.</summary>
+        public bool NeedsDownload => HasMedia && !_owner.AutoDownloadMedia
+            && _localMediaPath is null && !HasThumbnail && InlineVideoUrl is null;
+        /// <summary>Voice notes download on demand too when auto-download is off.</summary>
+        public bool NeedsVoiceDownload => !_owner.AutoDownloadMedia && Model.IsVoice
+            && _localMediaPath is null;
+        public bool IsDownloading => _isDownloading;
+        public string? LocalMediaPath => _localMediaPath;
+        public bool IsMediaDownloaded => _localMediaPath is not null
+            || HasThumbnail || InlineVideoUrl is not null;
+        /// <summary>Photo/video card placeholder shown instead of content until the
+        /// user taps to download.</summary>
+        public bool IsMediaDownloadPending => NeedsDownload && !IsDownloading && !IsUploading;
+
+        /// <summary>File-card download/open button (only when auto-download is off).</summary>
+        public bool ShowFileDownloadButton => IsFileCard && !_owner.AutoDownloadMedia;
+        public MaterialIconKind FileDownloadIconKind => _localMediaPath is not null
+            ? MaterialIconKind.FolderOpen : MaterialIconKind.Download;
+
+        private static bool IsAudioMediaFile(MediaPayload media)
+            => media.Mime.StartsWith("audio/", StringComparison.OrdinalIgnoreCase)
+               || new[] { ".mp3", ".ogg", ".oga", ".wav", ".m4a", ".flac", ".aac", ".opus", ".wma" }
+                   .Contains(Path.GetExtension(media.FileName).ToLowerInvariant());
+
+        /// <summary>Media bleeds to the bubble edges — no card inside the card.
+        /// Top bleeds too when the media is the first element (like Telegram);
+        /// with a forwarded header or reply above it stays padded.</summary>
+        public Thickness MediaMargin => new(-12, IsForwarded || HasReply ? 0 : -9, -12, 0);
+        public string MediaSizeText => _media is null ? string.Empty : FormatSize(_media.SizeBytes);
+
+        public void BeginDownload()
+        {
+            if (_isDownloading) return;
+            _isDownloading = true;
+            ResetTransferEta();
+            OnDownloadStateChanged();
+        }
+
+        public void SetDownloadProgress(double ratio)
+        {
+            _isDownloading = true;
+            _downloadProgressRatio = Math.Clamp(ratio, 0, 1);
+            UpdateTransferEta(_downloadProgressRatio);
+            OnPropertyChanged(nameof(IsDownloading));
+            OnPropertyChanged(nameof(DownloadProgressText));
+            OnPropertyChanged(nameof(TransferPercentText));
+            OnPropertyChanged(nameof(TransferStatusText));
+        }
+
+        public void SetDownloaded(string localPath)
+        {
+            _localMediaPath = localPath;
+            _isDownloading = false;
+            _downloadProgressRatio = 1;
+            OnDownloadStateChanged();
+        }
+
+        public void MarkDownloadFailed()
+        {
+            _isDownloading = false;
+            _downloadProgressRatio = 0;
+            OnDownloadStateChanged();
+        }
+
+        private void OnDownloadStateChanged()
+        {
+            OnPropertyChanged(nameof(IsDownloading));
+            OnPropertyChanged(nameof(IsMediaDownloaded));
+            OnPropertyChanged(nameof(IsMediaDownloadPending));
+            OnPropertyChanged(nameof(NeedsDownload));
+            OnPropertyChanged(nameof(NeedsVoiceDownload));
+            OnPropertyChanged(nameof(IsMediaLoading));
+            OnPropertyChanged(nameof(IsMediaSpinnerActive));
+            OnPropertyChanged(nameof(IsThumbLoading));
+            OnPropertyChanged(nameof(ShowFileDownloadButton));
+            OnPropertyChanged(nameof(FileDownloadIconKind));
+            OnPropertyChanged(nameof(VoiceButtonIconKind));
+            OnPropertyChanged(nameof(TransferStatusText));
+        }
+
+        // ---------- Shared upload/download progress + ETA ----------
+
+        private DateTime _transferLastUtc;
+        private double _transferLastRatio;
+        private double _transferEtaSec = -1;
+
+        private void ResetTransferEta()
+        {
+            _transferLastUtc = default;
+            _transferLastRatio = 0;
+            _transferEtaSec = -1;
+        }
+
+        private void UpdateTransferEta(double ratio)
+        {
+            DateTime now = DateTime.UtcNow;
+            if (_transferLastUtc == default)
+            {
+                _transferLastUtc = now;
+                _transferLastRatio = ratio;
+                return;
+            }
+            double dt = (now - _transferLastUtc).TotalSeconds;
+            if (dt < 0.25 || ratio <= _transferLastRatio + 0.0005) return;
+            double speed = (ratio - _transferLastRatio) / dt;
+            if (speed > 1e-6) _transferEtaSec = (1 - ratio) / speed;
+            _transferLastUtc = now;
+            _transferLastRatio = ratio;
+        }
+
+        private string EtaText
+        {
+            get
+            {
+                if (_transferEtaSec < 0) return string.Empty;
+                return _transferEtaSec < 45
+                    ? $"~{Math.Max(1, (int)Math.Round(_transferEtaSec))} s"
+                    : $"~{(int)(_transferEtaSec / 60)}:{(int)_transferEtaSec % 60:00}";
+            }
+        }
+
+        public bool IsMediaTransferActive => IsUploading || IsDownloading;
+        public string DownloadProgressText => $"{Math.Round(_downloadProgressRatio * 100)}%";
+        public string TransferPercentText => IsUploading ? UploadProgressText : DownloadProgressText;
+        /// <summary>"42% · 12.3 / 40 MB · ~8 s" for the transfer overlay and rows.</summary>
+        public string TransferStatusText
+        {
+            get
+            {
+                double ratio = IsUploading ? _uploadProgressRatio : _downloadProgressRatio;
+                long total = _media?.SizeBytes ?? 0;
+                string pct = $"{Math.Round(ratio * 100)}%";
+                string size = total > 0
+                    ? $"{FormatSize((long)(total * ratio))} / {FormatSize(total)}"
+                    : string.Empty;
+                string eta = EtaText;
+                string text = size.Length > 0 ? $"{pct} · {size}" : pct;
+                return eta.Length > 0 ? $"{text} · {eta}" : text;
+            }
+        }
+
+        // Media cards scale with the media resolution (like the preview), within a
+        // fixed box — not a fixed-size card for every photo and video.
+        private double _mediaCardWidth = 392;
+        private double _mediaCardHeight = 220;
+        public double MediaCardWidth => _mediaCardWidth;
+        public double MediaCardHeight => _mediaCardHeight;
+
+        private void UpdateMediaCardSize()
+        {
+            const double maxW = 392, maxH = 300, minH = 110;
+            double w = maxW, h = 220; // 16:9 default while the thumbnail is loading
+            if (_thumbnail is { } bmp && bmp.PixelSize.Width > 0 && bmp.PixelSize.Height > 0)
+            {
+                double aspect = (double)bmp.PixelSize.Width / bmp.PixelSize.Height;
+                h = Math.Clamp(maxW / aspect, minH, maxH);
+                w = Math.Min(maxW, h * aspect);
+            }
+            _mediaCardWidth = Math.Round(w);
+            _mediaCardHeight = Math.Round(h);
+            OnPropertyChanged(nameof(MediaCardWidth));
+            OnPropertyChanged(nameof(MediaCardHeight));
+        }
 
         private string FileExtension
         {
@@ -5328,8 +7717,19 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         public MaterialIconKind VoicePlayIconKind
         {
             get => _voicePlayIconKind;
-            private set => SetProperty(ref _voicePlayIconKind, value);
+            private set
+            {
+                if (SetProperty(ref _voicePlayIconKind, value))
+                    OnPropertyChanged(nameof(VoiceButtonIconKind));
+            }
         }
+
+        /// <summary>While a voice/audio file is not downloaded (auto-download off),
+        /// the play button offers the download instead.</summary>
+        public MaterialIconKind VoiceButtonIconKind
+            => (NeedsVoiceDownload || (IsAudioAttachment && NeedsDownload)) && !IsDownloading
+                ? MaterialIconKind.Download
+                : _voicePlayIconKind;
         public double VoiceProgressWidth
             => Math.Clamp(_voiceProgressRatio, 0, 1) * Math.Max(_voiceTrackWidth, 1);
         public string VoiceSpeedText
@@ -5341,8 +7741,15 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         {
             get
             {
+                if (NeedsVoiceDownload || (IsAudioAttachment && NeedsDownload)) return "Tap to download";
+                if (IsDownloading) return string.Empty; // percent + ETA shown beside
                 int total = (int)(_voiceDurationSec > 0 ? _voiceDurationSec : _voiceFallbackDurationSec);
-                if (total <= 0) return "Audio";
+                if (total <= 0)
+                {
+                    if (IsAudioAttachment && _media is { } audio)
+                        return $"{FileExtension.ToUpperInvariant()} · {FormatSize(audio.SizeBytes)}";
+                    return "Audio";
+                }
                 if (!_voiceActive || _voicePositionSec <= 0) return FormatDuration(total);
                 string state = _voicePlaying ? "Playing" : "Paused";
                 return $"{state} {FormatDuration((int)_voicePositionSec)} / {FormatDuration(total)}";
@@ -5371,7 +7778,6 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         }
 
         public string EditedText => Model.EditedAt is null ? string.Empty : "edited";
-        public string PinText => string.IsNullOrWhiteSpace(Model.PinScope) ? string.Empty : "★";
         public string PinnedPreview => Shorten(_owner.MessageDisplayText(Model), 80);
         public bool CanEdit => IsMine && !Model.IsVoice && !Model.IsCall && _poll is null;
         public bool CanPin => !Model.Id.StartsWith("local:", StringComparison.Ordinal) && string.IsNullOrWhiteSpace(Model.PinScope);
@@ -5393,15 +7799,30 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
             OnPropertyChanged(nameof(Thumbnail));
             OnPropertyChanged(nameof(HasThumbnail));
             OnPropertyChanged(nameof(HasNoThumbnail));
+            OnPropertyChanged(nameof(IsMediaLoading));
+            OnPropertyChanged(nameof(IsMediaSpinnerActive));
+            OnPropertyChanged(nameof(IsThumbLoading));
+            OnPropertyChanged(nameof(IsMediaLoadFailed));
+            OnPropertyChanged(nameof(IsMediaDownloaded));
+            OnPropertyChanged(nameof(IsMediaDownloadPending));
+            OnPropertyChanged(nameof(NeedsDownload));
+            UpdateMediaCardSize();
         }
 
         public void SetUploadProgress(double ratio)
         {
             _isUploading = true;
             _uploadProgressRatio = Math.Clamp(ratio, 0, 1);
+            UpdateTransferEta(_uploadProgressRatio);
             OnPropertyChanged(nameof(IsUploading));
+            OnPropertyChanged(nameof(InlinePreviewsEnabled));
+            OnPropertyChanged(nameof(IsMediaSpinnerActive));
+            OnPropertyChanged(nameof(IsThumbLoading));
+            OnPropertyChanged(nameof(IsMediaTransferActive));
             OnPropertyChanged(nameof(UploadProgressRatio));
             OnPropertyChanged(nameof(UploadProgressText));
+            OnPropertyChanged(nameof(TransferPercentText));
+            OnPropertyChanged(nameof(TransferStatusText));
         }
 
         public void SeekVoiceFromRatio(double ratio) => _owner.SeekVoice(this, ratio);
@@ -5531,19 +7952,60 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         }
     }
 
-    public sealed class PollOptionViewModel
+    /// <summary>One poll option row: live votes, percent, voter names, my-vote mark.
+    /// Updated in place when poll state arrives (render, vote, realtime).</summary>
+    public sealed class PollOptionViewModel : INotifyPropertyChanged
     {
-        public PollOptionViewModel(MainViewModel owner, MessageViewModel target, string pollId, PollOption option, int total)
+        private readonly string _pollId;
+        private int _votes;
+        private int _total;
+        private string? _myVoteOptionId;
+        private IReadOnlyList<string> _voters;
+
+        public PollOptionViewModel(
+            MessageViewModel target, PollOption option, int total, string? myVoteOptionId)
         {
-            _ = target;
-            string percent = total > 0 ? $" {(option.Votes * 100.0 / total):F0}%" : string.Empty;
-            string votes = total > 0 ? $" ({option.Votes})" : string.Empty;
-            Label = option.Text + votes + percent;
-            VoteCommand = new RelayCommand(_ => owner.VotePollAsync(target, pollId, option.Id));
+            _pollId = target.PollId ?? string.Empty;
+            OptionId = option.Id;
+            Text = option.Text;
+            _votes = option.Votes;
+            _total = total;
+            _myVoteOptionId = myVoteOptionId;
+            _voters = option.Voters ?? Array.Empty<string>();
+            VoteCommand = new RelayCommand(_ => target.VoteFor(option.Id));
         }
 
-        public string Label { get; }
+        public string OptionId { get; }
+        public string Text { get; }
         public ICommand VoteCommand { get; }
+
+        public bool IsMyVote => _myVoteOptionId == OptionId;
+        public bool HasVotes => _total > 0;
+        public double Percent => _total > 0 ? Math.Clamp(_votes * 100.0 / _total, 0, 100) : 0;
+        public string PercentText => _total > 0 ? $"{Percent:F0}%" : string.Empty;
+        public string VotesCountText => _total > 0 ? $"{_votes}" : string.Empty;
+        public bool HasVoters => _voters.Count > 0;
+        public string VotersText => string.Join(", ", _voters);
+
+        public void Update(PollOption option, int total, string? myVoteOptionId)
+        {
+            _votes = option.Votes;
+            _total = total;
+            _myVoteOptionId = myVoteOptionId;
+            _voters = option.Voters ?? Array.Empty<string>();
+            OnPropertyChanged(nameof(IsMyVote));
+            OnPropertyChanged(nameof(HasVotes));
+            OnPropertyChanged(nameof(Percent));
+            OnPropertyChanged(nameof(PercentText));
+            OnPropertyChanged(nameof(VotesCountText));
+            OnPropertyChanged(nameof(HasVoters));
+            OnPropertyChanged(nameof(VotersText));
+        }
+
+        public event PropertyChangedEventHandler? PropertyChanged;
+
+        private void OnPropertyChanged([CallerMemberName] string? name = null)
+            => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
     }
 
     public sealed class EmojiItem
@@ -5560,16 +8022,80 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         public ICommand SelectCommand { get; }
     }
 
+    /// <summary>One category chip above the emoji grid.</summary>
+    public sealed class EmojiCategoryChip : INotifyPropertyChanged
+    {
+        private bool _isSelected;
+
+        public EmojiCategoryChip(MainViewModel owner, string name)
+        {
+            Name = name;
+            SelectCommand = new RelayCommand(_ => owner.SelectedEmojiCategory = name);
+        }
+
+        public string Name { get; }
+        public ICommand SelectCommand { get; }
+
+        public bool IsSelected
+        {
+            get => _isSelected;
+            set => SetProperty(ref _isSelected, value);
+        }
+
+        private void SetProperty<T>(ref T field, T value)
+        {
+            if (EqualityComparer<T>.Default.Equals(field, value)) return;
+            field = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsSelected)));
+        }
+
+        public event PropertyChangedEventHandler? PropertyChanged;
+    }
+
     public sealed class ForwardTargetViewModel
     {
         public ForwardTargetViewModel(MainViewModel owner, ChatSummary chat)
         {
             Title = chat.Title;
+            IsFavorites = chat.IsFavorites;
+            // Reuse the loaded avatar/initial from the live chat row when available.
+            ChatViewModel? vm = owner.Chats.FirstOrDefault(c => c.Model.Id == chat.Id);
+            if (vm is not null)
+            {
+                Initial = vm.Initial;
+                Avatar = vm.Avatar;
+            }
+            else
+            {
+                string trimmed = chat.Title.Trim();
+                Initial = chat.IsFavorites ? "★" : (trimmed.Length == 0 ? "?" : char.ToUpperInvariant(trimmed[0]).ToString());
+            }
             SelectCommand = new RelayCommand(_ => owner.ForwardToAsync(chat));
         }
 
         public string Title { get; }
+        public string Initial { get; }
+        public Bitmap? Avatar { get; }
+        public bool IsFavorites { get; }
+        public bool HasAvatar => Avatar is not null;
+        public bool HasNoAvatar => Avatar is null;
         public ICommand SelectCommand { get; }
+    }
+}
+
+/// <summary>One editable option row in the Telegram-style poll composer.</summary>
+public sealed class PollOptionInput : INotifyPropertyChanged
+{
+    private string _text = string.Empty;
+    public string Text { get => _text; set => SetProperty(ref _text, value); }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    private void SetProperty<T>(ref T field, T value)
+    {
+        if (EqualityComparer<T>.Default.Equals(field, value)) return;
+        field = value;
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Text)));
     }
 }
 

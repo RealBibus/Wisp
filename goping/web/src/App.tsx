@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
-import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { CSSProperties } from 'react';
 import {
   ApiClient, ApiError, DEFAULT_SERVER, loadServers, loadSession, saveServers,
 } from './api';
@@ -8,19 +8,31 @@ import type {
   ChatDto, ClientConfigDto, LimitsDto, MessageDto, PollDto, Session, UserDto, WsEvent,
 } from './types';
 import {
-  formatDay, isImageFile, isVideoFile, prepareUpload,
+  formatDay, isImageFile, isVideoFile, parsePoll, peerStatusColor, peerStatusText,
+  playSound, prepareUpload, timeGreeting,
+  type PresenceInfo,
 } from './utils';
 import { AdminPanel } from './components/AdminPanel';
 import { CallOverlay } from './components/CallOverlay';
 import { EmojiPicker } from './components/EmojiPicker';
-import { Glyph } from './components/Icon';
+import { TypingIndicator } from './components/TypingIndicator';
+import { ScrambleText } from './components/ScrambleText';
+import { Glyph, MdiIcon } from './components/Icon';
 import { PollComposer } from './components/PollComposer';
 import { SettingsPanel } from './components/SettingsPanel';
 import { LoginScreen } from './components/LoginScreen';
 import { MediaPreview } from './components/MediaPreview';
 import { MessageView } from './components/MessageView';
 import { ProfilePanel } from './components/ProfilePanel';
+import { ProfileCard } from './components/ProfileCard';
 import { VoiceRecorder } from './components/VoiceRecorder';
+import { clearMediaCache, clearSystemCache, useCachedUrl } from './mediaCache';
+
+/** Avatar image resolved through the media cache (falls back to initials). */
+function CachedAvatar({ mediaUrl, fallback }: { mediaUrl: string | null; fallback: string }) {
+  const resolved = useCachedUrl(mediaUrl);
+  return resolved ? <img src={resolved} alt="" /> : <>{fallback}</>;
+}
 
 /** Short chat-list label for non-text messages instead of the raw payload. */
 const lastMessagePreview = (message: MessageDto): string => {
@@ -67,6 +79,9 @@ export default function App() {
     try { return localStorage.getItem('goping.chatBgMotion') !== '0'; } catch { return true; }
   });
   const chatBgRef = useRef<HTMLDivElement | null>(null);
+  const voicePanelRef = useRef<HTMLDivElement | null>(null);
+  const draftInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [servers, setServers] = useState<string[]>(() => loadServers());
   const [serverInput, setServerInput] = useState(() => api.server);
   const [chats, setChats] = useState<ChatDto[]>([]);
@@ -81,22 +96,108 @@ export default function App() {
   const [limits, setLimits] = useState<LimitsDto | null>(null);
   const [status, setStatus] = useState('');
   const [userQuery, setUserQuery] = useState('');
-  const [chatFilter, setChatFilter] = useState('');
   const [showScroll, setShowScroll] = useState(false);
+  const [messagesLoading, setMessagesLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [attachOpen, setAttachOpen] = useState(false);
+  const [emojiOpen, setEmojiOpen] = useState(false);
+  const attachHolderRef = useRef<HTMLDivElement>(null);
+
+  // Composer popups: opening one closes the other; a click anywhere outside
+  // the attach holder closes the attach menu (the emoji picker does the same).
+  const toggleAttach = (value: boolean) => {
+    setAttachOpen(value);
+    if (value) setEmojiOpen(false);
+  };
+  const toggleEmoji = (value: boolean) => {
+    setEmojiOpen(value);
+    if (value) setAttachOpen(false);
+  };
+  useEffect(() => {
+    if (!attachOpen) return;
+    const onDown = (event: MouseEvent) => {
+      if (attachHolderRef.current?.contains(event.target as Node)) return;
+      setAttachOpen(false);
+    };
+    window.addEventListener('mousedown', onDown);
+    return () => window.removeEventListener('mousedown', onDown);
+  }, [attachOpen]);
+  const [pollOpen, setPollOpen] = useState(false);
+  const attachPhotoRef = useRef<HTMLInputElement>(null);
+  const attachDocRef = useRef<HTMLInputElement>(null);
   const [searchResults, setSearchResults] = useState<UserDto[]>([]);
-  const [presence, setPresence] = useState<Record<string, boolean>>({});
+  const [presence, setPresence] = useState<Record<string, PresenceInfo>>({});
   const [typing, setTyping] = useState<Record<string, boolean>>({});
   const [socketState, setSocketState] = useState<'offline' | 'connecting' | 'online'>('offline');
   const [preview, setPreview] = useState<{ url: string; fileName: string; kind: string } | null>(null);
   const [forwarding, setForwarding] = useState<MessageDto | null>(null);
+  const [showProfileCard, setShowProfileCard] = useState(false);
+  const [chatMenu, setChatMenu] = useState<{ chat: ChatDto; x: number; y: number } | null>(null);
   const [showAdmin, setShowAdmin] = useState(false);
   const [showProfile, setShowProfile] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showPeer, setShowPeer] = useState(false);
+  const [peerMounted, setPeerMounted] = useState(false);
   const [showConsole, setShowConsole] = useState(false);
   const [chatListWidth, setChatListWidth] = useState(226);
-  const [notifications, setNotifications] = useState<Array<{ id: string; title: string; body: string; chatId?: string }>>([]);
+  const chatListWidthRef = useRef(chatListWidth);
+  chatListWidthRef.current = chatListWidth;
+  const sidebarAnim = useRef<number | null>(null);
+  // Set when the compact search icon temporarily expands the sidebar; picking
+  // a result turns it back into the narrow avatar strip, like the desktop app.
+  const compactSearchExpanded = useRef(false);
+
+  // Keep the peer profile panel mounted during its 220 ms close slide, like the
+  // desktop AnimatePeerPanel: it fades while the column collapses, then hides.
+  useEffect(() => {
+    if (showPeer) {
+      setPeerMounted(true);
+      return;
+    }
+    if (!peerMounted) return;
+    const timer = window.setTimeout(() => setPeerMounted(false), 220);
+    return () => window.clearTimeout(timer);
+  }, [showPeer, peerMounted]);
+  const [showNotif, setShowNotif] = useState(() => {
+    try { return localStorage.getItem('goping.showNotif') !== '0'; } catch { return true; }
+  });
+  const [notifHideText, setNotifHideText] = useState(() => {
+    try { return localStorage.getItem('goping.notifHideText') === '1'; } catch { return false; }
+  });
+  const [notifStyle, setNotifStyle] = useState<'native' | 'system'>(() => {
+    try { return localStorage.getItem('goping.notifStyle') === 'system' ? 'system' : 'native'; } catch { return 'native'; }
+  });
+  const [maxNotif, setMaxNotif] = useState<number>(() => {
+    try {
+      const raw = Number(localStorage.getItem('goping.maxNotif'));
+      return Number.isFinite(raw) && raw >= 1 && raw <= 5 ? Math.round(raw) : 3;
+    } catch { return 3; }
+  });
+  const [autoDownload, setAutoDownload] = useState<boolean>(() => {
+    try { return localStorage.getItem('goping.autoDownload') !== '0'; } catch { return true; }
+  });
+  const [toasts, setToasts] = useState<Array<{ id: number; chatId: string; title: string; body: string }>>([]);
+  const changeShowNotif = (value: boolean) => {
+    setShowNotif(value);
+    try { localStorage.setItem('goping.showNotif', value ? '1' : '0'); } catch { /* private mode */ }
+  };
+  const changeNotifHideText = (value: boolean) => {
+    setNotifHideText(value);
+    try { localStorage.setItem('goping.notifHideText', value ? '1' : '0'); } catch { /* private mode */ }
+  };
+  const changeNotifStyle = (value: 'native' | 'system') => {
+    setNotifStyle(value);
+    try { localStorage.setItem('goping.notifStyle', value); } catch { /* private mode */ }
+  };
+  const changeMaxNotif = (value: number) => {
+    const next = Math.max(1, Math.min(5, Math.round(value)));
+    setMaxNotif(next);
+    try { localStorage.setItem('goping.maxNotif', String(next)); } catch { /* private mode */ }
+  };
+  const changeAutoDownload = (value: boolean) => {
+    setAutoDownload(value);
+    try { localStorage.setItem('goping.autoDownload', value ? '1' : '0'); } catch { /* private mode */ }
+  };
   const [adminSecret, setAdminSecret] = useState('');
   const [callState, setCallState] = useState<CallState>({
     phase: 'idle', withVideo: false, muted: false, deafened: false, screenSharing: false,
@@ -106,9 +207,7 @@ export default function App() {
   const [callStats, setCallStats] = useState<CallStats | null>(null);
   const [showConnectionFailure, setShowConnectionFailure] = useState(false);
   const [failureSize, setFailureSize] = useState({ width: 420, height: 230 });
-  const [permission, setPermission] = useState<{ title: string; body: string } | null>(null);
-  const [showScreenPicker, setShowScreenPicker] = useState(false);
-  const [screenPick, setScreenPick] = useState('');
+  const [permission, setPermission] = useState<{ title: string; body: string; icon?: string; denyLabel?: string; confirmLabel?: string } | null>(null);
   const [shareSettings, setShareSettings] = useState<ScreenShareOptions>({ quality: 'HD', fps: 30 });
   const [consoleLines, setConsoleLines] = useState<string[]>([]);
   const [themeOverlay, setThemeOverlay] = useState(false);
@@ -134,6 +233,19 @@ export default function App() {
   const peerName = activeChat?.title || activeChat?.username || 'Chat';
   const callChat = chats.find((chat) => chat.id === callState.chatId) || null;
   const callPeerName = callChat?.title || callChat?.username || (callState.peerId ? 'GoPing call' : peerName);
+
+  // Time-of-day greeting for the empty chat area: a few variants cycled every
+  // 9s through a ScrambleText decode animation (same feel as the desktop).
+  const greetingVariants = useMemo(
+    () => [0, 1, 2, 3].map(() => timeGreeting(session?.user.nickname || session?.user.username)),
+    [session?.user.nickname, session?.user.username],
+  );
+  const [greetingIndex, setGreetingIndex] = useState(0);
+  useEffect(() => {
+    const id = window.setInterval(() => setGreetingIndex((value) => value + 1), 9000);
+    return () => window.clearInterval(id);
+  }, []);
+  const emptyGreeting = greetingVariants[greetingIndex % greetingVariants.length];
 
   const appendConsole = (line: string) => {
     const stamp = new Date().toLocaleTimeString();
@@ -163,18 +275,36 @@ export default function App() {
     if (callState.phase === 'idle') setCallStats(null);
   }, [callState.phase]);
 
+  // Ringtone for incoming calls, like the desktop client.
+  const ringRef = useRef<HTMLAudioElement | null>(null);
+  useEffect(() => {
+    if (callState.phase === 'incoming') {
+      if (!ringRef.current) {
+        ringRef.current = new Audio('/ringtone.wav');
+        ringRef.current.loop = true;
+      }
+      ringRef.current.volume = 0.9;
+      void ringRef.current.play().catch(() => { /* autoplay blocked until user gesture */ });
+    } else if (ringRef.current) {
+      ringRef.current.pause();
+      ringRef.current.currentTime = 0;
+    }
+  }, [callState.phase]);
+
   useEffect(() => () => {
     if (themeTimer.current !== null) window.clearTimeout(themeTimer.current);
+    if (sidebarAnim.current !== null) cancelAnimationFrame(sidebarAnim.current);
   }, []);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
       if (permission) { resolvePermission(false); return; }
-      if (showScreenPicker) { setShowScreenPicker(false); return; }
       if (showConnectionFailure) { setShowConnectionFailure(false); return; }
       if (preview) { setPreview(null); return; }
       if (forwarding) { setForwarding(null); return; }
+      if (showProfileCard) { setShowProfileCard(false); return; }
+      if (chatMenu) { setChatMenu(null); return; }
       if (showAdmin) { setShowAdmin(false); return; }
       if (showSettings) { setShowSettings(false); return; }
       if (showProfile) { setShowProfile(false); return; }
@@ -191,7 +321,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [permission, preview, forwarding, showAdmin, showSettings, showProfile, showPeer, showConsole, showScreenPicker, showConnectionFailure]);
+  }, [permission, preview, forwarding, chatMenu, showProfileCard, showAdmin, showSettings, showProfile, showPeer, showConsole, showConnectionFailure]);
 
   const upsertMessage = (message: MessageDto) => {
     setMessages((previous) => {
@@ -203,13 +333,47 @@ export default function App() {
     });
   };
 
+  // Ease the sidebar to a target width with an ease-out cubic curve, mirroring
+  // the desktop AnimateSidebarWidth (190 ms).
+  const animateSidebar = (target: number) => {
+    if (sidebarAnim.current !== null) {
+      cancelAnimationFrame(sidebarAnim.current);
+      sidebarAnim.current = null;
+    }
+    const start = chatListWidthRef.current;
+    if (Math.abs(start - target) < 0.5) {
+      setChatListWidth(target);
+      return;
+    }
+    const began = performance.now();
+    const duration = 190;
+    const tick = (now: number) => {
+      const t = Math.min(1, (now - began) / duration);
+      const eased = 1 - Math.pow(1 - t, 3);
+      setChatListWidth(start + (target - start) * eased);
+      if (t < 1) {
+        sidebarAnim.current = requestAnimationFrame(tick);
+      } else {
+        sidebarAnim.current = null;
+      }
+    };
+    sidebarAnim.current = requestAnimationFrame(tick);
+  };
+
   const selectChat = async (chatId: string) => {
+    if (compactSearchExpanded.current) {
+      compactSearchExpanded.current = false;
+      setUserQuery('');
+      setSearchResults([]);
+      animateSidebar(72);
+    }
     activeChatRef.current = chatId;
     setActiveChatId(chatId);
     setMessages([]);
     setPins([]);
     setReplyTo(null);
     setEditing(null);
+    setMessagesLoading(true);
     try {
       const [history, pinned] = await Promise.all([
         apiRef.current.messages(chatId, 100),
@@ -222,6 +386,8 @@ export default function App() {
       setChats((items) => items.map((item) => item.id === chatId ? { ...item, unreadCount: 0 } : item));
     } catch (error) {
       setStatus(errorText(error));
+    } finally {
+      if (activeChatRef.current === chatId) setMessagesLoading(false);
     }
   };
 
@@ -236,19 +402,51 @@ export default function App() {
 
   const notify = (message: MessageDto) => {
     if (message.sender.id === sessionRef.current?.user.id) return;
-    if (message.chatId === activeChatRef.current) return;
+    if (message.chatId === activeChatRef.current) {
+      playSound('receive');
+      return;
+    }
+    if (!showNotif) return;
+    // Muted chats never notify, like the desktop client.
+    const chat = chatsRef.current.find((item) => item.id === message.chatId);
+    if (chat?.mutedUntil && new Date(chat.mutedUntil).getTime() > Date.now()) return;
     const title = message.sender.nickname || message.sender.username || 'GoPing';
     setStatus(`New message from ${title}`);
-    const id = `${Date.now()}-${message.id}`;
-    setNotifications((items) => [...items.slice(-3), { id, title, body: message.kind === 'text' ? message.text : message.kind, chatId: message.chatId }]);
-    window.setTimeout(() => {
-      setNotifications((items) => items.filter((item) => item.id !== id));
-    }, 4000);
-    if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-      try {
-        new Notification(title, { body: message.kind === 'text' ? message.text : message.kind });
-      } catch { /* ignore */ }
+    const raw = message.kind === 'text' ? message.text : message.kind;
+    const body = notifHideText ? 'Text' : raw.slice(0, 110) || 'New message';
+    playSound('notify');
+    showNotification(title, body, message.chatId);
+  };
+
+  const showNotification = (title: string, body: string, chatId: string) => {
+    if (notifStyle === 'system') {
+      if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+        try {
+          const notification = new Notification(title, { body, tag: chatId || undefined });
+          if (chatId) {
+            notification.onclick = () => {
+              window.focus();
+              void selectChat(chatId);
+              notification.close();
+            };
+          }
+        } catch { /* ignore */ }
+      }
+      return;
     }
+    // Native style: in-app toast cards in the bottom-right corner, like the
+    // desktop client. The oldest card is dropped once the visible limit is hit.
+    const id = Date.now() + Math.random();
+    setToasts((items) => [...items.filter((item) => !chatId || item.chatId !== chatId), { id, chatId, title, body }].slice(-maxNotif));
+    window.setTimeout(() => {
+      setToasts((items) => items.filter((item) => item.id !== id));
+    }, 6000);
+  };
+
+  const testNotification = () => {
+    playSound('notify');
+    showNotification('Test notification', notifHideText ? 'Text' : 'This is how new messages will look.', '');
+    setStatus('Test notification shown.');
   };
 
   const handleWs = (event: WsEvent) => {
@@ -295,6 +493,13 @@ export default function App() {
           return item;
         }));
         return;
+      case 'message.transcript':
+        // Чужая расшифровка/правка голосового — подтягиваем текст в пузырь.
+        setMessages((items) => items.map((item) => {
+          if (item.id !== event.messageId || typeof event.text !== 'string') return item;
+          return { ...item, transcript: { text: event.text, source: 'user' } };
+        }));
+        return;
       case 'chat.updated': {
         const chat = event.chat as ChatDto;
         if (!chat) return;
@@ -303,14 +508,31 @@ export default function App() {
           : [...items, chat]);
         return;
       }
+      case 'chat.deleted': {
+        const deletedId = (event.chatId ?? event.id) as string | undefined;
+        if (!deletedId) return;
+        setChats((items) => items.filter((item) => item.id !== deletedId));
+        if (activeChatId === deletedId) {
+          setActiveChatId(null);
+          setMessages([]);
+          setPins([]);
+        }
+        return;
+      }
       case 'typing':
         if (event.chatId === activeChatRef.current && event.userId !== me) {
-          setTyping((items) => ({ ...items, [event.userId as string]: true }));
           const id = event.userId as string;
+          // stopped hides instantly; otherwise a fallback timeout covers a
+          // dropped connection without a stop frame.
+          setTyping((items) => ({ ...items, [id]: !event.stopped }));
           if (typingTimers.current[id]) window.clearTimeout(typingTimers.current[id]);
-          typingTimers.current[id] = window.setTimeout(() => {
-            setTyping((items) => ({ ...items, [id]: false }));
-          }, 2500);
+          if (!event.stopped) {
+            typingTimers.current[id] = window.setTimeout(() => {
+              setTyping((items) => ({ ...items, [id]: false }));
+            }, 3000);
+          } else {
+            typingTimers.current[id] = 0;
+          }
         }
         return;
       case 'messages.read':
@@ -320,7 +542,15 @@ export default function App() {
         )));
         return;
       case 'presence':
-        setPresence((items) => ({ ...items, [event.userId as string]: !!event.online }));
+        setPresence((items) => ({
+          ...items,
+          [event.userId as string]: {
+            online: !!event.online,
+            status: typeof event.status === 'string' ? event.status : undefined,
+            lastSeenAt: typeof event.lastSeenAt === 'string' ? event.lastSeenAt : undefined,
+            statusUntil: typeof event.statusUntil === 'string' ? event.statusUntil : undefined,
+          },
+        }));
         return;
       case 'poll.updated': {
         const poll = event.poll as PollDto;
@@ -331,7 +561,8 @@ export default function App() {
         if (String(event.type).startsWith('call.')) {
           if (event.type === 'call.invite'
               && callManager.current
-              && callManager.current.snapshot().phase !== 'idle') {
+              && callManager.current.snapshot().phase !== 'idle'
+              && callManager.current.snapshot().phase !== 'ended') {
             setStatus('Missed call — you are already on another call.');
           }
           void callManager.current?.handleEvent(event);
@@ -460,6 +691,13 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [session?.accessToken]);
 
+  // "Last seen 5m ago" lines age like on the desktop: re-render periodically.
+  const [, setPresenceTick] = useState(0);
+  useEffect(() => {
+    const timer = window.setInterval(() => setPresenceTick((value) => value + 1), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
   useEffect(() => {
     const element = scrollRef.current;
     if (element) element.scrollTop = element.scrollHeight;
@@ -491,6 +729,16 @@ export default function App() {
     api.setSession({ ...previous, user });
   };
 
+  const copyMyId = async () => {
+    setShowProfileCard(false);
+    try {
+      await navigator.clipboard.writeText(session?.user.id || '');
+      setStatus('User ID copied.');
+    } catch {
+      setStatus('Could not copy the user ID.');
+    }
+  };
+
   const sendText = async () => {
     const chatId = activeChatRef.current;
     if (!chatId || !draft.trim()) return;
@@ -506,6 +754,7 @@ export default function App() {
       }
       setDraft('');
       setReplyTo(null);
+      playSound('send');
     } catch (error) {
       setStatus(errorText(error));
     }
@@ -588,6 +837,38 @@ export default function App() {
     }
   };
 
+  // Unpin straight from the pinned bar chip.
+  const unpinMessage = (message: MessageDto) => {
+    const scope: 'me' | 'chat' = message.pinScope === 'chat' ? 'chat' : 'me';
+    void pinMessage(message, scope, false);
+  };
+
+  const pollIdOf = (message: MessageDto): string => {
+    const override = polls[message.id];
+    if (override?.id) return override.id;
+    const parsed = parsePoll(message);
+    return parsed?.pollId || parsed?.id || '';
+  };
+
+  const revotePoll = async (message: MessageDto) => {
+    try {
+      const updated = await api.withdrawPollVote(message.chatId, pollIdOf(message));
+      setPolls((items) => ({ ...items, [message.id]: updated }));
+    } catch (error) {
+      setStatus(errorText(error));
+    }
+  };
+
+  const endPoll = async (message: MessageDto) => {
+    try {
+      const updated = await api.closePoll(message.chatId, pollIdOf(message));
+      setPolls((items) => ({ ...items, [message.id]: updated }));
+      setStatus('Poll ended.');
+    } catch (error) {
+      setStatus(errorText(error));
+    }
+  };
+
   const forwardMessage = async (targetChatId: string) => {
     if (!forwarding) return;
     try {
@@ -600,17 +881,110 @@ export default function App() {
     }
   };
 
-  const searchUsers = async () => {
-    if (!userQuery.trim()) {
+  const toggleChatPin = async (chat: ChatDto) => {
+    setChatMenu(null);
+    try {
+      await api.setChatPinned(chat.id, !chat.pinned);
+      setChats((items) => items.map((item) => item.id === chat.id ? { ...item, pinned: !chat.pinned } : item));
+      setStatus(chat.pinned ? 'Chat unpinned.' : 'Chat pinned.');
+    } catch (error) {
+      setStatus(errorText(error));
+    }
+  };
+
+  const toggleChatMute = async (chat: ChatDto, minutes?: number) => {
+    setChatMenu(null);
+    try {
+      const muted = minutes === undefined ? !chat.muted : true;
+      await api.setChatMuted(chat.id, muted, minutes ?? null);
+      const mutedUntil = muted && minutes ? new Date(Date.now() + minutes * 60_000).toISOString() : null;
+      setChats((items) => items.map((item) => item.id === chat.id ? { ...item, muted, mutedUntil } : item));
+      setStatus(muted ? 'Notifications muted.' : 'Notifications back on.');
+    } catch (error) {
+      setStatus(errorText(error));
+    }
+  };
+
+  const deleteChat = async (chat: ChatDto) => {
+    setChatMenu(null);
+    if (!(await requestPermission('Delete chat?', `The chat with ${chat.title || chat.username || 'this user'} will be deleted for both of you, along with its history. This cannot be undone.`, { icon: '', denyLabel: 'Delete', confirmLabel: 'Cancel' }))) return;
+    try {
+      await api.deleteChat(chat.id);
+      setChats((items) => items.filter((item) => item.id !== chat.id));
+      if (activeChatId === chat.id) {
+        setActiveChatId(null);
+        setMessages([]);
+        setPins([]);
+      }
+      setStatus('Chat deleted.');
+      await loadChats();
+    } catch (error) {
+      setStatus(errorText(error));
+    }
+  };
+
+  const copyChatId = async (chat: ChatDto) => {
+    setChatMenu(null);
+    if (!chat.peerUserId) return;
+    try {
+      await navigator.clipboard.writeText(chat.peerUserId);
+      setStatus('User ID copied.');
+    } catch {
+      setStatus('Could not copy the user ID.');
+    }
+  };
+
+  const insertDraftAtCaret = (text: string) => {
+    const input = draftInputRef.current;
+    if (!input) {
+      setDraft((value) => value + text);
+      return;
+    }
+    const start = input.selectionStart ?? draft.length;
+    const end = input.selectionEnd ?? start;
+    setDraft(draft.slice(0, start) + text + draft.slice(end));
+    requestAnimationFrame(() => {
+      input.focus();
+      const caret = start + text.length;
+      input.setSelectionRange(caret, caret);
+    });
+  };
+
+  const startChatCall = async (chat: ChatDto) => {
+    setChatMenu(null);
+    if (!chat.peerUserId) return;
+    const allowed = await requestPermission(
+      'Microphone access',
+      'GoPing needs access to your microphone to start a voice call. Your audio is sent peer-to-peer.',
+    );
+    if (!allowed) return;
+    void callManager.current?.startOutgoing(chat.id, chat.peerUserId, false);
+  };
+
+  const searchSeq = useRef(0);
+  const searchTimer = useRef<number | null>(null);
+  const searchUsers = async (query = userQuery) => {
+    const trimmed = query.trim();
+    const seq = ++searchSeq.current;
+    if (!trimmed) {
       setSearchResults([]);
       return;
     }
     try {
-      const response = await api.searchUsers(userQuery.trim());
-      setSearchResults(response.users || []);
+      const response = await api.searchUsers(trimmed);
+      if (searchSeq.current === seq) setSearchResults(response.users || []);
     } catch (error) {
-      setStatus(errorText(error));
+      if (searchSeq.current === seq) setStatus(errorText(error));
     }
+  };
+  const queueSearch = (value: string) => {
+    if (searchTimer.current !== null) window.clearTimeout(searchTimer.current);
+    searchTimer.current = window.setTimeout(() => { void searchUsers(value); }, 220);
+  };
+  const cancelSearch = () => {
+    if (searchTimer.current !== null) window.clearTimeout(searchTimer.current);
+    searchTimer.current = null;
+    searchSeq.current += 1;
   };
 
   const createChat = async (username: string) => {
@@ -618,6 +992,7 @@ export default function App() {
       const chat = await api.createChat(username);
       await loadChats();
       await selectChat(chat.id);
+      cancelSearch();
       setSearchResults([]);
       setUserQuery('');
     } catch (error) {
@@ -625,15 +1000,36 @@ export default function App() {
     }
   };
 
-  const notifyTyping = () => {
+  // Typing is release logic now (no experimental flag): notify while typing,
+  // then send an explicit stop so the peer's indicator hides instantly.
+  const typingSendAt = useRef(0);
+  const typingStopTimer = useRef<number | null>(null);
+  const notifyTyping = (stopped = false) => {
     const chatId = activeChatRef.current;
-    if (chatId) void api.sendTyping(chatId).catch(() => {});
+    if (!chatId) return;
+    if (!stopped) {
+      const now = Date.now();
+      if (now - typingSendAt.current < 1500) return;
+      typingSendAt.current = now;
+    } else {
+      typingSendAt.current = 0;
+    }
+    if (typingStopTimer.current !== null) window.clearTimeout(typingStopTimer.current);
+    typingStopTimer.current = null;
+    void api.sendTyping(chatId, stopped).catch(() => {});
+    if (!stopped) {
+      typingStopTimer.current = window.setTimeout(() => notifyTyping(true), 1600);
+    }
   };
 
-  const requestPermission = (title: string, body: string): Promise<boolean> => new Promise((resolve) => {
+  const requestPermission = (
+    title: string,
+    body: string,
+    options?: { icon?: string; denyLabel?: string; confirmLabel?: string },
+  ): Promise<boolean> => new Promise((resolve) => {
     permissionResolver.current?.(false);
     permissionResolver.current = resolve;
-    setPermission({ title, body });
+    setPermission({ title, body, ...options });
   });
 
   const resolvePermission = (allowed: boolean) => {
@@ -666,18 +1062,15 @@ export default function App() {
 
   const chooseScreen = (options: ScreenShareOptions) => {
     setShareSettings(options);
-    setScreenPick('');
-    setShowScreenPicker(true);
+    void shareScreen();
   };
 
   const shareScreen = async () => {
-    setShowScreenPicker(false);
     if (callManager.current?.snapshot().screenSharing) callManager.current.toggleScreenShare();
     await callManager.current?.toggleScreenShare(shareSettings);
   };
 
   const stopScreenShare = () => {
-    setShowScreenPicker(false);
     void callManager.current?.toggleScreenShare();
   };
 
@@ -729,24 +1122,53 @@ export default function App() {
     }
   };
 
-  const moveChatBg = (event: ReactPointerEvent<HTMLElement>) => {
+  // Wallpaper parallax with desktop-equal smoothing: rAF loop, target ±16/±12 px
+  // against the cursor, frame-rate independent lerp `ease = 1 - exp(-10·dt)`.
+  useEffect(() => {
     if (!chatBgMotion || !chatBg) return;
-    const node = chatBgRef.current;
-    if (!node) return;
-    const rect = event.currentTarget.getBoundingClientRect();
-    if (rect.width < 40 || rect.height < 40) return;
-    const nx = Math.max(-1, Math.min(1, ((event.clientX - rect.left) / rect.width - 0.5) * 2));
-    const ny = Math.max(-1, Math.min(1, ((event.clientY - rect.top) / rect.height - 0.5) * 2));
-    node.style.setProperty('--bg-x', `${-nx * 16}px`);
-    node.style.setProperty('--bg-y', `${-ny * 12}px`);
-  };
+    let targetX = 0;
+    let targetY = 0;
+    let currentX = 0;
+    let currentY = 0;
+    let raf = 0;
+    let last = performance.now();
+    const onMove = (event: MouseEvent) => {
+      const nx = Math.max(-1, Math.min(1, (event.clientX / window.innerWidth - 0.5) * 2));
+      const ny = Math.max(-1, Math.min(1, (event.clientY / window.innerHeight - 0.5) * 2));
+      targetX = -nx * 16;
+      targetY = -ny * 12;
+    };
+    const tick = (now: number) => {
+      const dt = Math.min(0.05, Math.max(0.001, (now - last) / 1000));
+      last = now;
+      const ease = 1 - Math.exp(-10 * dt);
+      currentX += (targetX - currentX) * ease;
+      currentY += (targetY - currentY) * ease;
+      const node = chatBgRef.current;
+      if (node) {
+        node.style.setProperty('--bg-x', `${currentX.toFixed(2)}px`);
+        node.style.setProperty('--bg-y', `${currentY.toFixed(2)}px`);
+      }
+      raf = window.requestAnimationFrame(tick);
+    };
+    window.addEventListener('mousemove', onMove);
+    raf = window.requestAnimationFrame(tick);
+    return () => {
+      window.removeEventListener('mousemove', onMove);
+      window.cancelAnimationFrame(raf);
+    };
+  }, [chatBgMotion, chatBg]);
 
-  const clearCache = () => {
-    for (let i = localStorage.length - 1; i >= 0; i--) {
-      const key = localStorage.key(i);
-      if (key?.startsWith('goping.voice.')) localStorage.removeItem(key);
-    }
-    setStatus('Voice cache cleared.');
+  const [showRestartPlate, setShowRestartPlate] = useState(false);
+  const clearAppCache = () => {
+    clearSystemCache();
+    setStatus('System cache cleared.');
+    setShowRestartPlate(true);
+  };
+  const clearDownloadedMedia = async () => {
+    await clearMediaCache();
+    setStatus('Downloaded media cleared.');
+    setShowRestartPlate(true);
   };
 
   if (!session) {
@@ -762,15 +1184,16 @@ export default function App() {
 
   const maxVoiceSeconds = limits?.maxVoiceSeconds || config?.limits.maxVoiceSeconds || 300;
   const allowDeleteOthers = config?.allowDeleteOthersMessages ?? true;
-  const favoritesChat = chats.find((chat) => chat.kind === 'favorites');
   const statusTitle = socketState === 'online' ? 'Chats · connected'
     : socketState === 'connecting' ? 'Chats · reconnecting' : 'Chats · error';
   const connectionText = socketState === 'online' ? 'Connected' : socketState === 'connecting' ? 'Connecting…' : 'Offline';
   const chatInitial = (value: string) => (value || '?')[0]?.toUpperCase() || '?';
-  const avatarNode = (displayUrl: string | null | undefined, rawUrl: string | null | undefined, initials: string) => {
-    const url = displayUrl || rawUrl;
-    return url ? <img src={api.mediaUrl(url)} alt="" /> : chatInitial(initials);
-  };
+  const avatarNode = (displayUrl: string | null | undefined, rawUrl: string | null | undefined, initials: string) => (
+    <CachedAvatar
+      mediaUrl={displayUrl || rawUrl ? api.mediaUrl(displayUrl || rawUrl) : null}
+      fallback={chatInitial(initials)}
+    />
+  );
 
   return (
     <div className="desktop-root">
@@ -779,13 +1202,46 @@ export default function App() {
           <div className="wpf-title-brand">
             <span className="wpf-logo-tile">G</span>
             <span>GoPing</span>
+            {/* Connection status lives in the title bar, like the desktop client. */}
+            <span className="wpf-title-connection">
+              <i className={`wpf-conn-dot ${socketState === 'online' ? 'ok' : 'bad'}`} />
+              {connectionText.toLowerCase()}
+            </span>
           </div>
           <div className="wpf-title-actions">
-            <button className="wpf-title-avatar" title="Profile" onClick={() => { setShowProfile(true); setShowSettings(false); setShowPeer(false); }}>
+            <button className="wpf-title-button" title="Settings"
+                    onClick={() => { setShowSettings(true); setShowProfile(false); setShowProfileCard(false); if (showPeer) setShowPeer(false); }}>
+              <Glyph code={"\uE713"} size={14} />
+            </button>
+            <button className="wpf-title-button wpf-title-console" title="Console" onClick={() => setShowConsole((value) => !value)}>
+              <Glyph code={"\uE9D9"} size={14} />
+            </button>
+            <button className={`wpf-title-avatar ${showProfileCard ? 'open' : ''}`} title="My profile"
+                    onClick={() => { setShowProfileCard((value) => !value); setShowProfile(false); setShowSettings(false); setShowPeer(false); }}>
               {avatarNode(session.user.avatarDisplayUrl, session.user.avatarUrl, session.user.nickname || session.user.username || '')}
+              {(() => {
+                const status = session.user.status || 'online';
+                const until = session.user.statusUntil ? new Date(session.user.statusUntil) : null;
+                const active = !until || until.getTime() > Date.now();
+                const colors: Record<string, string> = { online: '#3DD68C', idle: '#F0B232', dnd: '#F23F43', invisible: '#80848E' };
+                if (!active) return <i className="wpf-title-status" style={{ background: colors.invisible }} />;
+                return <i className="wpf-title-status" style={{ background: colors[status] || colors.online }} />;
+              })()}
             </button>
           </div>
         </div>
+
+        {showProfileCard && (
+          <ProfileCard
+            api={api}
+            user={session.user}
+            onUser={updateUser}
+            onEditProfile={() => { setShowProfileCard(false); setShowProfile(true); setShowSettings(false); setShowPeer(false); }}
+            onCopyId={() => void copyMyId()}
+            onLogout={() => void logout()}
+            onClose={() => setShowProfileCard(false)}
+          />
+        )}
 
         <div className="desktop-body">
           <div className={`wpf-main-grid ${showPeer ? 'peer-open' : ''}`}>
@@ -801,17 +1257,11 @@ export default function App() {
               ) : showSettings ? (
                 <SettingsPanel
                   api={api}
-                  servers={servers}
-                  serverInput={serverInput}
-                  activeServer={api.server}
                   limits={limits}
                   adminSecret={adminSecret}
-                  onServerInput={setServerInput}
-                  onServersChange={updateServers}
-                  onActivateServer={activateServer}
                   onLimits={setLimits}
-                  onAdmin={() => setShowAdmin(true)}
-                  onClearCache={clearCache}
+                  autoDownload={autoDownload}
+                  onAutoDownload={changeAutoDownload}
                   chatBg={chatBg}
                   onChatBg={changeChatBg}
                   chatBgDim={chatBgDim}
@@ -820,33 +1270,49 @@ export default function App() {
                   onChatBgBlur={changeChatBgBlur}
                   chatBgMotion={chatBgMotion}
                   onChatBgMotion={changeChatBgMotion}
+                  theme={theme}
+                  onToggleTheme={toggleTheme}
                   onClose={() => setShowSettings(false)}
                 />
               ) : (
                 <div className="wpf-chat-columns" style={{ gridTemplateColumns: `${chatListWidth}px 6px minmax(360px, 1fr)` }}>
-                  <aside className="wpf-chat-list-column">
+                  <aside className={`wpf-chat-list-column ${chatListWidth < 140 ? 'compact' : ''}`}>
                     <div className="wpf-chat-list-grid">
+                      <button
+                        className="wpf-compact-search"
+                        title="Expand and search"
+                        onClick={() => { compactSearchExpanded.current = true; animateSidebar(226); setTimeout(() => searchInputRef.current?.focus(), 220); }}
+                      >
+                        <Glyph code={'\uE721'} size={14} />
+                      </button>
                       <div className="wpf-chat-list-head">
                         <div className="wpf-chats-title" title={socketState === 'offline' ? 'Connection unavailable' : undefined}>{statusTitle}</div>
                         <div className="wpf-search-field">
                           <Glyph code="\uE721" size={12} className="search-glyph" />
                           <input
+                            ref={searchInputRef}
                             value={userQuery}
-                            onChange={(e) => { setUserQuery(e.target.value); if (!e.target.value) setSearchResults([]); }}
-                            onKeyDown={(e) => { if (e.key === 'Enter') void searchUsers(); }}
-                            onFocus={() => setUserQuery((value) => value)}
+                            onChange={(e) => { setUserQuery(e.target.value); queueSearch(e.target.value); }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                if (searchTimer.current !== null) { cancelSearch(); void searchUsers(); }
+                                else if (searchResults.length > 0) void createChat(searchResults[0].username);
+                                else void searchUsers();
+                              } else if (e.key === 'Escape') {
+                                cancelSearch();
+                                setUserQuery('');
+                                setSearchResults([]);
+                              }
+                            }}
                           />
                         </div>
-                        {(userQuery.trim() || searchResults.length > 0) && (
-                          <div className="wpf-search-filters">
-                            <button className="wpf-filter selected" onClick={() => { setChatFilter(''); setSearchResults([]); setUserQuery(''); }}>My chats</button>
-                            <button className="wpf-filter" onClick={() => void searchUsers()}>Global</button>
-                          </div>
-                        )}
                       </div>
 
-                      {searchResults.length > 0 ? (
+                      <div className="wpf-chat-list-body">
+                        {searchResults.length > 0 && (
                         <div className="wpf-global-results">
+                          <div className="wpf-list-section-title">GLOBAL</div>
                           {searchResults.map((user) => (
                             <button key={user.id} onClick={() => void createChat(user.username)}>
                               <span className="global-avatar">{avatarNode(user.avatarDisplayUrl, user.avatarUrl, user.nickname || user.username)}</span>
@@ -857,55 +1323,74 @@ export default function App() {
                             </button>
                           ))}
                         </div>
-                      ) : (
-                        <>
-                          {favoritesChat && (
-                            <button className="wpf-favorites-row" onClick={() => void selectChat(favoritesChat.id)}>
-                              <span className="favorites-avatar">
-                                {favoritesChat.avatarDisplayUrl || favoritesChat.avatarUrl ? (
-                                  <img src={api.mediaUrl(favoritesChat.avatarDisplayUrl || favoritesChat.avatarUrl!)} alt="" />
-                                ) : (
-                                  <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
-                                    <path fill="currentColor" d="M7 3h10a2 2 0 0 1 2 2v16l-7-4.2L5 21V5a2 2 0 0 1 2-2z" />
-                                  </svg>
-                                )}
-                              </span>
-                              <span className="wpf-chat-copy">
-                                <b>Favorites</b>
-                                <small>{favoritesChat.lastMessageText || 'No messages yet'}</small>
-                              </span>
-                            </button>
-                          )}
-                          <div className="wpf-chat-list">
-                            {chats.filter((chat) => chat.kind !== 'favorites' && `${chat.title || ''} ${chat.username || ''} ${chat.lastMessageText || ''}`.toLowerCase().includes(chatFilter.trim().toLowerCase())).map((chat) => (
+                      )}
+                      {userQuery.trim() && (
+                        <div className="wpf-list-section-title wpf-chats-section-title">MY CHATS</div>
+                      )}
+                      <div className="wpf-chat-list">
+                        {chats.filter((chat) => `${chat.title || ''} ${chat.username || ''} ${chat.lastMessageText || ''}`.toLowerCase().includes(userQuery.trim().toLowerCase())).map((chat) => {
+                        // Same short media labels and preview icon as the desktop
+                        // chat list: server sends "Photo"/"Video"/"File"/"Media".
+                        const previewKind = /^(Photo|Video|File|Media)$/.test(chat.lastMessageText || '')
+                          ? (chat.lastMessageText as 'Photo' | 'Video' | 'File' | 'Media')
+                          : null;
+                        return (
                               <button
                                 key={chat.id}
                                 className={`wpf-chat-item ${chat.id === activeChatId ? 'selected' : ''}`}
                                 onClick={() => { void selectChat(chat.id); setShowPeer(false); }}
+                                onContextMenu={(event) => {
+                                  event.preventDefault();
+                                  setChatMenu({ chat, x: event.clientX, y: event.clientY });
+                                }}
                               >
                                 <span className="wpf-select-bar" />
                                 <span className="wpf-chat-avatar">
-                                  {avatarNode(chat.avatarDisplayUrl, chat.avatarUrl, chat.title || chat.username || '')}
-                                  {chat.kind !== 'favorites' && <i className={presence[chat.peerUserId || ''] || chat.peerOnline ? 'presence-dot online' : 'presence-dot'} />}
+                                  {chat.kind === 'favorites' ? (
+                                    <span className="favorites-avatar">
+                                      <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+                                        <path fill="currentColor" d="M7 3h10a2 2 0 0 1 2 2v16l-7-4.2L5 21V5a2 2 0 0 1 2-2z" />
+                                      </svg>
+                                    </span>
+                                  ) : avatarNode(chat.avatarDisplayUrl, chat.avatarUrl, chat.title || chat.username || '')}
+                                  {chat.kind !== 'favorites' && (() => {
+                                    const live = presence[chat.peerUserId || ''];
+                                    const color = peerStatusColor(chat, live);
+                                    const visible = color !== '#80848E';
+                                    return <i className="presence-dot" style={visible ? { background: color, opacity: 1 } : undefined} />;
+                                  })()}
                                 </span>
                                 <span className="wpf-chat-copy">
                                   <b>{chat.title || chat.username || 'Chat'}</b>
-                                  {typing[chat.peerUserId || ''] ? <small className="typing">typing…</small> : (
-                                    <small>
-                                      {/^(Photo|Video|File)$/.test(chat.lastMessageText || '') && (
-                                        <Glyph code={chat.lastMessageText === 'Video' ? '\uE714' : chat.lastMessageText === 'File' ? '\uE8E5' : '\uE91B'} size={11} />
+                                  {typing[chat.peerUserId || ''] ? <small className="typing"><TypingIndicator /></small> : (
+                                    <small className={(chat.unreadCount || 0) > 0 && previewKind ? 'preview-unread' : undefined}>
+                                      {previewKind && (
+                                        <MdiIcon name={previewKind === 'Video' ? 'video' : previewKind === 'File' ? 'file' : 'image'} size={13} />
                                       )}
-                                      {' '}{chat.lastMessageText || 'No messages yet'}
+                                      {chat.lastMessageText || 'No messages yet'}
                                     </small>
                                   )}
                                 </span>
-                                {(chat.unreadCount || 0) > 0 && <span className="wpf-unread">{chat.unreadCount}</span>}
+                                <span className="wpf-chat-badges">
+                                  {chat.muted && (
+                                    <svg viewBox="0 0 24 24" width="13" height="13" className="wpf-chat-state" aria-hidden="true">
+                                      <path fill="currentColor" d="M12 22a2 2 0 0 0 2-2h-4a2 2 0 0 0 2 2zm6-6v-5c0-3.1-1.6-5.6-4.5-6.3V4a1.5 1.5 0 0 0-3 0v.7C7.6 5.4 6 7.9 6 11v5l-2 2v1h16v-1l-2-2z" />
+                                      <line x1="4" y1="3" x2="21" y2="20" stroke="currentColor" strokeWidth="2" />
+                                    </svg>
+                                  )}
+                                  {chat.pinned && (
+                                    <svg viewBox="0 0 24 24" width="13" height="13" className="wpf-chat-state" aria-hidden="true">
+                                      <path fill="currentColor" d="M14.4 2.6 21.4 9.6l-1.9 1-.9-.3-3.6 3.6.5 3.6-1.6 1.6-4-4L5 20l-1-1 4.9-4.9-4-4L6.5 8.5l3.6.5 3.6-3.6-.3-.9 1-1.9z" />
+                                    </svg>
+                                  )}
+                                  {(chat.unreadCount || 0) > 0 && <span className="wpf-unread">{chat.unreadCount}</span>}
+                                </span>
                               </button>
-                            ))}
-                          </div>
-                        </>
-                      )}
-                      <div className="wpf-chat-list-footer" />
+                        );
+                        })}
+                      </div>
+                    </div>
+                    <div className="wpf-chat-list-footer" />
                     </div>
                   </aside>
 
@@ -913,33 +1398,64 @@ export default function App() {
                     className="wpf-splitter"
                     title="Resize"
                     onPointerDown={(event) => {
+                      if (sidebarAnim.current !== null) {
+                        cancelAnimationFrame(sidebarAnim.current);
+                        sidebarAnim.current = null;
+                      }
+                      compactSearchExpanded.current = false;
                       event.currentTarget.setPointerCapture(event.pointerId);
                       const startX = event.clientX;
-                      const startWidth = chatListWidth;
+                      const startWidth = chatListWidthRef.current;
+                      let latest = startWidth;
                       const move = (next: PointerEvent) => {
-                        setChatListWidth(Math.max(170, Math.min(340, startWidth + next.clientX - startX)));
+                        const min = latest < 140 ? 72 : 64;
+                        latest = Math.max(min, Math.min(340, startWidth + next.clientX - startX));
+                        setChatListWidth(latest);
                       };
                       const up = () => {
                         window.removeEventListener('pointermove', move);
                         window.removeEventListener('pointerup', up);
+                        window.removeEventListener('pointercancel', up);
+                        chatListWidthRef.current = latest;
+                        // Settle on the compact strip below the threshold, or a
+                        // comfortable expanded width above it, with a short ease.
+                        animateSidebar(latest < 140 ? 72 : Math.max(latest, 170));
                       };
                       window.addEventListener('pointermove', move);
                       window.addEventListener('pointerup', up);
+                      window.addEventListener('pointercancel', up);
                     }}
                   />
 
-                  <main className="wpf-thread-column" onPointerMove={moveChatBg}>
+                  <main className="wpf-thread-column">
                     <div
                       ref={chatBgRef}
                       className="wpf-chat-bg"
                       aria-hidden="true"
                       data-on={chatBg ? '1' : '0'}
-                      style={chatBg ? {
-                        backgroundImage: `url(/backgrounds/messenger-bg-${chatBg}.png)`,
+                      style={{
+                        ...(chatBg && !chatBg.endsWith('-video')
+                          ? { backgroundImage: `url(/backgrounds/messenger-bg-${chatBg}.png)` }
+                          : {}),
+                        // Dim and blur live on the container for still and video
+                        // wallpapers alike: a replaced <video> cannot host ::after,
+                        // so the overlay is painted by `.wpf-chat-bg::after`.
                         '--bg-dim': String(chatBgDim),
                         '--bg-blur': `${chatBgBlur}px`,
-                      } as CSSProperties : undefined}
-                    />
+                      } as CSSProperties}
+                    >
+                      {chatBg?.endsWith('-video') && (
+                        <video
+                          className="wpf-chat-bg-video"
+                          src={`/backgrounds/messenger-bg-${chatBg.replace(/-video$/, '')}.webm`}
+                          poster={`/backgrounds/messenger-bg-${chatBg.replace(/-video$/, '')}-poster.png`}
+                          autoPlay
+                          loop
+                          muted
+                          playsInline
+                        />
+                      )}
+                    </div>
                     {activeChat ? (
                       <div className="wpf-thread-panel">
                         <header className="wpf-thread-header">
@@ -956,8 +1472,8 @@ export default function App() {
                             <button className="wpf-thread-title" onClick={() => setShowPeer(true)}>{peerName}</button>
                             <div className="wpf-thread-status">
                               {activeChat.kind === 'favorites' ? 'Saved messages'
-                                : presence[activeChat.peerUserId || ''] || activeChat.peerOnline ? 'Online' : 'Offline'}
-                              {typing[activeChat.peerUserId || ''] && ' · typing…'}
+                                : typing[activeChat.peerUserId || ''] ? <TypingIndicator />
+                                  : peerStatusText(activeChat, presence[activeChat.peerUserId || ''])}
                               {status && ` · ${status}`}
                             </div>
                           </div>
@@ -973,21 +1489,42 @@ export default function App() {
                             <Glyph code="\uE718" size={12} className="accent" />
                             <div className="wpf-pinned-list">
                               {pins.map((pin) => (
-                                <button key={pin.id} title={pin.text} onClick={() => setReplyTo(pin)}>
+                                <button key={pin.id} className="wpf-pinned-chip" title={pin.text} onClick={() => {
+                                  const el = document.getElementById(`msg-${pin.id}`);
+                                  el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                                  if (el) {
+                                    el.classList.add('msg-flash');
+                                    window.setTimeout(() => el.classList.remove('msg-flash'), 1800);
+                                  }
+                                }}>
                                   <b>{pin.sender.nickname}</b>: {pin.kind === 'text' ? pin.text : pin.kind}
                                 </button>
                               ))}
                             </div>
+                            {/* Unpin cross at the bar's far right edge, like the desktop. */}
+                            <button
+                              className="wpf-pinned-unpin"
+                              title="Remove pin"
+                              onClick={() => pins[0] && void unpinMessage(pins[0])}
+                            >
+                              <Glyph code={'\uE711'} size={10} />
+                            </button>
                           </div>
                         )}
 
                         <div className="wpf-messages-wrap">
+                          {messagesLoading && (
+                            <div className="wpf-messages-loading">
+                              <Glyph code={'\uE7E0'} size={32} className="spin" />
+                              <span>Loading messages…</span>
+                            </div>
+                          )}
                           <div
                             className="wpf-messages-scroll"
                             ref={scrollRef}
                             onScroll={(e) => {
                               const element = e.currentTarget;
-                              setShowScroll(element.scrollHeight - element.scrollTop - element.clientHeight > 120);
+                              setShowScroll(element.scrollHeight - element.scrollTop - element.clientHeight > 300);
                             }}
                           >
                             <div className="wpf-messages-panel">
@@ -995,7 +1532,7 @@ export default function App() {
                                 const previous = messages[index - 1];
                                 const needsDay = !previous || formatDay(previous.createdAt) !== formatDay(message.createdAt);
                                 return (
-                                  <div key={message.id} className="wpf-message-group">
+                                  <div key={message.id} className="wpf-message-group" id={`msg-${message.id}`}>
                                     {needsDay && <div className="wpf-day-separator">{formatDay(message.createdAt)}</div>}
                                     <MessageView
                                       api={api}
@@ -1003,6 +1540,7 @@ export default function App() {
                                       meId={meId}
                                       chats={chats}
                                       allowDeleteOthers={allowDeleteOthers}
+                                      autoDownload={autoDownload}
                                       pollOverride={polls[message.id] || polls[parsePollId(message.text)]}
                                       onOpenMedia={(url, fileName, kind) => setPreview({ url, fileName, kind })}
                                       onReply={setReplyTo}
@@ -1012,6 +1550,8 @@ export default function App() {
                                       onForward={setForwarding}
                                       onForwardTo={(chatId) => void forwardMessage(chatId)}
                                       onVoted={(poll) => setPolls((items) => ({ ...items, [poll.id]: poll }))}
+                                      onRevote={(item) => void revotePoll(item)}
+                                      onEndPoll={(item) => void endPoll(item)}
                                       onOpenPeer={() => setShowPeer(true)}
                                     />
                                   </div>
@@ -1022,8 +1562,19 @@ export default function App() {
                           {showScroll && (
                             <button className="wpf-scroll-bottom" title="Scroll to latest" onClick={() => {
                               const element = scrollRef.current;
-                              if (element) element.scrollTop = element.scrollHeight;
-                              setShowScroll(false);
+                              if (!element) return;
+                              // Animated glide to the latest message, like the desktop client.
+                              let last = performance.now();
+                              const step = (now: number) => {
+                                const dt = Math.max(1, now - last);
+                                last = now;
+                                const remaining = element.scrollHeight - element.scrollTop - element.clientHeight;
+                                if (remaining <= 2) { setShowScroll(false); return; }
+                                const perTick = Math.max(remaining * 0.24 * (dt / 16), Math.min(3, remaining));
+                                element.scrollTop = Math.min(element.scrollHeight, element.scrollTop + perTick);
+                                requestAnimationFrame(step);
+                              };
+                              requestAnimationFrame(step);
                             }}>
                               <Glyph code="\uE74B" size={18} />
                             </button>
@@ -1038,60 +1589,109 @@ export default function App() {
                                 <div>{editing ? draft : replyTo?.kind === 'text' ? replyTo.text : replyTo?.kind}</div>
                               </div>
                               <button
-                                className="wpf-ghost small"
+                                className="wpf-popup-icon"
+                                title="Close"
                                 onClick={() => { setReplyTo(null); setEditing(null); setDraft(''); }}
-                              >Cancel</button>
+                              ><Glyph code={'\uE8BB'} size={14} /></button>
                             </div>
                           )}
+                          <div className="wpf-voice-slot" ref={voicePanelRef} />
                           <div className="wpf-composer-row">
                             <div className="wpf-composer-tools">
-                              <label className={`wpf-composer-icon ${uploading ? 'busy' : ''}`} title={uploading ? 'Uploading…' : 'Attach photo, video or file'}>
-                                <Glyph code={uploading ? '\uE72C' : '\uE898'} size={16} className={uploading ? 'spin' : ''} />
-                                <input type="file" hidden onChange={(e) => {
-                                  const file = e.target.files?.[0];
-                                  if (file) void uploadFile(file);
-                                  e.target.value = '';
-                                }} />
-                              </label>
-                              <PollComposer
-                                api={api}
-                                chatId={activeChatId}
-                                onCreated={(poll) => setPolls((items) => ({ ...items, [poll.id]: poll }))}
-                                onError={setStatus}
-                              />
-                              <EmojiPicker onPick={(emoji) => setDraft((value) => value + emoji)} />
+                              <EmojiPicker onPick={insertDraftAtCaret} open={emojiOpen} onOpenChange={toggleEmoji} />
+                              <div className="wpf-attach-holder" ref={attachHolderRef}>
+                                <button
+                                  className={`wpf-composer-icon ${uploading ? 'busy' : ''}`}
+                                  title="Attach or create a poll"
+                                  onClick={() => toggleAttach(!attachOpen)}
+                                >
+                                  <MdiIcon name="paperclip" size={18} className={uploading ? 'spin' : ''} />
+                                </button>
+                                {attachOpen && (
+                                  <div className="wpf-attach-menu">
+                                    <button onClick={() => { setAttachOpen(false); attachPhotoRef.current?.click(); }}>
+                                      <MdiIcon name="image" size={16} /> Photo or video
+                                    </button>
+                                    <button onClick={() => { setAttachOpen(false); attachDocRef.current?.click(); }}>
+                                      <MdiIcon name="fileDocument" size={16} /> Document
+                                    </button>
+                                    <button onClick={() => { setAttachOpen(false); setPollOpen(true); }}>
+                                      <MdiIcon name="poll" size={16} /> Poll
+                                    </button>
+                                  </div>
+                                )}
+                                <input
+                                  ref={attachPhotoRef}
+                                  type="file"
+                                  hidden
+                                  accept="image/*,video/*"
+                                  onChange={(e) => {
+                                    const file = e.target.files?.[0];
+                                    if (file) void uploadFile(file);
+                                    e.target.value = '';
+                                  }}
+                                />
+                                <input
+                                  ref={attachDocRef}
+                                  type="file"
+                                  hidden
+                                  onChange={(e) => {
+                                    const file = e.target.files?.[0];
+                                    if (file) void uploadFile(file);
+                                    e.target.value = '';
+                                  }}
+                                />
+                              </div>
                             </div>
-                            <input
+                            <textarea
+                              ref={draftInputRef}
                               className="wpf-message-box"
                               value={draft}
                               maxLength={4000}
-                              placeholder=""
-                              onChange={(e) => setDraft(e.target.value)}
+                              rows={1}
+                              placeholder="Write a message…"
+                              onChange={(e) => {
+                                setDraft(e.target.value);
+                                // Auto-grow like the desktop composer: 40px idle, 132px max.
+                                const el = e.currentTarget;
+                                el.style.height = 'auto';
+                                el.style.height = `${Math.min(132, Math.max(40, el.scrollHeight))}px`;
+                                notifyTyping();
+                              }}
                               onKeyDown={(e) => {
-                                if (e.key === 'Enter') {
+                                if (e.key === 'Enter' && !e.shiftKey) {
                                   e.preventDefault();
                                   void sendText();
-                                  notifyTyping();
+                                  notifyTyping(true);
                                 }
                               }}
                             />
-                            <VoiceRecorder maxSeconds={maxVoiceSeconds} onSend={(blob, duration) => void sendVoice(blob, duration)} />
+                            <VoiceRecorder maxSeconds={maxVoiceSeconds} panelSlot={voicePanelRef} onSend={(blob, duration) => void sendVoice(blob, duration)} onAttachFile={(file) => void uploadFile(file)} />
                             <button
-                              className="wpf-primary wpf-send"
+                              className="wpf-send-circle"
+                              title="Send"
                               disabled={!activeChatId || (!draft.trim() && !editing)}
                               onClick={() => void sendText()}
-                            >Send</button>
+                            ><MdiIcon name="send" size={18} /></button>
                           </div>
+                          <PollComposer
+                            api={api}
+                            chatId={activeChatId}
+                            open={pollOpen}
+                            onOpenChange={setPollOpen}
+                            onCreated={(poll) => setPolls((items) => ({ ...items, [poll.id]: poll }))}
+                            onError={setStatus}
+                          />
                         </div>
                       </div>
                     ) : (
                       <div className="wpf-empty-state">
                         <div className="wpf-empty-icon"><Glyph code="\uE8BD" size={20} /></div>
-                        <div className="wpf-empty-title">{chats.length === 0 ? 'No chats yet' : 'Open a chat'}</div>
+                        <div className="wpf-empty-title">{chats.length === 0 ? 'No chats yet' : <ScrambleText text={emptyGreeting.title} />}</div>
                         <div className="wpf-empty-text">
                           {chats.length === 0
                             ? 'Search for a friend above to start a conversation.'
-                            : 'Choose a conversation on the left or search for a friend to start one.'}
+                            : <ScrambleText text={emptyGreeting.sub} />}
                         </div>
                       </div>
                     )}
@@ -1100,16 +1700,37 @@ export default function App() {
               )}
             </div>
 
-            {showPeer && activeChat && (
-              <aside className="wpf-peer-panel">
+            {peerMounted && activeChat && (
+              <aside className={`wpf-peer-panel${showPeer ? '' : ' closing'}`}>
                 <div className="wpf-peer-header">
                   <b>Profile</b>
                   <button className="wpf-title-button wpf-title-close" title="Close profile" onClick={() => setShowPeer(false)}><Glyph code="\uE8BB" size={10} /></button>
                 </div>
                 <div className="wpf-peer-body">
-                  <span className="wpf-peer-avatar">{avatarNode(activeChat.avatarDisplayUrl, activeChat.avatarUrl, peerName)}</span>
+                  <span className="wpf-peer-avatar">
+                    {activeChat.kind === 'favorites' ? (
+                      <svg viewBox="0 0 24 24" width="34" height="34" aria-hidden="true">
+                        <path fill="#fff" d="M7 3h10a2 2 0 0 1 2 2v16l-7-4.2L5 21V5a2 2 0 0 1 2-2z" />
+                      </svg>
+                    ) : avatarNode(activeChat.avatarDisplayUrl, activeChat.avatarUrl, peerName)}
+                    {activeChat.kind !== 'favorites' && (
+                      <i className="wpc-status-dot" style={{ background: peerStatusColor(activeChat, presence[activeChat.peerUserId || '']) }} />
+                    )}
+                  </span>
                   <div className="wpf-peer-nickname">{peerName}</div>
                   <div className="wpf-peer-username">@{activeChat.username || 'user'}</div>
+                  {activeChat.kind !== 'favorites' && (() => {
+                    const peerId = activeChat.peerUserId || '';
+                    const live = presence[peerId];
+                    const label = typing[peerId] ? 'typing…' : peerStatusText(activeChat, live);
+                    const color = typing[peerId] ? 'var(--accent)' : peerStatusColor(activeChat, live);
+                    return (
+                      <div className="wpf-peer-presence">
+                        <i className="wpf-peer-presence-dot" style={{ background: color }} />
+                        {typing[peerId] ? <TypingIndicator /> : label}
+                      </div>
+                    );
+                  })()}
                   <div className="wpf-peer-divider" />
                   <div className="wpf-peer-label">ABOUT</div>
                   <div className="wpf-peer-bio">
@@ -1117,40 +1738,56 @@ export default function App() {
                       ? 'This is your Favorites. Save messages, links and photos here so you can find them later. Only you can see this chat.'
                       : 'No bio yet.'}
                   </div>
+                  {activeChat.kind !== 'favorites' && activeChat.peerUserId && (
+                    <button className="wpf-primary wpf-peer-call" onClick={() => void startChatCall(activeChat)}>
+                      <Glyph code={"\uE717"} size={14} /> Call
+                    </button>
+                  )}
                 </div>
               </aside>
             )}
           </div>
 
-          <div className="wpf-quick-actions">
-            <button className="wpf-composer-icon" title="Settings" onClick={() => { setShowSettings(true); setShowProfile(false); if (showPeer) setShowPeer(false); }}><Glyph code="\uE713" size={14} /></button>
-            <button className="wpf-composer-icon" title="Console" onClick={() => setShowConsole((value) => !value)}><Glyph code="\uE9D9" size={14} /></button>
-            <button className="wpf-composer-icon" title="Toggle theme" onClick={toggleTheme}>
-              <Glyph code={theme === 'dark' ? '\uE706' : '\uE708'} size={14} />
-            </button>
-          </div>
-
           {showConsole && (
             <div className="wpf-console-panel">
+              <div className="wpf-console-toolbar">
+                <button className="wpf-ghost" onClick={() => void navigator.clipboard?.writeText(consoleLines.join('\n')).catch(() => {})}>Copy</button>
+                <button
+                  className="wpf-ghost"
+                  onClick={() => {
+                    const blob = new Blob([consoleLines.join('\n')], { type: 'text/plain' });
+                    const link = document.createElement('a');
+                    link.href = URL.createObjectURL(blob);
+                    link.download = 'goping-web-log.txt';
+                    link.click();
+                    URL.revokeObjectURL(link.href);
+                  }}
+                >Open log</button>
+                <button className="wpf-ghost" onClick={() => setConsoleLines([])}>Clear</button>
+                <button className="wpf-ghost" onClick={() => setShowConsole(false)}>Close</button>
+              </div>
               <pre className="wpf-console-output">{consoleLines.join('\n') || `Realtime: ${connectionText}\nServer: ${api.server}`}</pre>
+              <div className="wpf-console-footer">Internal application log</div>
             </div>
           )}
-        </div>
 
-        <div className="wpf-notification-host">
-          {notifications.map((notification) => (
-            <div key={notification.id} className="wpf-notification-card">
-              <span className="notification-icon"><Glyph code="\uE8BD" size={16} /></span>
-              <span className="notification-copy"><b>{notification.title}</b><small>{notification.body}</small></span>
-              <button onClick={() => { setNotifications((items) => items.filter((item) => item.id !== notification.id)); if (notification.chatId) void selectChat(notification.chatId); }}><Glyph code="\uE8BB" size={10} /></button>
+          {showRestartPlate && (
+            <div className="wpf-restart-plate">
+              <span className="wpf-restart-copy">
+                <b>Cache cleared</b>
+                <small>Restart GoPing to finish freeing the storage.</small>
+              </span>
+              <button className="wpf-ghost" onClick={() => setShowRestartPlate(false)}>Later</button>
+              <button className="wpf-primary" onClick={() => window.location.reload()}>Restart now</button>
             </div>
-          ))}
+          )}
         </div>
 
         <CallOverlay
           state={callState}
           localStream={localStream}
           remoteStream={remoteStream}
+          screenStream={callState.screenSharing ? callManager.current?.screenStream ?? null : null}
           peerName={callPeerName}
           peerAvatarUrl={callChat?.avatarDisplayUrl || callChat?.avatarUrl ? api.mediaUrl(callChat?.avatarDisplayUrl || callChat?.avatarUrl) : null}
           stats={callStats}
@@ -1162,6 +1799,46 @@ export default function App() {
           onShare={chooseScreen}
           onShareStop={stopScreenShare}
         />
+
+        {toasts.length > 0 && (
+          <div className="wpf-notification-host">
+            {toasts.length > 1 && (
+              <button className="wpf-notification-dismiss-all" onClick={() => setToasts([])}>Dismiss all</button>
+            )}
+            {toasts.map((toast) => (
+              <div
+                key={toast.id}
+                className="wpf-notification-card"
+                role="button"
+                tabIndex={0}
+                onClick={() => {
+                  if (toast.chatId) void selectChat(toast.chatId);
+                  setToasts((items) => items.filter((item) => item.id !== toast.id));
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' || event.key === ' ') {
+                    if (toast.chatId) void selectChat(toast.chatId);
+                    setToasts((items) => items.filter((item) => item.id !== toast.id));
+                  }
+                }}
+              >
+                <span className="notification-icon"><Glyph code={"\uE7F4"} size={16} /></span>
+                <span className="notification-copy">
+                  <b>{toast.title}</b>
+                  <small>{toast.body}</small>
+                </span>
+                <button
+                  className="notification-close"
+                  title="Dismiss"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    setToasts((items) => items.filter((item) => item.id !== toast.id));
+                  }}
+                ><Glyph code={"\uE8BB"} size={10} /></button>
+              </div>
+            ))}
+          </div>
+        )}
 
         {showConnectionFailure && (
           <div className="wpf-overlay wpf-connection-overlay">
@@ -1206,34 +1883,14 @@ export default function App() {
         {permission && (
           <div className="wpf-overlay wpf-permission-overlay">
             <div className="wpf-permission-card">
-              <div className="wpf-modal-title">{permission.title}</div>
+              <div className="wpf-notice-head">
+                <span className="wpf-notice-icon"><Glyph code={permission.icon || '\uE946'} size={20} /></span>
+                <div className="wpf-modal-title">{permission.title}</div>
+              </div>
               <p>{permission.body}</p>
               <div className="wpf-modal-actions">
-                <button className="wpf-secondary" onClick={() => resolvePermission(false)}>Deny</button>
-                <button className="wpf-primary" onClick={() => resolvePermission(true)}>Allow</button>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {showScreenPicker && (
-          <div className="wpf-overlay wpf-screen-picker-overlay">
-            <div className="wpf-screen-picker-card">
-              <div className="wpf-modal-title">Share your screen</div>
-              <p>Choose a screen or window to share in the call.</p>
-              <div className="wpf-screen-picker-list">
-                <div className="wpf-picker-label">Screens</div>
-                {['Screen 1'].map((item) => (
-                  <button key={item} className={screenPick === item ? 'selected' : ''} onClick={() => setScreenPick(item)}>{item}</button>
-                ))}
-                <div className="wpf-picker-label">Windows</div>
-                {['GoPing Web'].map((item) => (
-                  <button key={item} className={screenPick === item ? 'selected' : ''} onClick={() => setScreenPick(item)}>{item}</button>
-                ))}
-              </div>
-              <div className="wpf-modal-actions">
-                <button className="wpf-secondary" onClick={() => setShowScreenPicker(false)}>Cancel</button>
-                <button className="wpf-primary" disabled={!screenPick} onClick={() => void shareScreen()}>Share</button>
+                <button className="wpf-secondary" onClick={() => resolvePermission(false)}>{permission.denyLabel || 'Deny'}</button>
+                <button className="wpf-primary" onClick={() => resolvePermission(true)}>{permission.confirmLabel || 'Allow'}</button>
               </div>
             </div>
           </div>
@@ -1260,13 +1917,97 @@ export default function App() {
           />
         )}
 
+        {chatMenu && (() => {
+          const chat = chatMenu.chat;
+          const mutedUntil = chat.mutedUntil ? new Date(chat.mutedUntil) : null;
+          const clampX = Math.min(chatMenu.x, window.innerWidth - 240);
+          const clampY = Math.min(chatMenu.y, window.innerHeight - 300);
+          return (
+            <>
+              <div className="wpf-ctx-backdrop" onMouseDown={() => setChatMenu(null)} onContextMenu={(e) => { e.preventDefault(); setChatMenu(null); }} />
+              <div className="wpf-ctx-menu" style={{ left: clampX, top: clampY }} onMouseDown={(e) => e.stopPropagation()}>
+                <button className="wpf-ctx-item" onClick={() => void toggleChatPin(chat)}>
+                  <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+                    <path fill="currentColor" d="M14.4 2.6 21.4 9.6l-1.9 1-.9-.3-3.6 3.6.5 3.6-1.6 1.6-4-4L5 20l-1-1 4.9-4.9-4-4L6.5 8.5l3.6.5 3.6-3.6-.3-.9 1-1.9z" />
+                  </svg>
+                  {chat.pinned ? 'Unpin chat' : 'Pin chat'}
+                </button>
+                <div className="wpf-ctx-sub-wrap">
+                  <button className="wpf-ctx-item wpf-ctx-parent">
+                    <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+                      <path fill="currentColor" d="M12 22a2 2 0 0 0 2-2h-4a2 2 0 0 0 2 2zm6-6v-5c0-3.1-1.6-5.6-4.5-6.3V4a1.5 1.5 0 0 0-3 0v.7C7.6 5.4 6 7.9 6 11v5l-2 2v1h16v-1l-2-2z" />
+                    </svg>
+                    {chat.muted ? 'Unmute' : 'Mute'}
+                    <span className="wpf-ctx-chevron">›</span>
+                  </button>
+                  <div className="wpf-ctx-submenu">
+                    {chat.muted ? (
+                      <button className="wpf-ctx-item sub danger" onClick={() => void toggleChatMute(chat)}>
+                        <svg viewBox="0 0 24 24" width="15" height="15" className="danger-icon" aria-hidden="true">
+                          <path fill="currentColor" d="M12 22a2 2 0 0 0 2-2h-4a2 2 0 0 0 2 2zm6-6v-5c0-3.1-1.6-5.6-4.5-6.3V4a1.5 1.5 0 0 0-3 0v.7C7.6 5.4 6 7.9 6 11v5l-2 2v1h16v-1l-2-2z" />
+                          <line x1="4" y1="3" x2="21" y2="20" stroke="currentColor" strokeWidth="2" />
+                        </svg>
+                        {(() => {
+                          if (!mutedUntil) return 'Muted until I turn it back';
+                          const left = mutedUntil.getTime() - Date.now();
+                          if (left <= 0) return 'Mute expired';
+                          const minutes = Math.floor(left / 60000);
+                          return minutes >= 60 ? `Muted, ${Math.floor(minutes / 60)}h ${minutes % 60}m left` : `Muted, ${minutes}m left`;
+                        })()}
+                      </button>
+                    ) : (
+                      <>
+                        <button className="wpf-ctx-item sub" onClick={() => void toggleChatMute(chat)}>Mute until I turn it back</button>
+                        <button className="wpf-ctx-item sub" onClick={() => void toggleChatMute(chat, 30)}>For 30 minutes</button>
+                        <button className="wpf-ctx-item sub" onClick={() => void toggleChatMute(chat, 60)}>For 1 hour</button>
+                        <button className="wpf-ctx-item sub" onClick={() => void toggleChatMute(chat, 480)}>For 8 hours</button>
+                        <button className="wpf-ctx-item sub" onClick={() => void toggleChatMute(chat, 1440)}>For 24 hours</button>
+                      </>
+                    )}
+                  </div>
+                </div>
+                <div className="wpf-ctx-sep" />
+                {chat.kind !== 'favorites' && (
+                  <button className="wpf-ctx-item" onClick={() => void startChatCall(chat)}>
+                    <Glyph code={''} size={15} />
+                    Start call
+                  </button>
+                )}
+                <button className="wpf-ctx-item" onClick={() => void copyChatId(chat)}>
+                  <Glyph code={''} size={15} />
+                  Copy user ID
+                </button>
+                <div className="wpf-ctx-sep" />
+                {chat.kind !== 'favorites' && (
+                  <button className="wpf-ctx-item danger" onClick={() => void deleteChat(chat)}>
+                    <Glyph code={'\uE74D'} size={15} />
+                    Delete chat
+                  </button>
+                )}
+              </div>
+            </>
+          );
+        })()}
         {forwarding && (
           <div className="wpf-modal-backdrop" onMouseDown={() => setForwarding(null)}>
-            <div className="wpf-chat-picker" onMouseDown={(e) => e.stopPropagation()}>
-              <header><b>Forward to</b><button onClick={() => setForwarding(null)}><Glyph code="\uE8BB" size={12} /></button></header>
-              {chats.map((chat) => (
-                <button key={chat.id} onClick={() => void forwardMessage(chat.id)}>{chat.title || chat.username || 'Chat'}</button>
-              ))}
+            <div className="wpf-forward-picker" onMouseDown={(e) => e.stopPropagation()}>
+              <header><b>Forward message</b><button onClick={() => setForwarding(null)}><Glyph code={"\uE8BB"} size={12} /></button></header>
+              <div className="wpf-forward-list">
+                {chats.filter((chat) => chat.id !== forwarding.chatId).map((chat) => (
+                  <button key={chat.id} className="wpf-forward-row" onClick={() => void forwardMessage(chat.id)}>
+                    <span className="wpf-forward-avatar">
+                      {chat.kind === 'favorites' ? (
+                        <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+                          <path fill="#fff" d="M7 3h10a2 2 0 0 1 2 2v16l-7-4.2L5 21V5a2 2 0 0 1 2-2z" />
+                        </svg>
+                      ) : avatarNode(chat.avatarDisplayUrl, chat.avatarUrl, chat.title || chat.username || '')}
+                    </span>
+                    <b>{chat.title || chat.username || 'Chat'}</b>
+                    <Glyph code={"\uE72A"} size={12} className="wpf-forward-arrow" />
+                  </button>
+                ))}
+              </div>
+              <button className="wpf-secondary wpf-forward-cancel" onClick={() => setForwarding(null)}>Cancel</button>
             </div>
           </div>
         )}

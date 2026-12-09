@@ -6,15 +6,48 @@ import { Glyph } from './Icon';
 interface Props {
   api: ApiClient;
   chatId: string | null;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
   onCreated: (poll: PollDto) => void;
   onError: (message: string) => void;
 }
 
-export function PollComposer({ api, chatId, onCreated, onError }: Props) {
-  const [open, setOpen] = useState(false);
+const QUESTION_LIMIT = 500;
+const OPTION_LIMIT = 100;
+const MAX_OPTIONS = 10;
+
+export function PollComposer(props: Props) {
+  const internal = useState(false);
+  const open = props.open !== undefined ? props.open : internal[0];
+  const setOpen = (value: boolean) => {
+    internal[1](value);
+    props.onOpenChange?.(value);
+  };
+  const { api, chatId, onCreated, onError } = props;
   const [question, setQuestion] = useState('');
-  const [options, setOptions] = useState(['', '']);
+  const [options, setOptions] = useState<string[]>(['', '']);
   const [busy, setBusy] = useState(false);
+
+  const cleanOptions = options.map((option) => option.trim()).filter(Boolean);
+  const uniqueOptions = new Set(cleanOptions.map((option) => option.toLowerCase()));
+  const canCreate =
+    !busy &&
+    !!chatId &&
+    !!question.trim() &&
+    cleanOptions.length >= 2 &&
+    uniqueOptions.size === cleanOptions.length;
+
+  const setOption = (index: number, value: string) => {
+    setOptions((items) => items.map((item, i) => (i === index ? value : item)));
+  };
+
+  const addOption = () => {
+    setOptions((items) => (items.length < MAX_OPTIONS ? [...items, ''] : items));
+  };
+
+  const removeOption = (index: number) => {
+    setOptions((items) => (items.length <= 2 ? items : items.filter((_, i) => i !== index)));
+  };
 
   const create = async () => {
     if (!chatId) return;
@@ -39,23 +72,65 @@ export function PollComposer({ api, chatId, onCreated, onError }: Props) {
 
   return (
     <>
-      <button className={`wpf-composer-icon ${open ? 'selected' : ''}`} title="Create poll" disabled={!chatId} onClick={() => setOpen((value) => !value)}>
-        <Glyph code="\uE90A" size={16} />
-      </button>
+      {props.open === undefined && (
+        <button className={`wpf-composer-icon ${open ? 'selected' : ''}`} title="Create poll" disabled={!chatId} onClick={() => setOpen(!open)}>
+          <Glyph code={'\uE90A'} size={16} />
+        </button>
+      )}
       {open && (
-        <div className="wpf-poll-composer">
-          <div className="wpf-poll-label">Question</div>
-          <input className="wpf-field" value={question} onChange={(e) => setQuestion(e.target.value)} maxLength={500} />
-          <div className="wpf-poll-label">Options</div>
-          <textarea
-            className="wpf-field wpf-poll-options"
-            value={options.join('\n')}
-            onChange={(e) => setOptions(e.target.value.split('\n'))}
-            title="One option per line"
+        <div className="wpf-poll-composer pollc-root">
+          <div className="pollc-header">
+            <span className="pollc-title">New poll</span>
+            <button className="wpf-ghost pollc-close" title="Close" disabled={busy} onClick={() => setOpen(false)}>
+              <Glyph code={'\uE8BB'} size={13} />
+            </button>
+          </div>
+          <label className="pollc-label" htmlFor="pollc-question">Question</label>
+          <input
+            id="pollc-question"
+            className="wpf-field pollc-question"
+            value={question}
+            maxLength={QUESTION_LIMIT}
+            placeholder="Question text"
+            onChange={(e) => setQuestion(e.target.value)}
           />
-          <div className="wpf-poll-actions">
-            <button className="wpf-primary" disabled={busy} onClick={() => void create()}>Create poll</button>
-            <button className="wpf-secondary" onClick={() => setOpen(false)}>Cancel</button>
+          <div className="pollc-counter">{QUESTION_LIMIT - question.length} characters left</div>
+          <div className="pollc-label pollc-label-options">Answer options</div>
+          {options.map((option, index) => (
+            <div className="pollc-option-row" key={index}>
+              <input
+                className="wpf-field pollc-option"
+                value={option}
+                maxLength={OPTION_LIMIT}
+                placeholder={`Option ${index + 1}`}
+                onChange={(e) => setOption(index, e.target.value)}
+              />
+              <button
+                className="wpf-ghost pollc-remove"
+                title="Remove option"
+                disabled={options.length <= 2 || busy}
+                onClick={() => removeOption(index)}
+              >
+                <Glyph code={'\uE8BB'} size={12} />
+              </button>
+            </div>
+          ))}
+          {options.length < MAX_OPTIONS && (
+            <button className="wpf-ghost pollc-add" onClick={addOption} disabled={busy}>
+              <Glyph code={'\uE710'} size={14} /> Add answer…
+            </button>
+          )}
+          <div className="pollc-limit">
+            {options.length >= MAX_OPTIONS
+              ? 'Limit reached: 10 options'
+              : `You can add ${MAX_OPTIONS - options.length} more answer options.`}
+          </div>
+          <div className="pollc-footer">
+            <div className="pollc-note">Everyone can vote and change their vote until you finish the poll.</div>
+            <div className="pollc-buttons">
+              <button className="wpf-secondary" disabled={busy} onClick={() => setOpen(false)}>Cancel</button>
+              <button className="wpf-primary" disabled={!canCreate} onClick={() => void create()}>Create</button>
+            </div>
           </div>
         </div>
       )}

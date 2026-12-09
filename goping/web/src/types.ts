@@ -9,6 +9,8 @@ export interface UserDto {
   updatedAt?: string;
   online?: boolean;
   lastSeenAt?: string | null;
+  status?: string | null;
+  statusUntil?: string | null;
 }
 
 export interface AuthResponse {
@@ -41,8 +43,12 @@ export interface ChatDto {
   lastMessageAt?: string | null;
   peerOnline?: boolean;
   peerLastSeenAt?: string | null;
+  peerStatus?: string | null;
   peerTyping?: boolean;
   unreadCount?: number;
+  pinned?: boolean;
+  muted?: boolean;
+  mutedUntil?: string | null;
 }
 
 export interface MessageSender {
@@ -75,6 +81,8 @@ export interface MessageDto {
   pending?: boolean;
   forwardedFromSenderNickname?: string | null;
   forwardedFromText?: string | null;
+  /** Расшифровка голосового (гипотеза модели или правка пользователя). */
+  transcript?: { text: string; source: string } | null;
 }
 
 export interface ChatListResponse {
@@ -99,10 +107,18 @@ export interface ClientConfigDto {
   limits: LimitsDto;
 }
 
+export interface LinkPreviewDto {
+  url: string;
+  host: string;
+  title: string;
+  thumbnail?: string | null;
+}
+
 export interface PollOption {
   id: string;
   text: string;
   votes?: number;
+  voters?: string[];
 }
 
 export interface PollDto {

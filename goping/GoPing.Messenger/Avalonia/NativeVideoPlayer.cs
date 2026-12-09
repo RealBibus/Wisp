@@ -4,6 +4,7 @@ using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using LibVLCSharp.Shared;
+using GoPing.Services;
 
 namespace GoPing.Avalonia;
 
@@ -18,8 +19,28 @@ public sealed class NativeVideoPlayer : IDisposable
 {
     private static LibVLC? _sharedLibVlc;
 
+    /// <summary>Routes libvlc errors into the in-app console. The native threads
+    /// call this, so only thread-safe AppLog is touched; warnings are skipped to
+    /// keep the log readable (player errors also raise EncounteredError).</summary>
+    private static void OnSharedVlcLog(object? sender, LogEventArgs e)
+    {
+        try
+        {
+            if (e.Level >= LogLevel.Error)
+                AppLog.Error("VLC: " + e.Message);
+        }
+        catch
+        {
+            // Never let logging kill playback.
+        }
+    }
+
     private readonly MediaPlayer _player;
     private Media? _currentMedia;
+    // VLC keeps using the previous Media from its input thread even after Stop()
+    // returns; disposing it synchronously here crashes natively (c0000005).
+    // Retire it instead and release on the next swap or on player disposal.
+    private Media? _retiredMedia;
     private GCHandle _bufferPin;
     private byte[]? _buffer;
     private WriteableBitmap? _bitmap;
@@ -27,9 +48,11 @@ public sealed class NativeVideoPlayer : IDisposable
     private uint _bufferHeight;
     private uint _bufferStride;
     private int _blitPending;
+    private int _createPending;
     private bool _bitmapSizeDirty = true;
     private bool _loop;
     private bool _muted;
+    private string? _lastPath;
     private int _volumePercent = 100;
     private bool _disposed;
 
@@ -49,12 +72,25 @@ public sealed class NativeVideoPlayer : IDisposable
         if (_sharedLibVlc is null)
         {
             Core.Initialize();
-            _sharedLibVlc = new LibVLC("--no-video-title-show");
+            // scaletempo: stretch audio on rate changes instead of reconfiguring the
+            // audio output (which mutes sound for a couple of seconds);
+            // small file-caching: less buffered audio to flush on a rate change.
+            // verbose=0 keeps decoder noise (D3D11VA selection, converter probes)
+            // out of the native console; errors still reach the log callback below.
+            // avcodec-hw=none: with SetVideoCallbacks the D3D11 hardware path
+            // repeatedly fails to build a converter and re-inits the device on
+            // every video (each attempt is a CPU/GPU spike). Software decode
+            // feeds RGBA frames to our callbacks directly and stays smooth.
+            _sharedLibVlc = new LibVLC("--no-video-title-show", "--audio-time-stretch",
+                "--audio-filter=scaletempo", "--file-caching=200", "--verbose=0",
+                "--avcodec-hw=none");
+            _sharedLibVlc.Log += OnSharedVlcLog;
         }
 
         _player = new MediaPlayer(_sharedLibVlc)
         {
-            EnableHardwareDecoding = true,
+            // See the libvlc args above: custom video callbacks need software frames.
+            EnableHardwareDecoding = false,
             EnableMouseInput = false,
             EnableKeyInput = false,
             Mute = muted,
@@ -98,8 +134,10 @@ public sealed class NativeVideoPlayer : IDisposable
 
     public void Play(string localPath)
     {
+        if (_disposed) return;
+        _lastPath = localPath;
         _player.Stop();
-        _currentMedia?.Dispose();
+        RetireCurrentMedia();
         _bitmapSizeDirty = true;
         _currentMedia = new Media(_sharedLibVlc!, new Uri(localPath));
         _player.Media = _currentMedia;
@@ -121,24 +159,33 @@ public sealed class NativeVideoPlayer : IDisposable
             case VLCState.Ended:
             case VLCState.Stopped:
             case VLCState.NothingSpecial:
-                if (_player.Media is not null)
+                if (_currentMedia is not null)
                 {
                     _player.Stop();
                     _player.Play();
                 }
                 break;
             default:
-                if (_player.Media is not null) _player.Play();
+                if (_currentMedia is not null) _player.Play();
                 break;
         }
     }
 
     public void Stop()
     {
+        if (_disposed) return;
         _loop = false;
         _player.Stop();
         _player.Media = null;
-        _currentMedia?.Dispose();
+        RetireCurrentMedia();
+    }
+
+    private void RetireCurrentMedia()
+    {
+        // One-generation delay: the media swapped out here may still be referenced
+        // by VLC's input thread; it is safe to release once the next media plays.
+        _retiredMedia?.Dispose();
+        _retiredMedia = _currentMedia;
         _currentMedia = null;
     }
 
@@ -146,7 +193,14 @@ public sealed class NativeVideoPlayer : IDisposable
 
     public void SetTimeMs(long ms) => _player.Time = Math.Max(0, ms);
 
-    public void SetRate(float rate) => _player.SetRate(rate);
+    private float _rate = 1f;
+
+    public void SetRate(float rate)
+    {
+        if (Math.Abs(rate - _rate) < 0.001f) return;
+        _rate = rate;
+        _player.SetRate(rate);
+    }
 
     public void SetVolumePercent(double percent)
     {
@@ -182,20 +236,11 @@ public sealed class NativeVideoPlayer : IDisposable
         if (_bufferPin.IsAllocated) _bufferPin.Free();
         _bufferPin = GCHandle.Alloc(_buffer, GCHandleType.Pinned);
 
-        int bitmapWidth = (int)targetWidth;
-        int bitmapHeight = (int)targetHeight;
-        // Avalonia bitmaps must be created on the UI thread; creating one on the VLC
-        // format thread deadlocks the render interface and freezes the whole app.
-        Dispatcher.UIThread.Post(() =>
-        {
-            if (_disposed) return;
-            _bitmap = new WriteableBitmap(
-                new PixelSize(bitmapWidth, bitmapHeight),
-                new Vector(96, 96),
-                global::Avalonia.Platform.PixelFormat.Bgra8888);
-            _bitmapSizeDirty = false;
-            FrameInvalidated?.Invoke();
-        });
+        // Don't swap in an empty bitmap here: at every media (re)start — including
+        // each loop restart of a wallpaper — that left a blank frame visible as a
+        // gray flash. Keep rendering the previous bitmap until the first frame of
+        // the new media has been decoded; OnVideoDisplay then creates the bitmap.
+        _bitmapSizeDirty = true;
         return 1;
     }
 
@@ -216,17 +261,53 @@ public sealed class NativeVideoPlayer : IDisposable
 
     private void OnVideoDisplay(IntPtr opaque, IntPtr picture)
     {
-        if (_bitmap is null || _buffer is null) return;
+        if (_buffer is null) return;
+
+        // First frame after a (re)start: create the bitmap now, with real pixels
+        // blitted in, so the previous frame keeps showing until this moment.
+        if (_bitmapSizeDirty)
+        {
+            if (Interlocked.Exchange(ref _createPending, 1) == 1) return;
+            byte[] buffer = _buffer;
+            uint stride = _bufferStride;
+            uint height = _bufferHeight;
+            Dispatcher.UIThread.Post(() =>
+            {
+                try
+                {
+                    if (_disposed) return;
+                    var bitmap = new WriteableBitmap(
+                        new PixelSize((int)_bufferWidth, (int)_bufferHeight),
+                        new Vector(96, 96),
+                        global::Avalonia.Platform.PixelFormat.Bgra8888);
+                    BlitFrame(bitmap, buffer, stride, height);
+                    _bitmap = bitmap;
+                    _bitmapSizeDirty = false;
+                    FrameInvalidated?.Invoke();
+                }
+                catch
+                {
+                    // The player was torn down between the post and this run.
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _createPending, 0);
+                }
+            });
+            return;
+        }
+
+        if (_bitmap is null) return;
         if (Interlocked.Exchange(ref _blitPending, 1) == 1) return;
-        byte[] buffer = _buffer;
-        uint stride = _bufferStride;
-        uint height = _bufferHeight;
-        WriteableBitmap bitmap = _bitmap;
+        byte[] blitBuffer = _buffer;
+        uint blitStride = _bufferStride;
+        uint blitHeight = _bufferHeight;
+        WriteableBitmap target = _bitmap;
         Dispatcher.UIThread.Post(() =>
         {
             try
             {
-                BlitFrame(bitmap, buffer, stride, height);
+                BlitFrame(target, blitBuffer, blitStride, blitHeight);
                 FrameInvalidated?.Invoke();
             }
             finally
@@ -252,19 +333,34 @@ public sealed class NativeVideoPlayer : IDisposable
 
     private async void ReplayOrEnd()
     {
-        if (!_loop || _player.Media is null)
+        // _currentMedia is a managed flag: reading the native MediaPlayer.Media
+        // getter here crashed the process when the surface had just been released
+        // (race with Dispose during chat re-renders).
+        if (_disposed)
+        {
+            Ended?.Invoke();
+            return;
+        }
+        if (!_loop || _lastPath is null)
         {
             PlayStateChanged?.Invoke(false);
             Ended?.Invoke();
             return;
         }
-        // VLC cannot be restarted synchronously from EndReached; a full Stop+Play
-        // cycle after a beat is the only reliable way to replay the same media.
-        await Task.Delay(80);
-        if (_disposed || !_loop || _player.Media is null) return;
-        _player.Stop();
-        _player.Play();
-        PlayStateChanged?.Invoke(true);
+        // VLC cannot be restarted synchronously from EndReached, and a bare
+        // Stop+Play reuses a torn-down pipeline that can fail to rebuild (the
+        // video then just freezes). Reopen the media fully instead — the same
+        // proven path used when switching videos.
+        await Task.Delay(120);
+        if (_disposed || !_loop || _lastPath is null) return;
+        try
+        {
+            Play(_lastPath);
+        }
+        catch
+        {
+            // The player was torn down between the check and the replay; nothing to do.
+        }
     }
 
     public void Dispose()
@@ -276,6 +372,7 @@ public sealed class NativeVideoPlayer : IDisposable
             _player.Stop();
             _player.Dispose();
             _currentMedia?.Dispose();
+            _retiredMedia?.Dispose();
         }
         catch
         {

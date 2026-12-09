@@ -9,7 +9,7 @@
         MinHeight="680"
         WindowStartupLocation="CenterScreen"
         Background="{DynamicResource BgBrush}"
-        FontFamily="Inter, Segoe UI, Arial, sans-serif"
+        FontFamily="avares://GoPing/Assets/Fonts/Inter-Regular.ttf#Inter, Segoe UI, Arial, sans-serif"
         ExtendClientAreaToDecorationsHint="True"
         ExtendClientAreaChromeHints="NoChrome"
         ExtendClientAreaTitleBarHeightHint="40"

@@ -1,4 +1,5 @@
 using System.IO;
+using GoPing.Models;
 
 namespace GoPing.Services;
 
@@ -13,8 +14,9 @@ public sealed class MediaUploadService
         _api = api ?? throw new ArgumentNullException(nameof(api));
     }
 
-    /// <summary>Uploads a file, enforcing the configured byte limit before sending.</summary>
-    public async Task UploadAsync(
+    /// <summary>Uploads a file, enforcing the configured byte limit before sending.
+    /// Returns the message created by the server so callers can render it at once.</summary>
+    public async Task<ChatMessage> UploadAsync(
         string chatId,
         string filePath,
         string kind,
@@ -56,15 +58,16 @@ public sealed class MediaUploadService
                 throw new ApiException("FILE_TOO_LARGE",
                     $"The file is larger than the {maxFileBytes} byte server limit.");
             using var imageStream = new MemoryStream(bytes, writable: false);
-            await _api.UploadMediaAsync(chatId, imageStream, fileName, mime, kind, progress);
-            return;
+            return await _api.UploadMediaAsync(chatId, imageStream, fileName, mime, kind, progress);
         }
 
         // Video compression is a no-op; stream the original instead of allocating
         // up to 500 MB in memory. ApiClient wraps the stream with a progress stream.
+        // FileShare.ReadWrite lets us read files another app holds open with a
+        // write lock (Word/OneDrive keep .docx locked while being edited).
         await using var fileStream = new FileStream(filePath, FileMode.Open, FileAccess.Read,
-            FileShare.Read, 81920, true);
-        await _api.UploadMediaAsync(chatId, fileStream, fileName, mime, kind, progress);
+            FileShare.ReadWrite, 81920, true);
+        return await _api.UploadMediaAsync(chatId, fileStream, fileName, mime, kind, progress);
     }
 
     private static string MimeForExtension(string extension) => extension.ToLowerInvariant() switch

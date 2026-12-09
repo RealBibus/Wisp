@@ -142,6 +142,52 @@ public partial class LoginWindow : Window
         finally { SetBusy(false); }
     }
 
+    private async Task SignInWithTelegramAsync()
+    {
+        if (_busy) return;
+        SetBusy(true, "Opening Telegram…");
+        try
+        {
+            TelegramStart start = await _api.StartTelegramAsync(_cts.Token);
+            if (string.IsNullOrWhiteSpace(start.Link) || string.IsNullOrWhiteSpace(start.State))
+                throw new InvalidOperationException(
+                    "Server returned an invalid Telegram sign-in response.");
+
+            try
+            {
+                Process.Start(new ProcessStartInfo(start.Link) { UseShellExecute = true });
+            }
+            catch (Exception ex)
+            {
+                throw new InvalidOperationException("Could not open Telegram: " + ex.Message, ex);
+            }
+
+            SetStatus("Press START in Telegram. Waiting…", false);
+            while (DateTimeOffset.UtcNow < start.ExpiresAt)
+            {
+                await Task.Delay(1500, _cts.Token);
+                TelegramPoll poll = await _api.PollTelegramAsync(start.State, _cts.Token);
+                if (poll is not null
+                    && string.Equals(poll.Status, "ready", StringComparison.OrdinalIgnoreCase)
+                    && poll.Auth is not null)
+                {
+                    SessionStore.Save(new StoredSession(null, poll.Auth.RefreshToken));
+                    OpenMain(poll.Auth);
+                    return;
+                }
+            }
+            SetStatus("Telegram sign-in timed out. Try again.", true);
+        }
+        catch (OperationCanceledException) { }
+        catch (ApiException ex) { SetStatus(ex.Message, true); }
+        catch (Exception ex)
+        {
+            CallLogger.Error("Telegram sign-in failed", ex);
+            SetStatus(ex.Message, true);
+        }
+        finally { SetBusy(false); }
+    }
+
     private void OpenMain(AuthResult auth)
     {
         _busy = false;
@@ -153,6 +199,7 @@ public partial class LoginWindow : Window
     {
         _busy = busy;
         GithubButton.IsEnabled = !busy;
+        TelegramButton.IsEnabled = !busy;
         SignInButton.IsEnabled = !busy;
         TokenBox.IsEnabled = !busy;
         if (status is not null) SetStatus(status, false);
@@ -170,7 +217,7 @@ public partial class LoginWindow : Window
 
     // Placeholder: Telegram login is not wired to a backend yet.
     private void TelegramButton_Click(object? sender, RoutedEventArgs e)
-        => SetStatus("Telegram login is coming soon.", false);
+        => _ = SignInWithTelegramAsync();
 
     private void ThemeToggleButton_Click(object? sender, RoutedEventArgs e)
     {

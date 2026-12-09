@@ -14,7 +14,7 @@ public static class HostControlService
 
     public static string GopingDir => FindGopingDir() ?? AppContext.BaseDirectory;
     public static string ServerDir => Path.Combine(GopingDir, "server");
-    public static string ApiUrl => Environment.GetEnvironmentVariable("GOPING_API_URL")?.TrimEnd('/') ?? "http://localhost:8080";
+    public static string ApiUrl => Environment.GetEnvironmentVariable("GOPING_API_URL")?.TrimEnd('/') ?? "http://26.68.224.240:8080";
 
     public const string RadminHint =
         "To call over the internet, install Radmin VPN and join the same virtual network " +

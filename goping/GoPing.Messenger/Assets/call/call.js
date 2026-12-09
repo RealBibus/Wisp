@@ -5,6 +5,18 @@
     window.chrome.webview.hostObjects && window.chrome.webview.hostObjects.callBridge;
 
   function fire(name, arg) {
+    // The Avalonia WebView bridge only exposes chrome.webview.postMessage
+    // (same as Assets/voice/recorder.js). hostObjects.callBridge exists in the
+    // legacy WPF host only; without postMessage first, every engine message
+    // (offer/answer/ICE/status) was silently dropped.
+    try {
+      if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
+        window.chrome.webview.postMessage(JSON.stringify({ channel: name, value: arg }));
+        return;
+      }
+    } catch (_) {
+      // Fall through to the legacy bridges below.
+    }
     const b = bridge();
     if (b && typeof b[name] === 'function') {
       try {
@@ -37,6 +49,7 @@
   let offerSent = false;
   let expectingRemoteOffer = false;
   let disconnectTimer = null;
+  let offerWatchdog = null;
   let pendingCandidates = [];
   let muted = false;
   let deafened = false;
@@ -47,6 +60,39 @@
   let externalScreenCtx = null;
   let externalScreenStream = null;
   let externalFramePending = false;
+  let externalFramesDrawn = 0;
+  let externalPixelProbe = 0;
+  // The host cannot render WebView video, so the viewer side pulls frames out
+  // of the page and the native UI draws them.
+  let frameSender = null;
+
+  function startFrameSender() {
+    if (frameSender) return;
+    const grab = document.createElement('canvas');
+    const grabCtx = grab.getContext('2d');
+    let busy = false;
+    // ~60 ticks/s, but `busy` drops ticks while a toDataURL encode is still
+    // running — the effective rate adapts to machine speed instead of
+    // building a backlog.
+    frameSender = setInterval(() => {
+      if (busy || !remoteVideoTrack) return;
+      const video = document.getElementById('remoteVideo');
+      if (!video || !video.videoWidth) return;
+      busy = true;
+      try {
+        const scale = Math.min(1, 1600 / video.videoWidth);
+        grab.width = Math.round(video.videoWidth * scale);
+        grab.height = Math.round(video.videoHeight * scale);
+        grabCtx.drawImage(video, 0, 0, grab.width, grab.height);
+        fire('videoFrame', grab.toDataURL('image/jpeg', 0.7));
+      } catch (_) {}
+      busy = false;
+    }, 16);
+  }
+
+  function stopFrameSender() {
+    if (frameSender) { clearInterval(frameSender); frameSender = null; }
+  }
 
   // Speaking detection
   let audioCtx = null;
@@ -78,6 +124,16 @@
     fire('speaking', JSON.stringify({ local: !!localSpeaking, remote: !!remoteSpeaking }));
   }
 
+  // Diagnostics channel: everything here lands in the host's call.log.
+  function log(message) {
+    fire('log', String(message));
+  }
+
+  function jsError(where, err) {
+    const msg = err && err.message ? err.message : String(err);
+    fire('log', 'JS ERROR at ' + where + ': ' + msg);
+  }
+
   function ensureRemoteAudio() {
     if (!remoteAudio) {
       remoteAudio = new Audio();
@@ -105,7 +161,9 @@
   const audioConstraints = {
     echoCancellation: true,
     noiseSuppression: true,
-    autoGainControl: false,
+    // AGC compensates a low Windows mic level (a common cause of clipped word
+    // tails); Discord and Zoom keep it on by default.
+    autoGainControl: true,
     channelCount: { ideal: 1 },
     sampleRate: { ideal: 48000 }
   };
@@ -125,22 +183,57 @@
     if (play && typeof play.catch === 'function') play.catch(() => {});
   }
 
+  function getUserMediaWithTimeout(constraints, timeoutMs) {
+    // WebView2 occasionally never resolves getUserMedia (mic held by another
+    // engine/app). Without a timeout the whole call stalls at "Connecting…"
+    // forever, so race it and fail fast instead.
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        reject(new Error('getUserMedia timed out after ' + Math.round(timeoutMs / 1000) + 's'));
+      }, timeoutMs);
+      navigator.mediaDevices.getUserMedia(constraints).then(
+        (stream) => {
+          if (settled) { try { stream.getTracks().forEach(t => t.stop()); } catch (_) {} return; }
+          settled = true;
+          clearTimeout(timer);
+          resolve(stream);
+        },
+        (err) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          reject(err);
+        }
+      );
+    });
+  }
+
   async function ensureLocalMedia() {
     if (localStream) return localStream;
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      throw new Error('getUserMedia unavailable');
+      log('mic unavailable: getUserMedia API missing');
+      return null;
     }
     try {
-      localStream = await navigator.mediaDevices.getUserMedia({
+      localStream = await getUserMediaWithTimeout({
         audio: audioConstraints,
         video: { width: { ideal: 640 }, height: { ideal: 360 }, frameRate: { ideal: 30 } }
-      });
+      }, 8000);
     } catch (videoError) {
-      // A missing/denied camera must not break voice calls.
-      localStream = await navigator.mediaDevices.getUserMedia({
-        audio: audioConstraints,
-        video: false
-      });
+      // A missing/denied/hung camera must not break voice calls.
+      try {
+        localStream = await getUserMediaWithTimeout({ audio: audioConstraints, video: false }, 8000);
+      } catch (audioError) {
+        // Last resort: continue without local media so the call still connects;
+        // the user sees why there is no sound instead of an eternal "Connecting…".
+        const reason = audioError && audioError.message ? audioError.message : String(audioError);
+        log('mic unavailable: ' + reason);
+        status('Mic unavailable');
+        return null;
+      }
     }
     attachSelfView();
     attachLocalAnalyser();
@@ -360,7 +453,13 @@
         if (video) {
           video.srcObject = stream;
           const p = video.play();
-          if (p && typeof p.catch === 'function') p.catch(() => {});
+          if (p && typeof p.catch === 'function') p.catch((err) => log('remote video play failed: ' + (err && err.message ? err.message : err)));
+          setTimeout(() => {
+            log('remote video check: playing=' + !video.paused + ' w=' + video.videoWidth + ' readyState=' + video.readyState +
+                ' track=' + track.readyState + ' selfOnly=' + document.body.classList.contains('self-only') +
+                ' wrap=' + (wrap ? wrap.style.display : 'null') + ' hidden=' + document.hidden);
+          }, 2000);
+          startFrameSender();
         }
         if (wrap) wrap.style.display = 'flex';
         showVideoControls(true);
@@ -369,8 +468,9 @@
         const clearRemoteVideo = () => {
           if (remoteVideoTrack !== track) return;
           remoteVideoTrack = null;
+          stopFrameSender();
           if (video) { try { video.pause(); video.srcObject = null; video.load(); } catch (_) {} }
-          if (wrap) wrap.style.display = 'none';
+          if (wrap) { wrap.style.display = 'none'; wrap.style.outline = ''; }
           showVideoControls(false);
           fire('video', false);
           fire('status', 'Connected');
@@ -400,8 +500,12 @@
       try {
         await pc.setLocalDescription();
         emit(kind, pc.localDescription.toJSON());
-        if (kind === 'offer') offerSent = true;
-      } catch (_) {
+        if (kind === 'offer') {
+          offerSent = true;
+          clearOfferWatchdog();
+        }
+      } catch (err) {
+        jsError('negotiationneeded', err);
         status('Signal error');
       } finally {
         makingOffer = false;
@@ -443,6 +547,29 @@
     if (disconnectTimer !== null) {
       clearTimeout(disconnectTimer);
       disconnectTimer = null;
+    }
+  }
+
+  // Safety net for the eternal "Connecting…" bug: if the initial offer was
+  // never produced (e.g. onnegotiationneeded lost), force one after 12s.
+  function scheduleOfferWatchdog() {
+    clearOfferWatchdog();
+    offerWatchdog = setTimeout(() => {
+      offerWatchdog = null;
+      if (offerSent || !pc || pc.signalingState === 'closed') return;
+      log('watchdog: no offer after 12s, forcing one');
+      makingOffer = true;
+      pc.setLocalDescription().then(() => {
+        emit('offer', pc.localDescription.toJSON());
+        offerSent = true;
+      }).catch((err) => jsError('offer watchdog', err)).finally(() => { makingOffer = false; });
+    }, 12000);
+  }
+
+  function clearOfferWatchdog() {
+    if (offerWatchdog !== null) {
+      clearTimeout(offerWatchdog);
+      offerWatchdog = null;
     }
   }
 
@@ -549,8 +676,10 @@
     const cancelBtn = document.getElementById('shareCancelBtn');
     if (startBtn) startBtn.addEventListener('click', async () => {
       showSharePrompt(false);
-      try { await window.gopingCall.startScreenShare(); }
-      catch (e) { fire('screenState', JSON.stringify({ sharing: false, error: e && e.message ? e.message : String(e) })); }
+      // WebView2 has no getDisplayMedia picker UI, so the browser-based
+      // share always fails here. Route to the host's native picker
+      // (monitors/windows list) which captures frames externally.
+      fire('screen-request', {});
     });
     if (cancelBtn) cancelBtn.addEventListener('click', () => {
       showSharePrompt(false);
@@ -604,6 +733,41 @@
   }
   window.addEventListener('message', (ev) => receiveHostMessage(ev.data));
 
+  // Full engine reset: a previous call may have left a live pc/mic track
+  // (its stop() can silently fail), and addTrack on the stale pc then throws
+  // "A sender already exists for the track", killing the new call forever.
+  function hardReset() {
+    clearOfferWatchdog();
+    clearReconnectTimer();
+    stopFrameSender();
+    try { if (pc) pc.close(); } catch (_) {}
+    pc = null;
+    screenSender = null;
+    if (screenStream) { try { screenStream.getTracks().forEach(t => t.stop()); } catch (_) {} }
+    screenStream = null;
+    if (externalScreenStream) { try { externalScreenStream.getTracks().forEach(t => t.stop()); } catch (_) {} }
+    externalScreenStream = null;
+    externalScreenCanvas = null;
+    externalScreenCtx = null;
+    externalFramePending = false;
+    if (localStream) { try { localStream.getTracks().forEach(t => t.stop()); } catch (_) {} }
+    localStream = null;
+    attachSelfView();
+    remoteVideoTrack = null;
+    const wrap = document.getElementById('wrap');
+    const rv = document.getElementById('remoteVideo');
+    if (rv) try { rv.srcObject = null; } catch (_) {}
+    if (wrap) { wrap.style.display = 'none'; wrap.style.outline = ''; }
+    showVideoControls(false);
+    fire('video', false);
+    pendingCandidates = [];
+    offerSent = false;
+    expectingRemoteOffer = false;
+    makingOffer = false;
+    ignoreOffer = false;
+    isSettingRemoteAnswerPending = false;
+  }
+
   window.gopingCall = {
     prepare(politeFlag, iceConfigJson) {
       polite = !!politeFlag;
@@ -614,33 +778,62 @@
     },
 
     async startOutgoing() {
-      expectingRemoteOffer = false;
-      offerSent = false;
-      await ensureLocalMedia();
-      const ctx = ensureAudioContext();
-      if (ctx && ctx.state === 'suspended') { try { await ctx.resume(); } catch (_) {} }
-      const connection = createPc();
-      if (localStream) {
-        localStream.getAudioTracks().forEach(t => connection.addTrack(t, localStream));
+      try {
+        hardReset();
+        expectingRemoteOffer = false;
+        offerSent = false;
+        await ensureLocalMedia();
+        log('outgoing: mic ' + (localStream ? 'ok' : 'unavailable'));
+        const ctx = ensureAudioContext();
+        if (ctx && ctx.state === 'suspended') { try { await ctx.resume(); } catch (_) {} }
+        const connection = createPc();
+        if (localStream) {
+          localStream.getAudioTracks().forEach(t => connection.addTrack(t, localStream));
+        }
+        startSpeakingMonitor();
+        startStatsMonitor();
+        // The drained offer may have connected this pc already (startIncoming/
+        // startOutgoing finish after buffered signals are forwarded) — never
+        // downgrade a live "Connected" back to "Connecting…".
+        if (connection.connectionState === 'connected' || connection.iceConnectionState === 'connected' || connection.iceConnectionState === 'completed') {
+          markConnected();
+        } else if (expectingRemoteOffer) {
+          status('Connecting…');
+        } else {
+          status('Calling…');
+        }
+        scheduleOfferWatchdog();
+      } catch (err) {
+        jsError('startOutgoing', err);
+        status('Signal error');
       }
-      startSpeakingMonitor();
-      startStatsMonitor();
-      status('Calling…');
     },
 
     async startIncoming() {
-      expectingRemoteOffer = true;
-      offerSent = false;
-      await ensureLocalMedia();
-      const ctx = ensureAudioContext();
-      if (ctx && ctx.state === 'suspended') { try { await ctx.resume(); } catch (_) {} }
-      const connection = createPc();
-      if (localStream) {
-        localStream.getAudioTracks().forEach(t => connection.addTrack(t, localStream));
+      try {
+        hardReset();
+        expectingRemoteOffer = true;
+        offerSent = false;
+        await ensureLocalMedia();
+        log('incoming: mic ' + (localStream ? 'ok' : 'unavailable'));
+        const ctx = ensureAudioContext();
+        if (ctx && ctx.state === 'suspended') { try { await ctx.resume(); } catch (_) {} }
+        const connection = createPc();
+        if (localStream) {
+          localStream.getAudioTracks().forEach(t => connection.addTrack(t, localStream));
+        }
+        startSpeakingMonitor();
+        startStatsMonitor();
+        // See startOutgoing: buffered offer may already have connected the pc.
+        if (connection.connectionState === 'connected' || connection.iceConnectionState === 'connected' || connection.iceConnectionState === 'completed') {
+          markConnected();
+        } else {
+          status('Connecting…');
+        }
+      } catch (err) {
+        jsError('startIncoming', err);
+        status('Signal error');
       }
-      startSpeakingMonitor();
-      startStatsMonitor();
-      status('Connecting…');
     },
 
     handleSignal(json) {
@@ -773,13 +966,25 @@
         if (video) {
           video.srcObject = externalScreenStream;
           const p = video.play();
-          if (p && typeof p.catch === 'function') p.catch(() => {});
+          if (p && typeof p.catch === 'function') p.catch((err) => log('local share preview play failed: ' + (err && err.message ? err.message : err)));
+          setTimeout(() => {
+            log('local preview check: playing=' + !video.paused + ' w=' + video.videoWidth + ' readyState=' + video.readyState +
+                ' selfOnly=' + document.body.classList.contains('self-only') +
+                ' wrap=' + (wrap ? wrap.style.display : 'null') + ' hidden=' + document.hidden);
+          }, 2000);
         }
         if (wrap) wrap.style.display = 'flex';
         showVideoControls(true);
         fire('video', true);
 
+        // Render probe: a red outline proves the WebView visual itself is
+        // composited on screen; if it is not visible, the host render is broken.
+        try { if (wrap) wrap.style.outline = '10px solid #e02020'; } catch (_) {}
+        externalPixelProbe = 0;
+
         fire('screenState', JSON.stringify({ sharing: true }));
+        externalFramesDrawn = 0;
+        log('screen share engine started ' + w + 'x' + h + '@' + targetFps);
         if (remoteVideoTrack) status('Screen sharing');
         else status('Sharing your screen');
         return true;
@@ -803,10 +1008,23 @@
               externalScreenCanvas.height = img.height;
             }
             externalScreenCtx.drawImage(img, 0, 0);
-          } catch (_) {}
+          } catch (err) { jsError('pushScreenFrame draw', err); }
           externalFramePending = false;
+          externalFramesDrawn++;
+          if (externalFramesDrawn === 1 || externalFramesDrawn % 60 === 0) {
+            // Also sample the canvas center pixel: proves whether the drawn
+            // JPEGs actually carry picture data (vs a black canvas).
+            let px = '';
+            try {
+              const probe = externalScreenCtx.getImageData(
+                Math.floor(externalScreenCanvas.width / 2),
+                Math.floor(externalScreenCanvas.height / 2), 1, 1).data;
+              px = ' centerPx=' + probe[0] + ',' + probe[1] + ',' + probe[2];
+            } catch (_) {}
+            log('screen frames drawn: ' + externalFramesDrawn + ' (' + img.naturalWidth + 'x' + img.naturalHeight + ')' + px);
+          }
         };
-        img.onerror = () => { externalFramePending = false; };
+        img.onerror = () => { externalFramePending = false; log('screen frame decode failed'); };
         img.src = dataUrl;
         return true;
       } catch (_) { externalFramePending = false; return false; }
@@ -816,6 +1034,7 @@
       clearReconnectTimer();
       stopSpeakingMonitor();
       stopStatsMonitor();
+      stopFrameSender();
       showSharePrompt(false);
       try { if (pc) pc.close(); } catch (_) {}
       pc = null;
@@ -855,6 +1074,7 @@
       }
       pendingCandidates = [];
       offerSent = false;
+      clearOfferWatchdog();
       expectingRemoteOffer = false;
       muted = false;
       deafened = false;
@@ -865,4 +1085,13 @@
       return !!(pc && pc.signalingState !== 'closed');
     }
   };
+
+  // Uncaught engine errors must never be silent again — they used to leave
+  // both peers stuck on "Connecting…" with no trace in the logs.
+  window.addEventListener('error', (ev) => {
+    jsError('window', ev.error || ev.message || 'unknown error');
+  });
+  window.addEventListener('unhandledrejection', (ev) => {
+    jsError('promise', ev.reason || 'unhandled rejection');
+  });
 })();

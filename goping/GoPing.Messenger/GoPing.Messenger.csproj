@@ -6,12 +6,16 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- Server GC: the video path allocates 44-200KB keyframes at up to 30fps;
+         workstation Gen2 GC pauses were blocking the UI thread for ~1s. -->
+    <ServerGarbageCollection>true</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
     <AssemblyName>GoPing</AssemblyName>
     <RootNamespace>GoPing</RootNamespace>
     <Product>GoPing</Product>
-    <Version>1.0.3</Version>
-    <FileVersion>1.0.3.0</FileVersion>
-    <AssemblyVersion>1.0.3.0</AssemblyVersion>
+    <Version>1.2.0</Version>
+    <FileVersion>1.2.0.0</FileVersion>
+    <AssemblyVersion>1.2.0.0</AssemblyVersion>
     <Company>GoPing</Company>
     <Authors>GoPing</Authors>
     <Description>GoPing - a local messenger for you and your friends, with login via GitHub or a server token!</Description>
@@ -32,7 +36,10 @@
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3537.50"
                       ExcludeAssets="all" GeneratePathProperty="true" />
     <PackageReference Include="SIPSorcery" Version="10.0.17" />
+    <PackageReference Include="SIPSorceryMedia.Encoders" Version="10.0.4" />
+    <PackageReference Include="FFmpeg.AutoGen" Version="8.1.0" />
     <PackageReference Include="SkiaSharp" Version="2.88.9" />
+    <PackageReference Include="Vortice.Direct3D11" Version="3.6.2" />
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="9.0.0" />
     <PackageReference Include="System.Drawing.Common" Version="9.0.0" />
   </ItemGroup>
@@ -67,6 +74,22 @@
 
   <ItemGroup>
     <Compile Remove="emojiP\**" />
+  </ItemGroup>
+
+  <!-- Bundled Inter fonts (SIL OFL 1.1, rsms/inter 4.1): same static faces
+       the web client serves, so both apps render identical text. -->
+  <ItemGroup>
+    <AvaloniaResource Include="Assets\Fonts\**\*" />
+    <AvaloniaResource Include="Assets\hero\**\*" />
+  </ItemGroup>
+
+  <!-- Bundled FFmpeg shared libraries (LGPL, from FFmpeg-Builds n8.0.1 win64
+       lgpl-shared) used by H264Codec for hardware H264 encode/decode. -->
+  <ItemGroup>
+    <None Include="lib\ffmpeg\*.dll">
+      <Link>%(Filename)%(Extension)</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
   </ItemGroup>
 
 </Project>

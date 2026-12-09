@@ -1,6 +1,6 @@
 import type { WsEvent } from './types';
 
-export type CallPhase = 'idle' | 'incoming' | 'outgoing' | 'connecting' | 'active';
+export type CallPhase = 'idle' | 'incoming' | 'outgoing' | 'connecting' | 'active' | 'ended';
 
 export interface CallStats {
   rttMs?: number;
@@ -13,6 +13,7 @@ export interface CallStats {
 export interface ScreenShareOptions {
   quality: string;
   fps: number;
+  showCursor?: boolean;
 }
 
 export interface CallState {
@@ -61,9 +62,17 @@ export class CallManager {
   private pc: RTCPeerConnection | null = null;
   private statsTimer: number | null = null;
   private statsHistory: Array<{ jitter: number; rtt?: number }> = [];
+  private ringTimer: number | null = null;
+  /** Отложенный возврат в idle после фазы ended — даём дочитать ошибку. */
+  private endedTimer: number | null = null;
   private pcPromise: Promise<RTCPeerConnection> | null = null;
   private localStream: MediaStream | null = null;
   private displayStream: MediaStream | null = null;
+
+  /** The live screen-share stream for the local preview chip. */
+  get screenStream(): MediaStream | null {
+    return this.displayStream;
+  }
   private cameraTrack: MediaStreamTrack | null = null;
   private acceptSent = false;
   private pendingIce: RTCIceCandidateInit[] = [];
@@ -232,7 +241,9 @@ export class CallManager {
   }
 
   async startOutgoing(chatId: string, peerId: string, withVideo: boolean): Promise<void> {
-    if (this.state.phase !== 'idle') return;
+    if (this.state.phase !== 'idle' && this.state.phase !== 'ended') return;
+    this.clearScheduledIdle();
+    if (this.state.phase === 'ended') this.cleanup();
     const callId = newCallId();
     this.acceptSent = false;
     this.pendingIce = [];
@@ -245,6 +256,7 @@ export class CallManager {
     // wait on the browser permission prompt; the callee must see the invite
     // immediately (desktop does the same).
     this.send({ type: 'call.invite', chatId, callId, video: withVideo });
+    this.armRingTimer();
     try {
       await this.ensurePeerConnection(withVideo);
     } catch (error) {
@@ -322,17 +334,19 @@ export class CallManager {
     try {
       let constraints: DisplayMediaStreamOptions = { video: true, audio: false };
       if (options) {
-        const width = options.quality === 'Standard' ? 960
-          : options.quality === 'High' ? 1280
-            : options.quality === 'FullHD' ? 1920 : 1600;
+        const width = options.quality === '720p' ? 1280
+          : options.quality === '1080p' ? 1920
+            : options.quality === '1440p' ? 2560 : 1600;
         const height = Math.round(width * 9 / 16);
-        const fps = Math.max(30, Math.min(60, options.fps || 30));
+        const fps = Math.max(15, Math.min(60, options.fps || 30));
+        const video: MediaTrackConstraints & { cursor?: string } = {
+          frameRate: { ideal: fps },
+          width: { ideal: width },
+          height: { ideal: height },
+          cursor: options.showCursor === false ? 'never' : 'always',
+        };
         constraints = {
-          video: {
-            frameRate: { ideal: fps },
-            width: { ideal: width },
-            height: { ideal: height },
-          },
+          video,
           audio: false,
         };
       }
@@ -365,10 +379,12 @@ export class CallManager {
     const chatId = typeof event.chatId === 'string' ? event.chatId : '';
     switch (event.type) {
       case 'call.invite':
-        if (this.state.phase !== 'idle') {
+        if (this.state.phase !== 'idle' && this.state.phase !== 'ended') {
           this.send({ type: 'call.reject', callId, chatId });
           return;
         }
+        this.clearScheduledIdle();
+        if (this.state.phase === 'ended') this.cleanup();
         this.acceptSent = false;
         this.pendingIce = [];
         this.pendingRemote = null;
@@ -384,6 +400,7 @@ export class CallManager {
         return;
       case 'call.accepted':
         if (callId !== this.state.callId || this.state.phase !== 'outgoing') return;
+        this.disarmRingTimer();
         try {
           const pc = await this.ensurePeerConnection(this.state.withVideo);
           const offer = await pc.createOffer();
@@ -401,6 +418,12 @@ export class CallManager {
         return;
       case 'call.ended':
         if (callId && callId !== this.state.callId) return;
+        if (event.reason === 'no-answer' && (this.state.phase === 'outgoing' || this.state.phase === 'incoming')) {
+          // Сервер снял гудки по таймауту дозвона: держим оверлей с ошибкой.
+          this.publish({ phase: 'ended', error: noAnswerText() });
+          this.scheduleIdle();
+          return;
+        }
         this.cleanup();
         return;
       case 'call.peer-rejoined':
@@ -459,8 +482,48 @@ export class CallManager {
     }
   }
 
+  /** Гудки дольше двух минут — сбрасываем звонок с ошибкой и цитатой. */
+  private armRingTimer(): void {
+    this.disarmRingTimer();
+    this.ringTimer = window.setTimeout(() => {
+      this.ringTimer = null;
+      if (this.state.phase !== 'outgoing') return;
+      this.log('no answer timeout');
+      // Фаза ended держит оверлей с ошибкой; в idle уходим через 8 секунд.
+      this.publish({ phase: 'ended', error: noAnswerText() });
+      const callId = this.state.callId;
+      const chatId = this.state.chatId;
+      if (callId) this.send({ type: 'call.end', callId, chatId, reason: 'no-answer' });
+      this.scheduleIdle();
+    }, 120_000);
+  }
+
+  private disarmRingTimer(): void {
+    if (this.ringTimer !== null) {
+      window.clearTimeout(this.ringTimer);
+      this.ringTimer = null;
+    }
+  }
+
+  private scheduleIdle(): void {
+    if (this.endedTimer !== null) window.clearTimeout(this.endedTimer);
+    this.endedTimer = window.setTimeout(() => {
+      this.endedTimer = null;
+      this.cleanup();
+    }, 8_000);
+  }
+
+  private clearScheduledIdle(): void {
+    if (this.endedTimer !== null) {
+      window.clearTimeout(this.endedTimer);
+      this.endedTimer = null;
+    }
+  }
+
   cleanup(): void {
     this.stopStats();
+    this.disarmRingTimer();
+    this.clearScheduledIdle();
     this.acceptSent = false;
     this.pendingIce = [];
     this.pendingRemote = null;
@@ -483,4 +546,18 @@ export class CallManager {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+const NO_ANSWER_QUOTES = [
+  '“Time and money are largely interchangeable.”\nWinston Churchill',
+  '“Time is the most valuable thing a man can spend.”\nTheophrastus',
+  '“Ordinary people merely think how they shall spend their time; a man of talent tries to use it.”\nArthur Schopenhauer',
+  '“Nothing is a waste of time if you use the experience wisely.”\nAuguste Rodin',
+  '“Patience is bitter, but its fruit is sweet.”\nJean-Jacques Rousseau',
+  '“Silence is one of the great arts of conversation.”\nMarcus Tullius Cicero',
+];
+
+function noAnswerText(): string {
+  const quote = NO_ANSWER_QUOTES[Math.floor(Math.random() * NO_ANSWER_QUOTES.length)];
+  return `Don't waste your money, nobody is picking up.\n${quote}`;
 }

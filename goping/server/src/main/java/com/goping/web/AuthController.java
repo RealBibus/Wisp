@@ -23,11 +23,14 @@ public class AuthController {
 
     private final AuthService auth;
     private final GitHubLoginService github;
+    private final com.goping.telegram.TelegramLoginService telegram;
     private final DtoMapper mapper;
 
-    public AuthController(AuthService auth, GitHubLoginService github, DtoMapper mapper) {
+    public AuthController(AuthService auth, GitHubLoginService github,
+                          com.goping.telegram.TelegramLoginService telegram, DtoMapper mapper) {
         this.auth = auth;
         this.github = github;
+        this.telegram = telegram;
         this.mapper = mapper;
     }
 
@@ -83,6 +86,24 @@ public class AuthController {
         return new ApiDtos.GithubPollResponse("ready", mapper.auth(poll.result()));
     }
 
+    /** Вход через Telegram: приложение открывает deep link на бота. */
+    @GetMapping("/telegram/start")
+    public ApiDtos.TelegramStartResponse telegramStart() {
+        com.goping.telegram.TelegramLoginService.Start start = telegram.start();
+        return new ApiDtos.TelegramStartResponse(start.link(), start.state(), start.expiresAt());
+    }
+
+    /** Клиент опрашивает этот endpoint, пока пользователь не нажал START в Telegram. */
+    @GetMapping("/telegram/poll")
+    public ApiDtos.TelegramPollResponse telegramPoll(@RequestParam String state,
+                                                     HttpServletRequest httpRequest) {
+        com.goping.telegram.TelegramLoginService.Poll poll = telegram.poll(state, meta(httpRequest));
+        if (!poll.ready()) {
+            return new ApiDtos.TelegramPollResponse("pending", null);
+        }
+        return new ApiDtos.TelegramPollResponse("ready", mapper.auth(poll.result()));
+    }
+
     private AuthService.SessionMeta meta(HttpServletRequest request) {
         return new AuthService.SessionMeta(
                 request.getHeader("User-Agent"),
@@ -92,12 +113,8 @@ public class AuthController {
 
     private String page(boolean success, String message) {
         String safe = HtmlUtils.htmlEscape(message == null ? "" : message);
-        String color = success ? "#23A55A" : "#F23F43";
-        String title = success ? "Готово" : "Не удалось войти";
-        String label = success ? "Вход подтверждён" : "Ошибка входа";
-        String icon = success
-                ? "<svg viewBox='0 0 24 24' aria-hidden='true'><path d='M20 6 9 17l-5-5'/></svg>"
-                : "<svg viewBox='0 0 24 24' aria-hidden='true'><path d='M12 8v5M12 17h.01M10.3 3.9 2.6 17.2A2 2 0 0 0 4.3 20h15.4a2 2 0 0 0 1.7-2.8L13.7 3.9a2 2 0 0 0-3.4 0Z'/></svg>";
+        String accent = success ? "#2DBE60" : "#E5484D";
+        String title = success ? "Вход выполнен" : "Вход не удался";
 
         return """
                 <!doctype html>
@@ -105,54 +122,43 @@ public class AuthController {
                 <head>
                   <meta charset="utf-8">
                   <meta name="viewport" content="width=device-width,initial-scale=1">
-                  <meta name="color-scheme" content="dark light">
-                  <title>GoPing — GitHub</title>
+                  <meta name="color-scheme" content="dark">
+                  <title>GoPing</title>
                   <style>
                     *{box-sizing:border-box}
-                    body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;
-                         background:radial-gradient(circle at 50% 0%,#202127 0%,#111214 58%,#0C0C0E 100%);
-                         color:#F2F3F5;font:15px/1.55 "Segoe UI",system-ui,-apple-system,sans-serif}
-                    main{width:min(440px,100%);padding:36px 34px 30px;text-align:center;
-                         background:#1E1F22;border:1px solid #3A3C42;border-radius:18px;
-                         box-shadow:0 24px 64px rgba(0,0,0,.45)}
-                    .logo{width:52px;height:52px;display:grid;place-items:center;margin:0 auto 22px;
-                          border-radius:16px;background:linear-gradient(135deg,#5865F2,#8B5CF6);
-                          color:#fff;font-size:24px;font-weight:800;letter-spacing:-.04em}
-                    .kicker{display:inline-flex;align-items:center;gap:7px;padding:5px 11px;
-                            border:1px solid #3A3C42;border-radius:999px;background:#2B2D31;
-                            color:#B5BAC1;font-size:11px;font-weight:600;letter-spacing:.04em;text-transform:uppercase}
-                    .kicker i{width:7px;height:7px;border-radius:50%;background:{COLOR}}
-                    .icon{width:64px;height:64px;display:grid;place-items:center;margin:20px auto 14px;
-                          border-radius:50%;background:{COLOR};color:#fff}
-                    .icon svg{width:32px;height:32px;fill:none;stroke:currentColor;stroke-width:2.4;
-                              stroke-linecap:round;stroke-linejoin:round}
-                    h1{margin:0;font-size:24px;font-weight:650;letter-spacing:-.02em}
-                    p{margin:10px 0 0;color:#B5BAC1}
-                    .hint{margin-top:20px;padding-top:18px;border-top:1px solid #3A3C42;
-                          color:#949BA4;font-size:12px}
-                    button{height:38px;margin-top:22px;padding:0 18px;border:1px solid #3A3C42;
-                           border-radius:10px;background:#2B2D31;color:#F2F3F5;
-                           font:600 13px "Segoe UI",system-ui,sans-serif;cursor:pointer}
-                    button:hover{background:#3A3C42}
+                    html,body{height:100%}
+                    body{margin:0;display:grid;place-items:center;background:#0E0F11;color:#ECEDEE;
+                         font:15px/1.6 "Segoe UI",system-ui,-apple-system,sans-serif;
+                         -webkit-font-smoothing:antialiased}
+                    .wrap{width:min(400px,calc(100% - 48px));text-align:center}
+                    .mark{display:inline-grid;place-items:center;width:64px;height:64px;border-radius:20px;
+                          background:#17181B;border:1px solid #26282C;margin-bottom:22px;position:relative}
+                    .mark span{font-size:26px;font-weight:800;letter-spacing:-.05em;color:#ECEDEE}
+                    .mark::after{content:"";position:absolute;right:-2px;bottom:-2px;width:16px;height:16px;
+                                 border-radius:50%;background:{ACCENT};border:3px solid #0E0F11}
+                    h1{margin:0 0 6px;font-size:21px;font-weight:650;letter-spacing:-.01em}
+                    p{margin:0;color:#9BA0A6;font-size:14px}
+                    .back{display:inline-block;margin-top:28px;padding:9px 20px;border-radius:10px;
+                          border:1px solid #26282C;background:#17181B;color:#ECEDEE;
+                          font-size:13px;font-weight:600;cursor:pointer;
+                          transition:background .15s ease,border-color .15s ease}
+                    .back:hover{background:#1F2125;border-color:#33363C}
+                    .foot{margin-top:36px;font-size:11.5px;letter-spacing:.02em;color:#565A60}
                   </style>
                 </head>
                 <body>
-                  <main>
-                    <div class="logo">G</div>
-                    <div class="kicker"><i></i>{LABEL}</div>
-                    <div class="icon">{ICON}</div>
+                  <div class="wrap">
+                    <div class="mark"><span>G</span></div>
                     <h1>{TITLE}</h1>
                     <p>{MESSAGE}</p>
-                    <div class="hint">GoPing · локальный мессенджер для вас и ваших друзей</div>
-                    <button type="button" onclick="window.close()">Закрыть это окно</button>
-                  </main>
+                    <button class="back" type="button" onclick="window.close()">Вернуться в GoPing</button>
+                    <div class="foot">GoPing · мессенджер для звонков и чатов</div>
+                  </div>
                 </body>
                 </html>
                 """
-                        .replace("{COLOR}", color)
-                        .replace("{LABEL}", label)
-                        .replace("{ICON}", icon)
-                        .replace("{TITLE}", title)
-                        .replace("{MESSAGE}", safe);
+                .replace("{ACCENT}", accent)
+                .replace("{TITLE}", title)
+                .replace("{MESSAGE}", safe);
     }
 }

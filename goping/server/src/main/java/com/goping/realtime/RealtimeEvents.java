@@ -9,6 +9,7 @@ import com.goping.web.dto.ApiDtos;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Component;
 
+import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -21,17 +22,57 @@ public class RealtimeEvents {
     private final ChatService chatService;
     private final DtoMapper mapper;
     private final LiveLimits limits;
+    private final com.goping.service.PresenceService presence;
 
     public RealtimeEvents(RealtimeHub hub,
                           ChatRepository chats,
                           @Lazy ChatService chatService,
                           DtoMapper mapper,
-                          LiveLimits limits) {
+                          LiveLimits limits,
+                          com.goping.service.PresenceService presence) {
         this.hub = hub;
         this.chats = chats;
         this.chatService = chatService;
         this.mapper = mapper;
         this.limits = limits;
+        this.presence = presence;
+    }
+
+    /** Статус пользователя изменился (вручную или истёк таймер) — шлём всем пирам. */
+    public void presenceChanged(UUID userId) {
+        Map<String, Object> event = new LinkedHashMap<>();
+        event.put("type", "presence");
+        event.put("userId", userId.toString());
+        event.put("online", presence.isOnline(userId));
+        event.put("status", presence.effectiveStatus(userId));
+        Instant lastSeen = presence.lastSeenAt(userId);
+        if (lastSeen != null) {
+            event.put("lastSeenAt", lastSeen.toString());
+        }
+        Instant until = presence.manualStatusUntil(userId);
+        if (until != null) {
+            event.put("statusUntil", until.toString());
+        }
+        for (UUID peer : chatService.listPeerIds(userId)) {
+            // Невидимка не видит чужих статусов: ему всё приходит как офлайн,
+            // но с честным временем последнего посещения.
+            if (presence.hidesPresence(peer)) {
+                Map<String, Object> hidden = new LinkedHashMap<>();
+                hidden.put("type", "presence");
+                hidden.put("userId", userId.toString());
+                hidden.put("online", false);
+                hidden.put("status", "offline");
+                Instant peerLastSeen = presence.lastSeenFor(peer, userId);
+                if (peerLastSeen != null) {
+                    hidden.put("lastSeenAt", peerLastSeen.toString());
+                }
+                hub.sendToUser(peer, hidden);
+            } else {
+                hub.sendToUser(peer, event);
+            }
+        }
+        // И самому источнику — его клиент перечитывает список по этому сигналу.
+        hub.sendToUser(userId, event);
     }
 
     public void messageCreated(UUID chatId, ApiDtos.MessageDto message) {
@@ -83,15 +124,43 @@ public class RealtimeEvents {
         }
     }
 
+    /** Расшифровка голосового готова/исправлена — оба клиента показывают текст. */
+    public void messageTranscript(UUID chatId, UUID messageId, String text) {
+        Map<String, Object> event = new LinkedHashMap<>();
+        event.put("type", "message.transcript");
+        event.put("chatId", chatId.toString());
+        event.put("messageId", messageId.toString());
+        event.put("text", text);
+        hub.sendToChat(chatId, event);
+    }
+
     public void chatCreated(UUID chatId) {
         pushChatUpdated(chatId);
     }
 
+    /** Чат удалён целиком: предупреждаем участников до того, как данные пропадут. */
+    public void chatDeleted(UUID chatId) {
+        for (UUID memberId : chats.listMemberIds(chatId)) {
+            Map<String, Object> event = new LinkedHashMap<>();
+            event.put("type", "chat.deleted");
+            event.put("chatId", chatId.toString());
+            hub.sendToUser(memberId, event);
+        }
+    }
+
     public void typing(UUID chatId, UUID userId) {
+        typing(chatId, userId, false);
+    }
+
+    /** stopped=true сообщает получателям скрыть индикатор сразу, без таймаута. */
+    public void typing(UUID chatId, UUID userId, boolean stopped) {
         Map<String, Object> event = new LinkedHashMap<>();
         event.put("type", "typing");
         event.put("chatId", chatId.toString());
         event.put("userId", userId.toString());
+        if (stopped) {
+            event.put("stopped", true);
+        }
         hub.sendToChatExcept(chatId, userId, event);
     }
 

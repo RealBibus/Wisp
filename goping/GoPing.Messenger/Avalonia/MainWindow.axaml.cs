@@ -6,6 +6,7 @@ using System.Text.Json;
 using Avalonia;
 using Avalonia.Animation;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
@@ -16,6 +17,7 @@ using Avalonia.Platform;
 using Avalonia.Platform.Storage;
 using Avalonia.Styling;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using GoPing.Models;
 using GoPing.Services;
 
@@ -23,6 +25,17 @@ namespace GoPing.Avalonia;
 
 public partial class MainWindow : Window
 {
+    /// <summary>Right-click on the own screen-share preview chip opens the
+    /// share settings popup; a plain left click does nothing.</summary>
+    private void ShareChip_PointerReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (e.InitialPressMouseButton == MouseButton.Right && DataContext is MainViewModel vm)
+        {
+            vm.OpenShareSettings();
+            e.Handled = true;
+        }
+    }
+
     private readonly ApiClient _api;
     private readonly RealtimeClient _realtime;
     private readonly CallService _calls;
@@ -40,9 +53,70 @@ public partial class MainWindow : Window
     private bool _scrollToEndLayoutSettled;
     private int _scrollToEndAttempts;
     private bool _applyingPendingScroll;
+    private bool _scrollToMessageEasing;
+    private double _scrollToMessageTargetOffset;
+    private TimeSpan _scrollToMessageLastFrame;
+
+    /// <summary>Eases the message list to a target offset (pinned-bar jump),
+    /// same feel as the web client's smooth scrollIntoView. Driven by animation
+    /// frames, so it runs at the monitor's refresh rate, not on a fixed timer.</summary>
+    private void StartScrollToMessageEase(double targetOffset)
+    {
+        CancelScrollToMessageEase();
+        _scrollToMessageTargetOffset = targetOffset;
+        _scrollToMessageEasing = true;
+        _scrollToMessageLastFrame = TimeSpan.Zero;
+        RequestAnimationFrame(ScrollToMessageEaseFrame);
+    }
+
+    private void ScrollToMessageEaseFrame(TimeSpan time)
+    {
+        if (!_scrollToMessageEasing || MessagesScroll is not { } scroll)
+        {
+            CancelScrollToMessageEase();
+            return;
+        }
+
+        // First frame has no previous timestamp; clamp long hitches (drag, stall).
+        double dt = _scrollToMessageLastFrame == TimeSpan.Zero
+            ? 1.0 / 60
+            : (time - _scrollToMessageLastFrame).TotalSeconds;
+        _scrollToMessageLastFrame = time;
+        if (dt > 0.25) dt = 0.25;
+
+        double maxOffset = Math.Max(0, scroll.Extent.Height - scroll.Viewport.Height);
+        double target = Math.Clamp(_scrollToMessageTargetOffset, 0, maxOffset);
+        double remaining = target - scroll.Offset.Y;
+
+        // ~2s overall cap, same spirit as the old 120-tick cap.
+        if (Math.Abs(remaining) <= 0.5 || time.TotalSeconds > 2)
+        {
+            if (Math.Abs(remaining) > 0.5)
+                scroll.Offset = new Vector(scroll.Offset.X, target);
+            CancelScrollToMessageEase();
+            return;
+        }
+
+        // Frame-rate independent exponential ease-out (0.22 per 1/60s frame ≈ 14/s).
+        // No constant floor near the target: a forced step overshoots and jitters.
+        double step = remaining * (1 - Math.Exp(-14 * dt));
+        scroll.Offset = new Vector(scroll.Offset.X, scroll.Offset.Y + step);
+        RequestAnimationFrame(ScrollToMessageEaseFrame);
+    }
+
+    private void CancelScrollToMessageEase()
+    {
+        if (_scrollToMessageEasing)
+        {
+            _scrollToMessageEasing = false;
+            _applyingPendingScroll = false;
+        }
+    }
     private object? _pendingScrollTarget;
     private double? _pendingScrollOffset;
     private bool _stickToBottom = true;
+    private bool _animatingScrollToEnd;
+    private TimeSpan _scrollToEndLastFrame;
     private bool _resizingSidebar;
     private double _sidebarStartWidth;
     private double _sidebarResizeStartX;
@@ -55,7 +129,19 @@ public partial class MainWindow : Window
         CacheService.ApplyPendingClear();
         _ = MediaImageService.DownloadsDirectory;
 
+        AppLog.Info("Main window: building UI…");
         InitializeComponent();
+        AppLog.Info("Main window: UI built.");
+
+        // Right-click on a chat row must open the context menu WITHOUT selecting
+        // the chat: swallow the right-button press before ListBox selection sees it.
+        ChatList.AddHandler(PointerPressedEvent, ChatList_PointerPressed,
+            RoutingStrategies.Tunnel, handledEventsToo: true);
+
+        // Background refreshes reorder the list; while the cursor is over it the
+        // reorder is deferred so rows cannot jump out from under a click.
+        ChatList.PointerEntered += (_, _) => { if (DataContext is MainViewModel vm) vm.ChatListPointerOverChanged(true); };
+        ChatList.PointerExited += (_, _) => { if (DataContext is MainViewModel vm) vm.ChatListPointerOverChanged(false); };
 
         // Button marks pointer events as handled, so attach on the tunnel route with
         // handledEventsToo to keep hold-to-record reliable on every platform.
@@ -64,10 +150,47 @@ public partial class MainWindow : Window
         VoiceMic.AddHandler(PointerReleasedEvent, VoiceMic_PointerReleased,
             RoutingStrategies.Tunnel, handledEventsToo: true);
 
+        // The composer TextBox has AcceptsReturn=True: its class handler marks Enter
+        // handled before the XAML instance handler can run, so the send-on-Enter
+        // handler must be attached with handledEventsToo.
+        MessageBox.AddHandler(KeyDownEvent, MessageBox_KeyDown,
+            RoutingStrategies.Bubble, handledEventsToo: true);
+
+        // The chat list scrollbar is a standalone control next to the list (its drag
+        // hitbox is exactly the visible strip), so it is synced with the list's inner
+        // ScrollViewer by hand.
+        ChatList.TemplateApplied += OnChatListTemplateApplied;
+
+        // Right-click on the peer card in a call opens the participant volume popup.
+        CallPeerCard.PointerPressed += CallPeerCard_PointerPressed;
+
+        // The scrollbar strip doubles as the sidebar resize handle: the thin zone
+        // right of the bar resizes the panel when dragged horizontally, while the
+        // bar itself is a pure scroll slider (thumb drag only).
+        ChatScrollBarStrip.PointerPressed += SidebarSplitter_PointerPressed;
+        ChatScrollBarStrip.PointerMoved += SidebarSplitter_PointerMoved;
+        ChatScrollBarStrip.PointerReleased += SidebarSplitter_PointerReleased;
+
+        AppLog.Info($"Main window: creating view model… (tid={Environment.CurrentManagedThreadId})");
         DataContext = new MainViewModel(this, _api, user);
+        AppLog.Info("Main window: view model created.");
+        Dispatcher.UIThread.Post(() => AppLog.Info("Main window: dispatcher responsive after DataContext."),
+            DispatcherPriority.Loaded);
         ViewModel.CallWebViewFactory = CreateCallWebView;
         ViewModel.VoiceRecorderWebViewFactory = CreateVoiceRecorderWebView;
         ViewModel.ScreenSourceProvider = EnumerateScreenSources;
+        // Looping inline previews pause when the window loses focus (gaming etc.).
+        Activated += (_, _) => ViewModel.IsWindowActive = true;
+        Deactivated += (_, _) => ViewModel.IsWindowActive = false;
+        // Цикл кадров (параллакс) останавливается, когда окно скрыто полностью
+        // (свёрнуто/в трей), и запускается заново, когда окно снова видно.
+        PropertyChanged += (_, args) =>
+        {
+            if (args.Property == WindowStateProperty || args.Property == IsVisibleProperty)
+            {
+                if (IsVisible && WindowState != WindowState.Minimized) StartParallaxLoop();
+            }
+        };
         ViewModel.PropertyChanged += (_, args) =>
         {
             if (args.PropertyName == nameof(MainViewModel.ChatBackgroundBrush)
@@ -78,6 +201,16 @@ public partial class MainWindow : Window
             else if (args.PropertyName == nameof(MainViewModel.IsMessageMenuOpen))
             {
                 if (ViewModel.IsMessageMenuOpen) PlayMessageMenuOpenAnimation();
+            }
+            else if (args.PropertyName == nameof(MainViewModel.IsSearchActive))
+            {
+                UpdateSidebarHeaders();
+            }
+            else if (args.PropertyName == nameof(MainViewModel.SelectedChat))
+            {
+                // Picking anything from the search results (chat row or global person)
+                // ends the temporary expansion and restores the compact strip.
+                OnChatOpenedFromCompactSearch();
             }
             else if (args.PropertyName == nameof(MainViewModel.IsMediaPreviewOpen)
                      && !ViewModel.IsMediaPreviewOpen)
@@ -101,12 +234,14 @@ public partial class MainWindow : Window
             callId => _realtime.DropPendingSignals(callId));
 
         ViewModel.Attach(_realtime, _calls);
+        AppLog.Info("Main window: services attached.");
 
         _refreshTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(15) };
         _refreshTimer.Tick += async (_, _) => await ViewModel.RefreshAsync();
 
         Loaded += MainWindow_Loaded;
         Closed += MainWindow_Closed;
+        AppLog.Info("Main window: ctor done.");
     }
 
     private MainViewModel ViewModel => (MainViewModel)DataContext!;
@@ -114,17 +249,22 @@ public partial class MainWindow : Window
     /// <summary>Poster frame for a video message, or null when unavailable.</summary>
     public Task<Bitmap?> GetVideoPosterAsync(string url) => _videoPosters.GetPosterAsync(url);
 
+    public void ClearPosterCache() => _videoPosters.ClearCache();
+
     private async void MainWindow_Loaded(object? sender, RoutedEventArgs e)
     {
         Loaded -= MainWindow_Loaded;
+        AppLog.Info("Main window: Loaded.");
         try
         {
+            // Realtime goes up before the heavier initialization so messages and
+            // invites start flowing while chats are still loading.
+            ViewModel.StartRealtime();
             await ViewModel.InitializeAsync();
         }
         finally
         {
             _refreshTimer.Start();
-            ViewModel.StartRealtime();
             _parallaxWindowHandle = TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
             StartParallaxLoop();
         }
@@ -173,8 +313,13 @@ public partial class MainWindow : Window
 
     // ---------- Custom title bar ----------
 
-    private void TitleBar_PointerPressed(object? sender, PointerPressedEventArgs e)
+    private void ChatList_PointerPressed(object? sender, PointerPressedEventArgs e)
     {
+        if (e.GetCurrentPoint(ChatList).Properties.IsRightButtonPressed)
+            e.Handled = true; // menu opens on release; selection stays untouched
+    }
+
+    private void TitleBar_PointerPressed(object? sender, PointerPressedEventArgs e)    {
         Control? source = e.Source as Control;
         while (source is not null && source != this)
         {
@@ -218,15 +363,22 @@ public partial class MainWindow : Window
         if (e.Key != Key.Escape) return;
 
         MainViewModel vm = ViewModel;
+        if (vm.IsEmojiOpen)
+        {
+            vm.IsEmojiOpen = false;
+            e.Handled = true;
+            return;
+        }
         if (vm.IsMessageMenuOpen)
         {
             vm.CloseMessageMenu();
             e.Handled = true;
             return;
         }
-        if (vm.IsPermissionPromptVisible)
+        if (vm.IsNoticeVisible)
         {
-            vm.DenyPermissionCommand.Execute(null);
+            // Escape нажимает первую кнопку панели (обычно это «отмена»).
+            vm.ExecuteFirstNoticeButton();
             e.Handled = true;
             return;
         }
@@ -308,16 +460,17 @@ public partial class MainWindow : Window
     }
 
     private void ChatSearch_GotFocus(object? sender, GotFocusEventArgs e)
-        => ViewModel.ShowSearchFilters();
+    {
+        // No filter chips anymore: search is always combined (chats + global).
+    }
 
     private void ChatSearch_LostFocus(object? sender, RoutedEventArgs e)
     {
-        if (!string.IsNullOrWhiteSpace(ViewModel.ChatSearch) || ViewModel.IsGlobalFilterSelected)
-            ViewModel.ShowSearchFilters();
     }
 
     private void MessageBox_KeyDown(object? sender, KeyEventArgs e)
     {
+        // Enter sends; Shift+Enter stays a plain newline (handled by the TextBox).
         if (e.Key != Key.Enter || (e.KeyModifiers & KeyModifiers.Shift) != 0) return;
         e.Handled = true;
         ViewModel.SendCommand.Execute(null);
@@ -325,14 +478,14 @@ public partial class MainWindow : Window
 
     // ---------- Native dialog helpers used by the view model ----------
 
-    public async Task<string?> PickFileAsync(bool audioOnly)
+    public async Task<string?> PickFileAsync(bool audioOnly, bool mediaOnly = false)
     {
         TopLevel? topLevel = TopLevel.GetTopLevel(this);
         if (topLevel is null) return null;
 
         var options = new FilePickerOpenOptions
         {
-            Title = audioOnly ? "Choose an audio file" : "Attach any file",
+            Title = audioOnly ? "Choose an audio file" : mediaOnly ? "Choose a photo or video" : "Choose a file",
             AllowMultiple = false
         };
 
@@ -346,6 +499,21 @@ public partial class MainWindow : Window
                 }
             };
         }
+        else if (mediaOnly)
+        {
+            options.FileTypeFilter = new[]
+            {
+                new FilePickerFileType("Images")
+                {
+                    Patterns = new[] { "*.jpg", "*.jpeg", "*.png", "*.gif", "*.webp", "*.bmp" }
+                },
+                new FilePickerFileType("Videos")
+                {
+                    Patterns = new[] { "*.mp4", "*.webm", "*.mov", "*.avi", "*.mkv" }
+                }
+            };
+        }
+        // No filter at all → every file type is selectable (documents, archives…).
 
         IReadOnlyList<IStorageFile> files = await topLevel.StorageProvider.OpenFilePickerAsync(options);
         if (files.Count == 0) return null;
@@ -518,26 +686,18 @@ public partial class MainWindow : Window
     {
         if (_callWebView is null) return;
 
+        // The WebView2 composition control fails to render video on screen, so
+        // call video is shown natively (CallScreenImage). The WebView only runs
+        // the WebRTC engine and stays hidden in CallWebViewHost at all times.
         if (ReferenceEquals(CallVideoHost.Content, _callWebView)) CallVideoHost.Content = null;
-        if (ReferenceEquals(CallWebViewHost.Content, _callWebView)) CallWebViewHost.Content = null;
         if (ReferenceEquals(CallSelfPreviewHost.Content, _callWebView)) CallSelfPreviewHost.Content = null;
+        if (ReferenceEquals(CallWebViewHost.Content, _callWebView)) CallWebViewHost.Content = null;
 
-        if (show)
-        {
-            _callWebView.Width = double.NaN;
-            _callWebView.Height = double.NaN;
-            _callWebView.Opacity = 1;
-            _callWebView.IsHitTestVisible = true;
-            CallVideoHost.Content = _callWebView;
-        }
-        else
-        {
-            _callWebView.Width = 1;
-            _callWebView.Height = 1;
-            _callWebView.Opacity = 0;
-            _callWebView.IsHitTestVisible = false;
-            CallWebViewHost.Content = _callWebView;
-        }
+        _callWebView.Width = 1;
+        _callWebView.Height = 1;
+        _callWebView.Opacity = 0;
+        _callWebView.IsHitTestVisible = false;
+        CallWebViewHost.Content = _callWebView;
         ApplyCallPageMode();
     }
 
@@ -545,32 +705,20 @@ public partial class MainWindow : Window
     {
         if (_callWebView is null) return;
 
+        // Same composition limitation as ShowCallVideo: the WebView never
+        // becomes visible; it always runs hidden in CallWebViewHost.
         if (ReferenceEquals(CallVideoHost.Content, _callWebView)) CallVideoHost.Content = null;
-        if (ReferenceEquals(CallWebViewHost.Content, _callWebView)) CallWebViewHost.Content = null;
         if (ReferenceEquals(CallSelfPreviewHost.Content, _callWebView)) CallSelfPreviewHost.Content = null;
+        if (ReferenceEquals(CallWebViewHost.Content, _callWebView)) CallWebViewHost.Content = null;
 
-        const double width = 220;
-        const double height = 140;
-        CallSelfPreviewHost.Width = show ? width : 1;
-        CallSelfPreviewHost.Height = show ? height : 1;
-        CallSelfPreviewHost.Opacity = show ? 1 : 0;
-
-        if (show)
-        {
-            _callWebView.Width = width;
-            _callWebView.Height = height;
-            _callWebView.Opacity = 1;
-            _callWebView.IsHitTestVisible = false;
-            CallSelfPreviewHost.Content = _callWebView;
-        }
-        else
-        {
-            _callWebView.Width = 1;
-            _callWebView.Height = 1;
-            _callWebView.Opacity = 0;
-            _callWebView.IsHitTestVisible = false;
-            CallWebViewHost.Content = _callWebView;
-        }
+        CallSelfPreviewHost.Width = 1;
+        CallSelfPreviewHost.Height = 1;
+        CallSelfPreviewHost.Opacity = 0;
+        _callWebView.Width = 1;
+        _callWebView.Height = 1;
+        _callWebView.Opacity = 0;
+        _callWebView.IsHitTestVisible = false;
+        CallWebViewHost.Content = _callWebView;
         ApplyCallPageMode();
     }
 
@@ -724,7 +872,10 @@ public partial class MainWindow : Window
     {
         if (!ViewModel.PreviewIsVideo) return;
         if (sender is not Control anchor) return;
-        OpenPlayerMenu(anchor);
+        var canvas = this.FindControl<Canvas>("PlayerMenuCanvas");
+        Point? click = null;
+        if (canvas is not null && e.TryGetPosition(canvas, out var pt)) click = pt;
+        OpenPlayerMenu(anchor, click);
         e.Handled = true;
     }
 
@@ -737,7 +888,7 @@ public partial class MainWindow : Window
         e.Handled = true;
     }
 
-    private void OpenPlayerMenu(Control anchor)
+    private void OpenPlayerMenu(Control anchor, Point? clickInCanvas = null)
     {
         MainViewModel vm = ViewModel;
 
@@ -747,13 +898,26 @@ public partial class MainWindow : Window
 
         shell.Child = BuildPlayerMenuContent(vm);
 
-        // Place the card right under the player, aligned to the anchor's right edge.
+        // Default: under the player, aligned to the anchor's right edge.
         Point below = anchor.TranslatePoint(
             new Point(anchor.Bounds.Width, anchor.Bounds.Height), canvas)
             ?? new Point(0, 0);
-        double x = Math.Max(8, below.X - shell.Width + anchor.Bounds.Width);
+        double x = below.X - shell.Width;
+        double y = below.Y + 8;
+
+        // A right-click on the video wins: place the card at the cursor.
+        if (clickInCanvas is { } c)
+        {
+            x = c.X;
+            y = c.Y + 4;
+        }
+
+        // Clamp against the window client size: the canvas is collapsed until the
+        // first open, so its Bounds are 0x0 on the very first right-click.
+        x = Math.Clamp(x, 8, Math.Max(8, ClientSize.Width - shell.Width - 8));
+        y = Math.Clamp(y, 8, Math.Max(8, ClientSize.Height - 130));
         vm.PlayerMenuX = x;
-        vm.PlayerMenuY = below.Y + 8;
+        vm.PlayerMenuY = y;
         vm.IsPlayerMenuOpen = true;
     }
 
@@ -848,6 +1012,12 @@ public partial class MainWindow : Window
     private void PlayerMenuBackdrop_PointerPressed(object? sender, PointerPressedEventArgs e)
     {
         ClosePlayerMenu();
+        if (e.GetCurrentPoint(this).Properties.IsRightButtonPressed)
+        {
+            // Right-click elsewhere in the player: close, but let the event through —
+            // its release raises ContextRequested and the menu reopens at the new spot.
+            return;
+        }
         e.Handled = true;
     }
 
@@ -859,83 +1029,140 @@ public partial class MainWindow : Window
         ViewModel.IsPlayerMenuOpen = false;
     }
 
-    // ---- Theme switching with a radial "ripple" reveal from the toggle button ----
+    // ---- Theme switching: radial ripple reveal from the control that started it ----
 
     private bool _themeAnimating;
 
-    private void ThemeToggle_Click(object? sender, RoutedEventArgs e)
+    // The Settings checkbox is the only entry point now: the sidebar toggle button
+    // is gone. OneWay-bound, so the checkbox just mirrors the theme and anchors the
+    // ripple; the actual flip happens inside the animation below.
+    private void ThemeCheckbox_Click(object? sender, RoutedEventArgs e)
+        => PlayThemeRipple(sender as Visual);
+
+    private void PlayThemeRipple(Visual? anchor)
     {
         if (_themeAnimating) return;
         if (Content is not Panel root) { ViewModel.DarkTheme = !ViewModel.DarkTheme; return; }
 
-        Visual anchor = sender as Visual ?? root;
-        bool toDark = !ViewModel.DarkTheme;
-        IBrush overlayBrush = GetThemeBackground(toDark);
-        Point center = anchor.TranslatePoint(
-            new Point(anchor.Bounds.Width / 2, anchor.Bounds.Height / 2), root)
+        // Ripple reveal: snapshot the old UI, switch the theme underneath it right
+        // away, then open a circular hole from the anchor control — the real, already
+        // re-themed interface shows through the hole while the snapshot covers the
+        // rest. The change happens inside the animation; no visible snap at the end.
+        Visual source = anchor ?? root;
+        Point center = source.TranslatePoint(
+            new Point(source.Bounds.Width / 2, source.Bounds.Height / 2), root)
             ?? new Point(0, 0);
-        double maxR = Math.Ceiling(Math.Max(
-            Math.Max(center.X, root.Bounds.Width - center.X),
-            Math.Max(center.Y, root.Bounds.Height - center.Y))) + 2;
-
-        // ScaleTransform is animated on the ellipse itself (a Visual); scaling is
-        // centered via RenderTransformOrigin, positioning via Canvas offsets.
-        var ellipse = new global::Avalonia.Controls.Shapes.Ellipse
+        double width = Math.Max(1, root.Bounds.Width);
+        double height = Math.Max(1, root.Bounds.Height);
+        // Euclidean distance to the farthest corner: a circle only covers the whole
+        // window when its radius reaches the corner diagonal, not max(dx, dy).
+        double maxR = 0;
+        foreach (var corner in new[] { (0.0, 0.0), (width, 0.0), (0.0, height), (width, height) })
         {
-            Width = maxR * 2,
-            Height = maxR * 2,
-            Fill = overlayBrush,
-            IsHitTestVisible = false,
-            RenderTransformOrigin = new RelativePoint(0.5, 0.5, RelativeUnit.Relative),
-            RenderTransform = new ScaleTransform(0, 0),
-        };
-        var overlay = new Canvas { IsHitTestVisible = false, ZIndex = 200 };
-        Canvas.SetLeft(ellipse, center.X - maxR);
-        Canvas.SetTop(ellipse, center.Y - maxR);
-        overlay.Children.Add(ellipse);
-        root.Children.Add(overlay);
-
-        var animation = new global::Avalonia.Animation.Animation
-        {
-            Duration = TimeSpan.FromMilliseconds(500),
-            Easing = new global::Avalonia.Animation.Easings.CubicEaseInOut(),
-            Children =
-            {
-                new KeyFrame
-                {
-                    Cue = new Cue(0.0),
-                    Setters =
-                    {
-                        new Setter(ScaleTransform.ScaleXProperty, 0.0),
-                        new Setter(ScaleTransform.ScaleYProperty, 0.0),
-                    },
-                },
-                new KeyFrame
-                {
-                    Cue = new Cue(1.0),
-                    Setters =
-                    {
-                        new Setter(ScaleTransform.ScaleXProperty, 1.0),
-                        new Setter(ScaleTransform.ScaleYProperty, 1.0),
-                    },
-                },
-            },
-        };
+            double dx = corner.Item1 - center.X;
+            double dy = corner.Item2 - center.Y;
+            maxR = Math.Max(maxR, Math.Sqrt(dx * dx + dy * dy));
+        }
+        maxR = Math.Ceiling(maxR) + 2;
+        double scaling = TryGetPlatformHandle() is not null ? RenderScaling : 1.0;
 
         _themeAnimating = true;
-        _ = animation.RunAsync(ellipse)
-            .ContinueWith(_ => Dispatcher.UIThread.Post(() =>
-            {
-                // The new theme fills everything under the circle: switch and drop it.
-                ViewModel.DarkTheme = toDark;
-                root.Children.Remove(overlay);
-                _themeAnimating = false;
-            }));
-    }
+        RenderTargetBitmap? snapshot = null;
+        try
+        {
+            snapshot = new RenderTargetBitmap(
+                new PixelSize(
+                    (int)Math.Ceiling(width * scaling),
+                    (int)Math.Ceiling(height * scaling)),
+                new Vector(96 * scaling, 96 * scaling));
+            snapshot.Render(root);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Theme ripple: snapshot failed — " + ex.Message);
+            snapshot?.Dispose();
+            snapshot = null;
+        }
 
-    // Theme palette BgBrush values from App.axaml (light #F7F7F8, dark #0C0C0E).
-    private static IBrush GetThemeBackground(bool dark)
-        => new SolidColorBrush(dark ? Color.FromRgb(0x0C, 0x0C, 0x0E) : Color.FromRgb(0xF7, 0xF7, 0xF8));
+        if (snapshot is null)
+        {
+            // Fallback: switch without the effect rather than not at all.
+            ViewModel.DarkTheme = !ViewModel.DarkTheme;
+            _themeAnimating = false;
+            return;
+        }
+
+        var curtain = new Image
+        {
+            Source = snapshot,
+            Width = width,
+            Height = height,
+            Stretch = Stretch.Fill,
+            IsHitTestVisible = false,
+            ZIndex = 200,
+        };
+        root.Children.Add(curtain);
+        ViewModel.DarkTheme = !ViewModel.DarkTheme;
+
+        // The clip is REASSIGNED every frame: mutating EllipseGeometry.Rect in
+        // place does not invalidate the compositor, which left the curtain fully
+        // opaque and produced a hard cut instead of the reveal.
+        void UpdateClip(double radius)
+        {
+            var hole = new EllipseGeometry(new global::Avalonia.Rect(
+                center.X - radius, center.Y - radius, 2 * radius, 2 * radius));
+            curtain.Clip = new CombinedGeometry
+            {
+                GeometryCombineMode = GeometryCombineMode.Exclude,
+                Geometry1 = new RectangleGeometry(new global::Avalonia.Rect(0, 0, width, height)),
+                Geometry2 = hole,
+            };
+        }
+
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var duration = TimeSpan.FromMilliseconds(420);
+        bool finished = false;
+        void Finish()
+        {
+            if (finished) return;
+            finished = true;
+            root.Children.Remove(curtain);
+            curtain.Clip = null;
+            snapshot.Dispose();
+            _themeAnimating = false;
+        }
+
+        // Frame-synced via the compositor for smoothness; timer as a fallback.
+        TopLevel? topLevel = TopLevel.GetTopLevel(root);
+        if (topLevel is not null)
+        {
+            void Frame(TimeSpan _)
+            {
+                double t = Math.Min(1.0, watch.Elapsed.TotalMilliseconds / duration.TotalMilliseconds);
+                double eased = t < 0.5 ? 4 * t * t * t : 1 - Math.Pow(-2 * t + 2, 3) / 2; // CubicEaseInOut
+                UpdateClip(eased * maxR);
+                if (t >= 1.0) Finish();
+                else topLevel.RequestAnimationFrame(Frame);
+            }
+            topLevel.RequestAnimationFrame(Frame);
+        }
+        else
+        {
+            var clock = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
+            clock.Tick += (_, _) =>
+            {
+                double t = Math.Min(1.0, watch.Elapsed.TotalMilliseconds / duration.TotalMilliseconds);
+                double eased = t < 0.5 ? 4 * t * t * t : 1 - Math.Pow(-2 * t + 2, 3) / 2;
+                UpdateClip(eased * maxR);
+                if (t >= 1.0)
+                {
+                    clock.Stop();
+                    Finish();
+                }
+            };
+            clock.Start();
+        }
+    }
 
     // Left click on an inline chat video opens the full player.
     private void InlineVideo_PointerReleased(object? sender, PointerReleasedEventArgs e)
@@ -943,6 +1170,18 @@ public partial class MainWindow : Window
         if (sender is not Visual visual) return;
         if (visual.DataContext is not MainViewModel.MessageViewModel vm || !vm.IsVideo) return;
         if (e.InitialPressMouseButton != MouseButton.Left) return;
+        // Not downloaded yet (auto-download off): the tap starts the download and
+        // the card shows the progress; the preview opens on the next tap.
+        if (vm.IsMediaDownloadPending)
+        {
+            vm.DownloadMediaCommand.Execute(null);
+            e.Handled = true;
+            return;
+        }
+        // The card is still showing its loading spinner — nothing to open yet.
+        // Older videos stream on open instead of being prefetched, so a null
+        // InlineVideoUrl alone must not block the tap.
+        if (vm.IsMediaLoading || vm.IsUploading) return;
         vm.OpenMediaCommand.Execute(null);
         e.Handled = true;
     }
@@ -951,6 +1190,69 @@ public partial class MainWindow : Window
 
     public void SetPeerPanelWidth(double width)
         => ShellGrid.ColumnDefinitions[3].Width = new GridLength(width);
+
+    private DispatcherTimer? _peerPanelAnimation;
+    private System.Diagnostics.Stopwatch? _peerPanelClock;
+    private double _peerPanelAnimStart;
+
+    /// <summary>
+    /// Slides the peer profile panel in/out of column 3 with an ease-out cubic and
+    /// a soft opacity fade. Open shows the panel immediately; close keeps it laid
+    /// out until the slide finishes, then hides it.
+    /// </summary>
+    public void AnimatePeerPanel(bool open)
+    {
+        double target = open ? 300 : 0;
+        Border panel = PeerPanelBorder;
+
+        if (open)
+        {
+            ViewModel.IsPeerPanelVisible = true;
+            panel.IsVisible = true;
+            panel.Opacity = 0;
+        }
+
+        double start = ShellGrid.ColumnDefinitions[3].Width.Value;
+        if (Math.Abs(start - target) < 0.5)
+        {
+            SetPeerPanelWidth(target);
+            panel.Opacity = 1;
+            if (!open)
+            {
+                panel.IsVisible = false;
+                ViewModel.IsPeerPanelVisible = false;
+            }
+            return;
+        }
+
+        _peerPanelAnimation?.Stop();
+        _peerPanelAnimStart = start;
+        _peerPanelClock = System.Diagnostics.Stopwatch.StartNew();
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
+        _peerPanelAnimation = timer;
+        var duration = TimeSpan.FromMilliseconds(220);
+        timer.Tick += (_, _) =>
+        {
+            if (_peerPanelClock is null) { timer.Stop(); return; }
+            double t = Math.Min(1, _peerPanelClock.Elapsed.TotalMilliseconds / duration.TotalMilliseconds);
+            double eased = 1 - Math.Pow(1 - t, 3); // ease-out cubic
+            double width = _peerPanelAnimStart + (target - _peerPanelAnimStart) * eased;
+            ShellGrid.ColumnDefinitions[3].Width = new GridLength(width);
+            panel.Opacity = open ? eased : 1 - eased * 0.35;
+            if (t >= 1)
+            {
+                timer.Stop();
+                _peerPanelClock = null;
+                panel.Opacity = 1;
+                if (!open)
+                {
+                    panel.IsVisible = false;
+                    ViewModel.IsPeerPanelVisible = false;
+                }
+            }
+        };
+        timer.Start();
+    }
 
     private void MessageBubble_ContextRequested(object? sender, ContextRequestedEventArgs e)
     {
@@ -970,6 +1272,21 @@ public partial class MainWindow : Window
         if (!ReferenceEquals(e.Source, sender)) return;
         ViewModel.CloseMessageMenu();
         e.Handled = true;
+    }
+
+    private async void MessageMenuCopy_Click(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not Button btn) return;
+        ViewModel.MessageMenuTarget?.CopyCommand.Execute(null);
+        // Feedback: swap the label to "Copied ✓" for a moment, then close the menu.
+        if (btn.Content is StackPanel panel && panel.Children.OfType<TextBlock>().LastOrDefault() is { } label)
+        {
+            string original = label.Text;
+            label.Text = "Copied ✓";
+            await Task.Delay(900);
+            label.Text = original;
+        }
+        ViewModel.CloseMessageMenuCommand.Execute(null);
     }
 
     private void MessageMenuPopup_PointerPressed(object? sender, PointerPressedEventArgs e)
@@ -1059,9 +1376,19 @@ public partial class MainWindow : Window
             return;
         }
 
-        double dt = _parallaxLastFrame == 0
-            ? 1.0 / 60.0
-            : Math.Clamp((timestamp.Ticks - _parallaxLastFrame) / 10_000_000.0, 0.001, 0.05);
+        // Скрытое (свёрнутое) окно полностью: кадры не нужны, цикл останавливается
+        // и запускается заново при возврате окна на экран.
+        if (!IsVisible || WindowState == WindowState.Minimized)
+        {
+            _parallaxLoopActive = false;
+            return;
+        }
+
+        double frameMs = _parallaxLastFrame == 0
+            ? 1000.0
+            : (timestamp.Ticks - _parallaxLastFrame) / 10_000.0;
+
+        double dt = Math.Clamp(frameMs / 1000.0, 0.001, 0.05);
         _parallaxLastFrame = timestamp.Ticks;
 
         double targetX = 0;
@@ -1100,6 +1427,8 @@ public partial class MainWindow : Window
         if (sender is not Control control) return;
         if (!e.GetCurrentPoint(control).Properties.IsLeftButtonPressed) return;
         _resizingSidebar = true;
+        // A manual drag is a deliberate resize: cancel any pending snap-back.
+        _compactSearchExpanded = false;
         _sidebarStartWidth = ShellGrid.ColumnDefinitions[0].Width.Value;
         _sidebarResizeStartX = e.GetPosition(this).X;
         e.Pointer.Capture(control);
@@ -1109,18 +1438,167 @@ public partial class MainWindow : Window
     {
         if (!_resizingSidebar) return;
         double delta = e.GetPosition(this).X - _sidebarResizeStartX;
-        double width = Math.Clamp(_sidebarStartWidth + delta, 170, 340);
+        // Once the strip is compact, the compact width is the floor: no dragging
+        // past it and no rubber-band snap-back afterwards.
+        double min = SidebarRoot.Classes.Contains("compact") ? CompactSnapWidth : 64;
+        double width = Math.Clamp(_sidebarStartWidth + delta, min, 340);
         ShellGrid.ColumnDefinitions[0].Width = new GridLength(width);
+        UpdateSidebarCompact(width);
+    }
+
+    /// <summary>Sidebar width below which chat rows collapse to just the avatar.</summary>
+    private const double CompactSidebarWidth = 140;
+
+    private void UpdateSidebarCompact(double width)
+    {
+        ApplyCompactClasses(width < CompactSidebarWidth);
+        UpdateSidebarHeaders();
+        UpdateChatScrollBar();
+    }
+
+    private void ApplyCompactClasses(bool compact)
+    {
+        if (compact)
+        {
+            SidebarRoot.Classes.Add("compact");
+            ChatList.Classes.Add("compact");
+        }
+        else
+        {
+            SidebarRoot.Classes.Remove("compact");
+            ChatList.Classes.Remove("compact");
+        }
+    }
+
+    // ---- Chat list scrollbar sync (standalone bar next to the list) ----
+
+    private ScrollViewer? _chatListScroller;
+    private bool _syncingChatScrollBar;
+
+    private void OnChatListTemplateApplied(object? sender, TemplateAppliedEventArgs e)
+    {
+        _chatListScroller = ChatList.GetVisualDescendants().OfType<ScrollViewer>().FirstOrDefault();
+        if (_chatListScroller is null)
+        {
+            AppLog.Warn("Chat list: inner ScrollViewer not found for scrollbar sync.");
+            return;
+        }
+        _chatListScroller.ScrollChanged += (_, _) => UpdateChatScrollBar();
+        UpdateChatScrollBar();
+    }
+
+    private void UpdateChatScrollBar()
+    {
+        ScrollViewer? scroller = _chatListScroller;
+        if (scroller is null) return;
+
+        bool overflow = scroller.Extent.Height > scroller.Viewport.Height + 0.5;
+        ChatListScrollBar.IsVisible = overflow;
+        if (!overflow) return;
+
+        _syncingChatScrollBar = true;
+        try
+        {
+            ChatListScrollBar.Maximum = Math.Max(0, scroller.Extent.Height - scroller.Viewport.Height);
+            ChatListScrollBar.ViewportSize = scroller.Viewport.Height;
+            ChatListScrollBar.LargeChange = scroller.Viewport.Height;
+            ChatListScrollBar.SmallChange = 48;
+            ChatListScrollBar.Value = scroller.Offset.Y;
+        }
+        finally
+        {
+            _syncingChatScrollBar = false;
+        }
+    }
+
+    private void ChatListScrollBar_ValueChanged(object? sender, RangeBaseValueChangedEventArgs e)
+    {
+        ScrollViewer? scroller = _chatListScroller;
+        if (scroller is null || _syncingChatScrollBar) return;
+        scroller.Offset = new Point(scroller.Offset.X, e.NewValue);
+    }
+
+    /// <summary>The MY CHATS section header only exists in the expanded sidebar while
+    /// a search is active; the compact strip hides all labels.</summary>
+    private void UpdateSidebarHeaders()
+    {
+        if (ChatsSectionHeader is null) return;
+        ChatsSectionHeader.IsVisible = !SidebarRoot.Classes.Contains("compact") && ViewModel.IsSearchActive;
     }
 
     private void SidebarSplitter_PointerReleased(object? sender, PointerReleasedEventArgs e)
     {
         _resizingSidebar = false;
         e.Pointer.Capture(null);
+        // Snap with a short ease-out instead of stopping mid-state: below the
+        // threshold it settles on the compact avatar strip, above it — on a
+        // comfortable expanded width.
+        double current = ShellGrid.ColumnDefinitions[0].Width.Value;
+        double target = current < CompactSidebarWidth ? CompactSnapWidth : Math.Max(current, 170);
+        AnimateSidebarWidth(target);
+    }
+
+    /// <summary>Width the sidebar settles on when released in compact mode.</summary>
+    private const double CompactSnapWidth = 72;
+
+    private DispatcherTimer? _sidebarAnimation;
+    private System.Diagnostics.Stopwatch? _sidebarAnimationClock;
+    private double _sidebarAnimationStart;
+
+    private void AnimateSidebarWidth(double target)
+    {
+        double start = ShellGrid.ColumnDefinitions[0].Width.Value;
+        if (Math.Abs(start - target) < 0.5)
+        {
+            ShellGrid.ColumnDefinitions[0].Width = new GridLength(target);
+            UpdateSidebarCompact(target);
+            return;
+        }
+        _sidebarAnimation?.Stop();
+        _sidebarAnimationStart = start;
+        _sidebarAnimationClock = System.Diagnostics.Stopwatch.StartNew();
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
+        _sidebarAnimation = timer;
+        var duration = TimeSpan.FromMilliseconds(190);
+        timer.Tick += (_, _) =>
+        {
+            if (_sidebarAnimationClock is null) { timer.Stop(); return; }
+            double t = Math.Min(1, _sidebarAnimationClock.Elapsed.TotalMilliseconds / duration.TotalMilliseconds);
+            double eased = 1 - Math.Pow(1 - t, 3); // ease-out cubic
+            double width = _sidebarAnimationStart + (target - _sidebarAnimationStart) * eased;
+            ShellGrid.ColumnDefinitions[0].Width = new GridLength(width);
+            UpdateSidebarCompact(width);
+            if (t >= 1)
+            {
+                timer.Stop();
+                if (_sidebarAnimation == timer) _sidebarAnimation = null;
+            }
+        };
+        timer.Start();
+    }
+
+    // Set when the compact search icon expanded the sidebar: the expansion is a
+    // temporary search overlay, not a resize, so picking a result undoes it.
+    private bool _compactSearchExpanded;
+
+    private void OnChatOpenedFromCompactSearch()
+    {
+        if (!_compactSearchExpanded) return;
+        _compactSearchExpanded = false;
+        ViewModel.ChatSearch = string.Empty;
+        AnimateSidebarWidth(CompactSnapWidth);
+    }
+
+    private void SidebarCompactSearch_Click(object? sender, RoutedEventArgs e)
+    {
+        _compactSearchExpanded = true;
+        AnimateSidebarWidth(226);
+        DispatcherTimer.RunOnce(() => SearchBox.Focus(), TimeSpan.FromMilliseconds(220));
     }
 
     public void ScrollToMessagesEnd()
     {
+        CancelScrollToEndAnimation();
         _stickToBottom = true;
         _scrollToEndPending = true;
         _scrollToEndLayoutSettled = false;
@@ -1135,11 +1613,90 @@ public partial class MainWindow : Window
         if (_stickToBottom || IsMessagesAtEnd()) ScrollToMessagesEnd();
     }
 
+    /// <summary>
+    /// Eases the message list down to the newest message (jump-to-bottom button).
+    /// The target offset is recomputed every tick because the extent can still grow
+    /// (late media cards), and any user scroll input cancels the ease instantly.
+    /// </summary>
+    public void ScrollToMessagesEndAnimated()
+    {
+        CancelScrollToEndAnimation();
+        _pendingScrollTarget = null;
+        _pendingScrollOffset = null;
+        _scrollToEndPending = false;
+
+        if (MessagesScroll is not { } scroll || scroll.Viewport.Height <= 0 || scroll.Extent.Height <= 0)
+        {
+            ScrollToMessagesEnd();
+            return;
+        }
+
+        double distance = scroll.Extent.Height - scroll.Viewport.Height - scroll.Offset.Y;
+        if (distance <= 1)
+        {
+            _stickToBottom = true;
+            UpdateScrollDownButton();
+            return;
+        }
+
+        _stickToBottom = true;
+        // Suppresses the ScrollChanged stick/re-pin logic while we ease.
+        _applyingPendingScroll = true;
+        _animatingScrollToEnd = true;
+        _scrollToEndLastFrame = TimeSpan.Zero;
+        RequestAnimationFrame(ScrollToEndAnimFrame);
+    }
+
+    private void ScrollToEndAnimFrame(TimeSpan time)
+    {
+        if (!_animatingScrollToEnd || MessagesScroll is not { } scroll)
+        {
+            CancelScrollToEndAnimation();
+            return;
+        }
+
+        double dt = _scrollToEndLastFrame == TimeSpan.Zero
+            ? 1.0 / 60
+            : (time - _scrollToEndLastFrame).TotalSeconds;
+        _scrollToEndLastFrame = time;
+        if (dt > 0.25) dt = 0.25;
+
+        // Recompute the bottom every frame: late content (thumbnails, status rows)
+        // can grow the extent mid-animation.
+        double maxOffset = Math.Max(0, scroll.Extent.Height - scroll.Viewport.Height);
+        double remaining = maxOffset - scroll.Offset.Y;
+
+        if (remaining <= 0.5 || time.TotalSeconds > 2)
+        {
+            if (remaining > 0.5)
+                scroll.Offset = new Vector(scroll.Offset.X, maxOffset);
+            CancelScrollToEndAnimation();
+            _stickToBottom = true;
+            UpdateScrollDownButton();
+            return;
+        }
+
+        // Frame-rate independent exponential ease-out (0.24 per 1/60s frame ≈ 15/s).
+        double step = remaining * (1 - Math.Exp(-15 * dt));
+        scroll.Offset = new Vector(scroll.Offset.X, Math.Min(maxOffset, scroll.Offset.Y + step));
+        RequestAnimationFrame(ScrollToEndAnimFrame);
+    }
+
+    private void CancelScrollToEndAnimation()
+    {
+        if (_animatingScrollToEnd)
+        {
+            _animatingScrollToEnd = false;
+            _applyingPendingScroll = false;
+        }
+    }
+
     public double GetMessagesOffset()
         => MessagesScroll?.Offset.Y ?? 0;
 
     public void RestoreMessagesOffset(double y)
     {
+        CancelScrollToEndAnimation();
         _stickToBottom = false;
         _scrollToEndPending = false;
         _scrollToEndLayoutSettled = false;
@@ -1184,6 +1741,8 @@ public partial class MainWindow : Window
 
     private void MessagesScroll_ScrollChanged(object? sender, ScrollChangedEventArgs e)
     {
+        UpdateScrollDownButton();
+
         if (_applyingPendingScroll || _pendingScrollTarget is not null || _pendingScrollOffset is not null)
             return;
 
@@ -1206,11 +1765,14 @@ public partial class MainWindow : Window
 
     private void MessagesScroll_PointerWheelChanged(object? sender, PointerWheelEventArgs e)
     {
+        CancelScrollToEndAnimation();
+        CancelScrollToMessageEase();
         if (e.Delta.Y > 0) _stickToBottom = false;
     }
 
     private void MessagesScroll_PointerPressed(object? sender, PointerPressedEventArgs e)
     {
+        CancelScrollToEndAnimation();
         if (MessagesScroll is not { } scroll) return;
         // Dragging the vertical scrollbar is a deliberate move away from the bottom.
         Point position = e.GetPosition(scroll);
@@ -1225,10 +1787,36 @@ public partial class MainWindow : Window
         if (_pendingScrollTarget is not null && MessagesItemsControl is { } items)
         {
             object target = _pendingScrollTarget;
-            _applyingPendingScroll = true;
-            try { items.ScrollIntoView(target); }
-            finally { _applyingPendingScroll = false; }
             _pendingScrollTarget = null;
+            _applyingPendingScroll = true;
+            try
+            {
+                // Ease to the message like the web client's smooth scrollIntoView;
+                // fall back to an instant ScrollIntoView when unrealized.
+                int index = items.Items.IndexOf(target);
+                Control? container = index >= 0
+                    ? items.ItemContainerGenerator?.ContainerFromIndex(index)
+                    : null;
+                if (container is not null && MessagesScroll is { } targetScroll
+                    && targetScroll.Viewport.Height > 0 && targetScroll.Content is Control content)
+                {
+                    double top = container.TranslatePoint(new Point(0, 0), content)?.Y ?? 0;
+                    double maxOffset = Math.Max(0, targetScroll.Extent.Height - targetScroll.Viewport.Height);
+                    double targetOffset = Math.Clamp(
+                        top - (targetScroll.Viewport.Height - container.Bounds.Height) / 2,
+                        0, maxOffset);
+                    StartScrollToMessageEase(targetOffset);
+                }
+                else
+                {
+                    items.ScrollIntoView(target);
+                    _applyingPendingScroll = false;
+                }
+            }
+            finally
+            {
+                if (!_scrollToMessageEasing) _applyingPendingScroll = false;
+            }
             return;
         }
 
@@ -1283,6 +1871,20 @@ public partial class MainWindow : Window
     /// card and status row) must be fully inside the viewport, not merely an offset
     /// that matched a stale extent.
     /// </summary>
+    /// <summary>Shows the floating "jump to bottom" button once the user has
+    /// scrolled more than a screen away from the newest message.</summary>
+    private void UpdateScrollDownButton()
+    {
+        if (DataContext is not MainViewModel vm) return;
+        if (MessagesScroll is not { } scroll || scroll.Viewport.Height <= 0)
+        {
+            vm.IsScrolledUpFromEnd = false;
+            return;
+        }
+        double distance = scroll.Extent.Height - scroll.Offset.Y - scroll.Viewport.Height;
+        vm.IsScrolledUpFromEnd = distance > 300;
+    }
+
     public bool IsMessagesAtEnd()
     {
         if (MessagesScroll is not { } scroll || scroll.Viewport.Height <= 0) return true;
@@ -1360,6 +1962,13 @@ public partial class MainWindow : Window
         await ViewModel.BeginVoiceRecordingAsync();
     }
 
+    private void CallPeerCard_PointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (e.GetCurrentPoint(this).Properties.PointerUpdateKind != PointerUpdateKind.RightButtonPressed) return;
+        if (ViewModel is not null) ViewModel.OpenPeerVolumePanel();
+        e.Handled = true;
+    }
+
     private async void VoiceMic_PointerReleased(object? sender, PointerReleasedEventArgs e)
     {
         e.Pointer.Capture(null);
@@ -1369,6 +1978,17 @@ public partial class MainWindow : Window
 
     public void FocusMessageBox()
         => MessageBox?.Focus();
+
+    /// <summary>Inserts text at the composer caret (emoji picker) and restores focus.</summary>
+    public void InsertIntoComposer(string insert)
+    {
+        if (MessageBox is null) return;
+        string current = MessageBox.Text ?? string.Empty;
+        int caret = Math.Clamp(MessageBox.CaretIndex, 0, current.Length);
+        MessageBox.Text = current[..caret] + insert + current[caret..];
+        MessageBox.CaretIndex = caret + insert.Length;
+        MessageBox.Focus();
+    }
 
     public void CloseWindowFromViewModel()
         => Close();

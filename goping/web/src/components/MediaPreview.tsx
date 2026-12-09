@@ -14,16 +14,26 @@ export function MediaPreview({ url, fileName, kind, onClose }: Props) {
   const [error, setError] = useState('');
   const [status, setStatus] = useState('');
   const [playing, setPlaying] = useState(false);
+  const [loading, setLoading] = useState(kind === 'video');
   const [position, setPosition] = useState(0);
   const [duration, setDuration] = useState(0);
   const [volume, setVolume] = useState(1);
   const [rate, setRate] = useState(1);
+  const [loop, setLoop] = useState(false);
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose(); };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
+
+  useEffect(() => {
+    if (!menu) return;
+    const close = () => setMenu(null);
+    window.addEventListener('mousedown', close);
+    return () => window.removeEventListener('mousedown', close);
+  }, [menu]);
 
   const save = async () => {
     setStatus(`Downloading ${fileName}`);
@@ -58,44 +68,56 @@ export function MediaPreview({ url, fileName, kind, onClose }: Props) {
   };
 
   return (
-    <div className="preview-backdrop" onMouseDown={onClose}>
-      <div className="media-preview" onMouseDown={(e) => e.stopPropagation()}>
+    <div className="preview-backdrop">
+      <div className="media-preview">
         <div className="preview-top">
           <div className="preview-copy">
             <div className="preview-name">{fileName}</div>
             <div className="preview-status">{status || `Preview · ${kind}`}</div>
           </div>
           <div className="preview-top-actions">
-            <button className="wpf-secondary" title="Save to your device" onClick={() => void save()}>Save</button>
-            <button className="wpf-ghost" onClick={onClose}>Close</button>
+            <button className="wpf-title-button preview-close" title="Close preview" onClick={onClose}>
+              <Glyph code={'\uE8BB'} size={14} />
+            </button>
           </div>
         </div>
 
-        <div className="preview-stage" onMouseDown={onClose}>
+        <div className="preview-stage">
           {kind === 'video' ? (
             <video
               ref={videoRef}
               src={url}
               autoPlay
+              loop={loop}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                setMenu({ x: e.clientX, y: e.clientY });
+              }}
               onPlay={() => setPlaying(true)}
               onPause={() => setPlaying(false)}
+              onWaiting={() => setLoading(true)}
+              onCanPlay={() => setLoading(false)}
+              onLoadedData={() => setLoading(false)}
               onLoadedMetadata={(e) => setDuration(e.currentTarget.duration || 0)}
               onTimeUpdate={(e) => setPosition(e.currentTarget.currentTime || 0)}
             />
           ) : (
-            <img src={url} alt={fileName} />
+            <img src={url} alt={fileName} onLoad={() => setLoading(false)} />
+          )}
+          {loading && (
+            <div className="preview-loading">
+              <Glyph code={'\uE72C'} size={34} className="spin" />
+            </div>
           )}
           {error && <div className="preview-error">{error}</div>}
         </div>
 
         {kind === 'video' && (
-          <div className="preview-video-controls" onMouseDown={(e) => e.stopPropagation()}>
+          <div className="preview-controls">
             <button className="preview-play" title={playing ? 'Pause' : 'Play'} onClick={toggle}>
               <Glyph code={playing ? '\u2759\u2759' : '\u25B6'} size={12} />
             </button>
-            <span className="preview-position">
-              {formatDuration(position)} / {formatDuration(duration)}
-            </span>
+            <span className="preview-position">{formatDuration(position)}</span>
             <input
               className="preview-seek"
               type="range"
@@ -104,7 +126,7 @@ export function MediaPreview({ url, fileName, kind, onClose }: Props) {
               value={duration > 0 ? Math.round(position / duration * 1000) : 0}
               onChange={(e) => seek(Number(e.target.value))}
             />
-            <button className="preview-speed" title="Playback speed" onClick={changeSpeed}>{rate}×</button>
+            <span className="preview-duration">{formatDuration(duration)}</span>
             <span className="preview-volume-label">Volume</span>
             <input
               className="preview-volume"
@@ -122,7 +144,44 @@ export function MediaPreview({ url, fileName, kind, onClose }: Props) {
           </div>
         )}
 
-        {kind !== 'video' && <div className="preview-hint">Esc or click outside to close</div>}
+        <div className="preview-actions">
+          <button className="wpf-primary" onClick={() => void save()}>Save as…</button>
+        </div>
+
+        {kind === 'video' && (
+          <button className="preview-speed-chip" title="Playback speed" onClick={changeSpeed}>{rate}×</button>
+        )}
+
+        {menu && (
+          <div
+            className="preview-ctx"
+            style={{ left: menu.x, top: menu.y }}
+            onMouseDown={(e) => e.stopPropagation()}
+          >
+            {speeds.map((value) => (
+              <button
+                key={value}
+                className="preview-ctx-row"
+                onClick={() => {
+                  setRate(value);
+                  if (videoRef.current) videoRef.current.playbackRate = value;
+                  setMenu(null);
+                }}
+              >
+                <span>{value}×</span>
+                {value === rate && <span className="preview-ctx-check">✓</span>}
+              </button>
+            ))}
+            <div className="preview-ctx-sep" />
+            <button
+              className="preview-ctx-row"
+              onClick={() => { setLoop((value) => !value); setMenu(null); }}
+            >
+              <span>Loop</span>
+              <span className="preview-ctx-loop">{loop ? 'On' : 'Off'}</span>
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

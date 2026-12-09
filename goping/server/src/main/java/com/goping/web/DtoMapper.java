@@ -14,6 +14,8 @@ import com.goping.web.dto.UserDto;
 import org.springframework.stereotype.Component;
 
 import java.time.Duration;
+import java.time.Instant;
+import java.util.UUID;
 
 /**
  * Преобразование доменных объектов в DTO.
@@ -49,7 +51,32 @@ public class DtoMapper {
                 user.updatedAt(),
                 presence.isOnline(user.id()),
                 presence.lastSeenAt(user.id()),
+                presence.effectiveStatus(user.id()),
+                presence.manualStatusUntil(user.id()),
                 displayUrl
+        );
+    }
+
+    /** Профиль чужого пользователя глазами viewerId: невидимка видит всех офлайн. */
+    public UserDto user(User target, UUID viewerId) {
+        UserDto full = user(target);
+        if (viewerId == null || viewerId.equals(target.id()) || !presence.hidesPresence(viewerId)) {
+            return full;
+        }
+        // Невидимке чужой статус/«в сети» скрыты, но последнее посещение честное.
+        return new UserDto(
+                full.id(),
+                full.username(),
+                full.nickname(),
+                full.bio(),
+                full.avatarUrl(),
+                full.createdAt(),
+                full.updatedAt(),
+                false,
+                presence.lastSeenFor(viewerId, target.id()),
+                "offline",
+                null,
+                full.avatarDisplayUrl()
         );
     }
 
@@ -78,6 +105,9 @@ public class DtoMapper {
                             .map(defaults::urlFor)
                             .orElseGet(() -> defaults.urlFor(chat.title(), chat.username()));
         }
+        // Мьют с истёкшим сроком уже не считается заглушением.
+        boolean mutedNow = chat.mutedAt() != null
+                && (chat.mutedUntil() == null || chat.mutedUntil().isAfter(Instant.now()));
         return new ApiDtos.ChatDto(
                 chat.id().toString(),
                 chat.kind(),
@@ -90,9 +120,13 @@ public class DtoMapper {
                 enriched.lastMessageAt(),
                 enriched.peerOnline(),
                 enriched.peerLastSeenAt(),
+                enriched.peerStatus(),
                 enriched.peerTyping(),
                 enriched.unreadCount(),
-                displayUrl
+                displayUrl,
+                chat.pinnedAt() != null,
+                mutedNow,
+                mutedNow ? chat.mutedUntil() : null
         );
     }
 

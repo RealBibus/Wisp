@@ -15,7 +15,9 @@ public sealed record UserProfile(
     DateTimeOffset UpdatedAt,
     bool Online = false,
     DateTimeOffset? LastSeenAt = null,
-    string? AvatarDisplayUrl = null);
+    string? AvatarDisplayUrl = null,
+    string Status = "",
+    DateTimeOffset? StatusUntil = null);
 
 public sealed record AuthResult(
     UserProfile User,
@@ -38,6 +40,15 @@ public sealed record GithubPoll(
     string Status,
     AuthResult? Auth);
 
+public sealed record TelegramStart(
+    string Link,
+    string State,
+    DateTimeOffset ExpiresAt);
+
+public sealed record TelegramPoll(
+    string Status,
+    AuthResult? Auth);
+
 public sealed record ServerEntry(string Id, string Name, string Url);
 
 public sealed record LimitsConfig(
@@ -49,7 +60,12 @@ public sealed record LimitsConfig(
     public static LimitsConfig Default { get; } = new(4000, 300, 0, 524288000);
 }
 
-public sealed record PollOption(string Id, string Text, int Votes);
+public sealed record PollOption(string Id, string Text, int Votes)
+{
+    /// <summary>Display names of the users who picked this option (newer servers).
+    /// Older payloads omit it — treated as an empty list.</summary>
+    public IReadOnlyList<string> Voters { get; init; } = Array.Empty<string>();
+}
 
 public sealed record PollDto(
     string Id,
@@ -105,9 +121,14 @@ public sealed record ChatSummary(
     DateTimeOffset? LastMessageAt = null,
     bool PeerOnline = false,
     DateTimeOffset? PeerLastSeenAt = null,
+    string PeerStatus = "",
+    DateTimeOffset? PeerStatusUntil = null,
     bool PeerTyping = false,
     int UnreadCount = 0,
-    string? AvatarDisplayUrl = null)
+    string? AvatarDisplayUrl = null,
+    bool Pinned = false,
+    bool Muted = false,
+    DateTimeOffset? MutedUntil = null)
 {
     public bool IsFavorites => string.Equals(Kind, "favorites", StringComparison.Ordinal);
 

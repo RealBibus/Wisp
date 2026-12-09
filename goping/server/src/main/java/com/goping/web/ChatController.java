@@ -25,6 +25,7 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 @RestController
@@ -68,12 +69,19 @@ public class ChatController {
         return ResponseEntity.status(HttpStatus.CREATED).body(mapper.chat(chat));
     }
 
-    @PostMapping("/{chatId}/typing")
-    public ResponseEntity<Void> typing(@PathVariable String chatId, HttpServletRequest request) {
+    @PostMapping(value = "/{chatId}/typing")
+    public ResponseEntity<Void> typing(@PathVariable String chatId,
+                                       @RequestBody(required = false) Map<String, Object> body,
+                                       HttpServletRequest request) {
         UUID id = parseChatId(chatId);
         UUID userId = RequestContext.userId(request);
-        chats.markTyping(userId, id);
-        realtime.typing(id, userId);
+        boolean stopped = body != null && Boolean.TRUE.equals(body.get("stopped"));
+        if (stopped) {
+            chats.clearTyping(userId, id);
+        } else {
+            chats.markTyping(userId, id);
+        }
+        realtime.typing(id, userId, stopped);
         return ResponseEntity.noContent().build();
     }
 
@@ -83,6 +91,48 @@ public class ChatController {
         UUID userId = RequestContext.userId(request);
         MessageService.ReadResult result = messages.markRead(userId, id);
         realtime.messagesRead(id, userId, result.lastReadMessageId(), result.readAt());
+        return ResponseEntity.noContent().build();
+    }
+
+    /** Закрепить чат вверху списка для текущего аккаунта (на сервере). */
+    @PostMapping("/{chatId}/pin")
+    public ResponseEntity<Void> pinChat(@PathVariable String chatId, HttpServletRequest request) {
+        chats.setPinned(RequestContext.userId(request), parseChatId(chatId), true);
+        return ResponseEntity.noContent().build();
+    }
+
+    @DeleteMapping("/{chatId}/pin")
+    public ResponseEntity<Void> unpinChat(@PathVariable String chatId, HttpServletRequest request) {
+        chats.setPinned(RequestContext.userId(request), parseChatId(chatId), false);
+        return ResponseEntity.noContent().build();
+    }
+
+    /** Заглушить чат: без уведомлений о сообщениях и без входящих звонков.
+     * Тело опционально: {"minutes": 480} — мьют на срок, без тела — навсегда. */
+    @PostMapping("/{chatId}/mute")
+    public ResponseEntity<Void> muteChat(@PathVariable String chatId,
+                                         @RequestBody(required = false) MuteRequest body,
+                                         HttpServletRequest request) {
+        chats.setMuted(RequestContext.userId(request), parseChatId(chatId), true,
+                body == null ? null : body.minutes());
+        return ResponseEntity.noContent().build();
+    }
+
+    public record MuteRequest(Integer minutes) {
+    }
+
+    @DeleteMapping("/{chatId}/mute")
+    public ResponseEntity<Void> unmuteChat(@PathVariable String chatId, HttpServletRequest request) {
+        chats.setMuted(RequestContext.userId(request), parseChatId(chatId), false, null);
+        return ResponseEntity.noContent().build();
+    }
+
+    /** Удалить чат целиком для всех участников. */
+    @DeleteMapping("/{chatId}")
+    public ResponseEntity<Void> deleteChat(@PathVariable String chatId, HttpServletRequest request) {
+        UUID id = parseChatId(chatId);
+        UUID userId = RequestContext.userId(request);
+        chats.delete(userId, id);
         return ResponseEntity.noContent().build();
     }
 

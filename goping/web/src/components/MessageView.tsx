@@ -3,6 +3,7 @@ import type { ApiClient } from '../api';
 import type { ChatDto, MessageDto, PollDto } from '../types';
 import { formatClock, formatDuration, parseCallLog } from '../utils';
 import { Glyph } from './Icon';
+import { LinkPreview } from './LinkPreview';
 import { MediaMessage } from './MediaMessage';
 import { PollMessage } from './PollMessage';
 import { RichText } from './RichText';
@@ -14,6 +15,7 @@ interface Props {
   meId: string;
   chats: ChatDto[];
   allowDeleteOthers: boolean;
+  autoDownload: boolean;
   pollOverride?: PollDto;
   onOpenMedia: (url: string, fileName: string, kind: string) => void;
   onReply: (message: MessageDto) => void;
@@ -23,6 +25,8 @@ interface Props {
   onForward: (message: MessageDto) => void;
   onForwardTo: (chatId: string) => void;
   onVoted: (poll: PollDto) => void;
+  onRevote?: (message: MessageDto) => void;
+  onEndPoll?: (message: MessageDto) => void;
   onOpenPeer?: () => void;
 }
 
@@ -46,7 +50,7 @@ function replyPreview(text: string | null | undefined): string {
 export function MessageView(props: Props) {
   const { api, message, meId } = props;
   const own = message.sender?.id === meId;
-  const special = message.kind !== 'text';
+  const special = ['voice', 'photo', 'video', 'file', 'poll', 'call'].includes(message.kind);
   const [menu, setMenu] = useState<{ x: number; y: number; view: MenuView } | null>(null);
 
   useEffect(() => {
@@ -106,13 +110,22 @@ export function MessageView(props: Props) {
           </div>
         )}
         <div className="wpf-message-content">
-          {message.kind === 'voice' && <VoiceMessage api={api} message={message} />}
+          {message.kind === 'voice' && <VoiceMessage api={api} message={message} autoDownload={props.autoDownload} />}
           {(message.kind === 'photo' || message.kind === 'video' || message.kind === 'file')
-            && <MediaMessage api={api} message={message} onOpen={props.onOpenMedia} />}
+            && (
+              <MediaMessage
+                api={api}
+                message={message}
+                onOpen={props.onOpenMedia}
+                autoDownload={props.autoDownload}
+                insetTop={!!message.forwardedFromSenderNickname || !!message.replyTo}
+              />
+            )}
           {message.kind === 'poll'
             && <PollMessage api={api} message={message} pollOverride={props.pollOverride} onVoted={props.onVoted} />}
           {message.kind === 'call' && <CallLog message={message} />}
           {!special && <RichText text={message.text || ''} />}
+          {!special && <LinkPreview api={api} text={message.text || ''} own={own} />}
         </div>
         {message.pending && (
           <div className="wpf-upload-progress">
@@ -151,9 +164,18 @@ export function MessageView(props: Props) {
           {menu.view === 'main' && (
             <>
               <Action code="\uE8CA" label="Reply" onClick={() => { props.onReply(message); setMenu(null); }} />
+              {message.kind === 'text' && (
+                <Action code="" label="Copy Text" onClick={() => { void navigator.clipboard?.writeText(message.text).catch(() => {}); setMenu(null); }} />
+              )}
               {own && !special && <Action code="\uE70F" label="Edit" onClick={() => { props.onEdit(message); setMenu(null); }} />}
               <Action code="\uE72A" label="Forward" onClick={() => setMenu({ ...menu, view: 'forward' })} />
-              <Action code="\uE718" label="Pin" onClick={() => setMenu({ ...menu, view: 'pin' })} />
+              <Action code="\uE718" label={message.pinScope ? 'Unpin' : 'Pin'} onClick={() => setMenu({ ...menu, view: 'pin' })} />
+              {props.pollOverride && !props.pollOverride.closed && props.pollOverride.myVoteOptionId && (
+                <Action code="" label="Re-vote" onClick={() => { props.onRevote?.(message); setMenu(null); }} />
+              )}
+              {props.pollOverride && !props.pollOverride.closed && own && (
+                <Action code="" label="End poll" onClick={() => { props.onEndPoll?.(message); setMenu(null); }} />
+              )}
               <Action code="\uE74D" label="Delete" danger onClick={() => setMenu({ ...menu, view: 'delete' })} />
             </>
           )}
@@ -168,9 +190,15 @@ export function MessageView(props: Props) {
           )}
           {menu.view === 'pin' && (
             <>
+              {message.pinScope && (
+                <Action
+                  code="\uE77A"
+                  label={message.pinScope === 'chat' ? 'Unpin for me and peer' : 'Unpin for me'}
+                  onClick={() => { props.onPin(message, message.pinScope || 'me', false); setMenu(null); }}
+                />
+              )}
               <Action code="\uE718" label="Pin for me" onClick={() => { props.onPin(message, 'me', true); setMenu(null); }} />
               <Action code="\uE718" label="Pin for me and peer" onClick={() => { props.onPin(message, 'chat', true); setMenu(null); }} />
-              <Action code="\uE77A" label={message.pinScope === 'chat' ? 'Remove shared pin' : 'Remove my pin'} onClick={() => { props.onPin(message, message.pinScope || 'me', false); setMenu(null); }} />
               <Action code="\uE72B" label="Back" onClick={() => setMenu({ ...menu, view: 'main' })} />
             </>
           )}

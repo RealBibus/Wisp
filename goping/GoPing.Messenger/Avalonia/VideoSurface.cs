@@ -30,8 +30,13 @@ public class VideoSurface : Control
     public static readonly StyledProperty<Stretch> StretchProperty =
         AvaloniaProperty.Register<VideoSurface, Stretch>(nameof(Stretch), Stretch.Uniform);
 
+    /// <summary>Decoded frame width cap for the internal player (lower = cheaper).</summary>
+    public static readonly StyledProperty<uint> DecodeWidthProperty =
+        AvaloniaProperty.Register<VideoSurface, uint>(nameof(DecodeWidth), 480);
+
     private NativeVideoPlayer? _internalPlayer;
     private bool _inView;
+    private string? _playingPath;
     private static readonly global::Avalonia.Media.Immutable.ImmutableSolidColorBrush DarkFallback =
         new(Color.FromRgb(0x18, 0x1C, 0x24));
 
@@ -68,6 +73,12 @@ public class VideoSurface : Control
     {
         get => GetValue(StretchProperty);
         set => SetValue(StretchProperty, value);
+    }
+
+    public uint DecodeWidth
+    {
+        get => GetValue(DecodeWidthProperty);
+        set => SetValue(DecodeWidthProperty, value);
     }
 
     private NativeVideoPlayer? ActivePlayer => Player ?? _internalPlayer;
@@ -124,11 +135,16 @@ public class VideoSurface : Control
         {
             if (_internalPlayer is null)
             {
-                _internalPlayer = new NativeVideoPlayer(maxDecodeWidth: 480, muted: true) { Loop = true };
+                _internalPlayer = new NativeVideoPlayer(maxDecodeWidth: DecodeWidth, muted: true) { Loop = true };
                 _internalPlayer.FrameInvalidated += InvalidateNow;
             }
-            if (!_internalPlayer.IsPlaying)
+            // Switch media when SourcePath changes, not just when the player is idle:
+            // otherwise swapping one looping background video for another keeps the old one.
+            if (_playingPath != path || !_internalPlayer.IsPlaying)
+            {
+                _playingPath = path;
                 _internalPlayer.Play(path);
+            }
         }
         else
         {
@@ -142,6 +158,7 @@ public class VideoSurface : Control
         _internalPlayer.FrameInvalidated -= InvalidateNow;
         _internalPlayer.Dispose();
         _internalPlayer = null;
+        _playingPath = null;
         InvalidateVisual();
     }
 

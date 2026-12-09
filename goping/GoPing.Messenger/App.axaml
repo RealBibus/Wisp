@@ -7,6 +7,68 @@
         <FluentTheme />
         <materialIcons:MaterialIconStyles />
 
+        <!-- Slim scrollbars everywhere: the default Fluent bars are replaced app-wide
+             (chat, settings, text boxes, popups) by the quiet 8px bar with no track,
+             no arrow buttons, no hover growth. Dragging the thumb is a plain slider;
+             clicking beside it does nothing. -->
+        <Style Selector="ScrollBar[Orientation=Vertical]">
+            <Setter Property="Template">
+                <ControlTemplate TargetType="ScrollBar">
+                    <Border Background="Transparent">
+                        <Track x:Name="PART_Track"
+                               Minimum="{TemplateBinding Minimum}"
+                               Maximum="{TemplateBinding Maximum}"
+                               Value="{TemplateBinding Value, Mode=TwoWay}"
+                               ViewportSize="{TemplateBinding ViewportSize}"
+                               Orientation="{TemplateBinding Orientation}"
+                               IsDirectionReversed="True">
+                            <Thumb>
+                                <Thumb.Template>
+                                    <ControlTemplate TargetType="Thumb">
+                                        <Border Margin="2,0" Background="{TemplateBinding Background}" CornerRadius="3" />
+                                    </ControlTemplate>
+                                </Thumb.Template>
+                            </Thumb>
+                        </Track>
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+            <Setter Property="Width" Value="8" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="CornerRadius" Value="4" />
+        </Style>
+        <Style Selector="ScrollBar[Orientation=Horizontal]">
+            <Setter Property="Template">
+                <ControlTemplate TargetType="ScrollBar">
+                    <Border Background="Transparent">
+                        <Track x:Name="PART_Track"
+                               Minimum="{TemplateBinding Minimum}"
+                               Maximum="{TemplateBinding Maximum}"
+                               Value="{TemplateBinding Value, Mode=TwoWay}"
+                               ViewportSize="{TemplateBinding ViewportSize}"
+                               Orientation="{TemplateBinding Orientation}">
+                            <Thumb>
+                                <Thumb.Template>
+                                    <ControlTemplate TargetType="Thumb">
+                                        <Border Margin="0,2" Background="{TemplateBinding Background}" CornerRadius="3" />
+                                    </ControlTemplate>
+                                </Thumb.Template>
+                            </Thumb>
+                        </Track>
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+            <Setter Property="Height" Value="8" />
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="CornerRadius" Value="4" />
+        </Style>
+        <Style Selector="ScrollBar Thumb">
+            <Setter Property="Background" Value="{DynamicResource BorderBrush}" />
+            <Setter Property="Opacity" Value="0.85" />
+        </Style>
+
         <!-- Popup windows paint their own light background by default; popups here
              always carry a full-size themed card, so the root stays transparent. -->
         <Style Selector="PopupRoot">
@@ -26,6 +88,18 @@
             </Setter>
         </Style>
 
+        <!-- Poll option row: the fill bar is a transparent-track ProgressBar. -->
+        <Style Selector="ProgressBar.pollFill">
+            <Setter Property="Height" Value="36" />
+            <Setter Property="MinHeight" Value="36" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Background" Value="#22808A9C" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Opacity" Value="0.35" />
+        </Style>
+
         <!-- App-level so popups (PopupRoot has no access to window styles) get them. -->
         <Style Selector="Button.ghost">
             <Setter Property="Height" Value="34" />
@@ -42,6 +116,36 @@
             <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
         </Style>
         <Style Selector="Button.ghost:pressed">
+            <Setter Property="Background" Value="{DynamicResource SelectedBrush}" />
+        </Style>
+        <!-- Media tiles wrap their content in a ghost button; a hover rectangle
+             around a photo/file card looks like a stuck frame — keep it clean. -->
+        <Style Selector="Button.ghost.mediaOpen">
+            <Setter Property="CornerRadius" Value="14" />
+        </Style>
+        <Style Selector="Button.ghost.mediaOpen:pointerover">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+        </Style>
+        <Style Selector="Button.ghost.mediaOpen:pressed">
+            <Setter Property="Background" Value="Transparent" />
+        </Style>
+        <!-- Forward dialog target row: full-width hover card with avatar + title. -->
+        <Style Selector="Button.forwardTarget">
+            <Setter Property="Height" Value="52" />
+            <Setter Property="Padding" Value="10,0" />
+            <Setter Property="Margin" Value="0,1" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="CornerRadius" Value="10" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="Cursor" Value="Hand" />
+        </Style>
+        <Style Selector="Button.forwardTarget:pointerover">
+            <Setter Property="Background" Value="{DynamicResource SurfaceHoverBrush}" />
+        </Style>
+        <Style Selector="Button.forwardTarget:pressed">
             <Setter Property="Background" Value="{DynamicResource SelectedBrush}" />
         </Style>
 
@@ -64,6 +168,37 @@
         <Style Selector="Button.messageMenuAction:pressed">
             <Setter Property="Background" Value="{DynamicResource SelectedBrush}" />
         </Style>
+
+        <!-- Indeterminate loading spinner: rotates the Material "Loading" glyph forever. -->
+        <Style Selector="materialIcons|MaterialIcon.spinner">
+            <Setter Property="Foreground" Value="#9AA0A6" />
+            <Setter Property="RenderTransform">
+                <Setter.Value>
+                    <RotateTransform Angle="0" />
+                </Setter.Value>
+            </Setter>
+            <Style.Animations>
+                <Animation Duration="0:0:0.9" IterationCount="INFINITE">
+                    <KeyFrame Cue="0%">
+                        <Setter Property="RotateTransform.Angle" Value="0" />
+                    </KeyFrame>
+                    <KeyFrame Cue="100%">
+                        <Setter Property="RotateTransform.Angle" Value="360" />
+                    </KeyFrame>
+                </Animation>
+            </Style.Animations>
+        </Style>
+
+        <!-- Message context menu: muted action icons, red for destructive rows. -->
+        <Style Selector="Border.msgMenu materialIcons|MaterialIcon">
+            <Setter Property="Foreground" Value="{DynamicResource FaintBrush}" />
+        </Style>
+        <Style Selector="Border.msgMenu Button.danger materialIcons|MaterialIcon">
+            <Setter Property="Foreground" Value="#E5484D" />
+        </Style>
+        <Style Selector="Border.msgMenu TextBlock">
+            <Setter Property="FontSize" Value="13" />
+        </Style>
         <Style Selector="ToggleButton.ghost">
             <Setter Property="Height" Value="34" />
             <Setter Property="Padding" Value="10,0" />
@@ -79,6 +214,104 @@
         </Style>
         <Style Selector="ToggleButton.ghost:pointerover">
             <Setter Property="Background" Value="{DynamicResource SurfaceHoverBrush}" />
+        </Style>
+
+        <!-- ===== Discord-style context menus =====
+             These live in App.axaml on purpose: context menus open in a separate
+             popup root, so Window.Styles never reach them. -->
+        <Style Selector="ContextMenu">
+            <Setter Property="Background" Value="{DynamicResource SurfaceBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
+            <Setter Property="Padding" Value="6" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="1"
+                            CornerRadius="10"
+                            Padding="{TemplateBinding Padding}"
+                            BoxShadow="0 10 32 0 #40101018">
+                        <ItemsPresenter />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+
+        <!-- Flat rounded row: icon chip area comes from MenuItem.Icon, plus a
+             right-edge-aligned submenu popup for items with children (Mute durations). -->
+        <Style Selector="MenuItem">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="MinHeight" Value="32" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Panel>
+                        <Border Name="PART_Root" Background="{TemplateBinding Background}"
+                                CornerRadius="7" Padding="9,6">
+                            <Grid ColumnDefinitions="Auto,*,Auto">
+                                <ContentPresenter Name="PART_IconPresenter"
+                                                  Content="{TemplateBinding Icon}"
+                                                  Width="16" Height="16"
+                                                  VerticalAlignment="Center"
+                                                  Margin="0,0,10,0"
+                                                  IsVisible="{TemplateBinding Icon, Converter={x:Static ObjectConverters.IsNotNull}}" />
+                                <ContentPresenter Name="PART_HeaderPresenter"
+                                                  Grid.Column="1"
+                                                  Content="{TemplateBinding Header}"
+                                                  VerticalAlignment="Center" />
+                                <Path x:Name="PART_Chevron" Grid.Column="2" Data="M0,0 L4,4 L0,8" Stroke="{DynamicResource FaintBrush}"
+                                      StrokeThickness="1.5" VerticalAlignment="Center" Margin="8,0,0,0"
+                                      Stretch="None" IsVisible="False" />
+                            </Grid>
+                        </Border>
+                        <!-- Must be named PART_Popup: MenuItem locates it to keep the
+                             submenu open while the pointer moves into it. -->
+                        <Popup x:Name="PART_Popup"
+                               IsOpen="{TemplateBinding IsSubMenuOpen, Mode=TwoWay}"
+                               PlacementMode="RightEdgeAlignedTop">
+                            <Border Background="{DynamicResource SurfaceBrush}"
+                                    BorderBrush="{DynamicResource BorderBrush}"
+                                    BorderThickness="1" CornerRadius="10" Padding="6"
+                                    BoxShadow="0 10 32 0 #40101018">
+                                <ItemsPresenter />
+                            </Border>
+                        </Popup>
+                    </Panel>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <!-- Chevron only for items that open a submenu (opt-in via Classes="parent"). -->
+        <Style Selector="MenuItem.parent /template/ Path#PART_Chevron">
+            <Setter Property="IsVisible" Value="True" />
+        </Style>
+        <Style Selector="MenuItem:pointerover /template/ Border#PART_Root">
+            <Setter Property="Background" Value="{DynamicResource SurfaceHoverBrush}" />
+        </Style>
+        <Style Selector="MenuItem:pressed /template/ Border#PART_Root">
+            <Setter Property="Background" Value="{DynamicResource BorderBrush}" />
+        </Style>
+        <Style Selector="MenuItem.danger">
+            <Setter Property="Foreground" Value="{DynamicResource DangerBrush}" />
+        </Style>
+        <!-- Mute duration rows: a notch smaller, grouped under the bell item -->
+        <Style Selector="MenuItem.subItem">
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="Foreground" Value="{DynamicResource MutedBrush}" />
+            <Setter Property="MinHeight" Value="28" />
+        </Style>
+
+        <Style Selector="ContextMenu Separator">
+            <Setter Property="Height" Value="1" />
+            <Setter Property="Margin" Value="6,5" />
+            <Setter Property="Background" Value="{DynamicResource BorderBrush}" />
+        </Style>
+
+        <!-- App-wide font: bundled Inter (same faces the web client serves).
+             Controls inherit FontFamily from the window, so this covers all UI. -->
+        <Style Selector="Window">
+            <Setter Property="FontFamily" Value="avares://GoPing/Assets/Fonts/Inter-Regular.ttf#Inter" />
         </Style>
     </Application.Styles>
 

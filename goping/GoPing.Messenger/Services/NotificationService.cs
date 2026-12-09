@@ -1,5 +1,6 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform;
@@ -9,20 +10,19 @@ namespace GoPing.Services;
 
 public sealed record NotificationAction(string Text, Action OnClick);
 
-/// <summary>Lightweight, focus-stealing-free toast cards for desktop notifications.</summary>
+/// <summary>Стилизованные тосты-уведомления в едином стиле приложения.
+/// Все карточки живут в ОДНОМ окне-хосте (без россыпи отдельных окон):
+/// новые выезжают справа с анимацией, при двух и более уведомлениях
+/// появляется кнопка «Скрыть всё».</summary>
 public static class NotificationService
 {
-    private static readonly List<Window> Active = new();
-    /// <summary>Max cards visible at once (settings); extra notifications are dropped.</summary>
+    /// <summary>Максимум карточек одновременно (настройки); лишние сбрасываются.</summary>
     public static int MaxVisible { get; set; } = 3;
-    /// <summary>"Native" — own toast cards; "System" — Windows notifications.</summary>
+    /// <summary>"Native" — свои карточки; "System" — тосты Windows.</summary>
     public static string Style { get; set; } = "Native";
-    private static readonly IBrush Surface = new SolidColorBrush(Color.FromRgb(30, 34, 41));
-    private static readonly IBrush BorderBrush = new SolidColorBrush(Color.FromRgb(56, 62, 72));
-    private static readonly IBrush TextBrush = new SolidColorBrush(Color.FromRgb(244, 246, 249));
-    private static readonly IBrush MutedBrush = new SolidColorBrush(Color.FromRgb(176, 182, 192));
-    private static readonly IBrush AccentBrush = new SolidColorBrush(Color.FromRgb(91, 154, 116));
-    private static readonly IBrush AccentSoft = new SolidColorBrush(Color.FromRgb(38, 55, 45));
+
+    private static NotificationHost? _host;
+    private static readonly object HostLock = new();
 
     public static void ShowMessage(string title, string body, NotificationAction? action = null)
         => Show(title, body, action, toastIcon: "Message");
@@ -46,21 +46,22 @@ public static class NotificationService
                 ShowSystemToast(title, body);
                 return;
             }
-            // Cap the number of simultaneously visible native cards.
-            if (Active.Count >= Math.Max(1, MaxVisible)) return;
-            var window = new ToastWindow(title, body, action, lifetime ?? TimeSpan.FromSeconds(7), toastIcon);
-            Active.Add(window);
-            window.Closed += (_, _) =>
+            lock (HostLock)
             {
-                Active.Remove(window);
-                Reposition();
-            };
-            window.Opened += (_, _) => Reposition();
-            window.Show();
-            Reposition();
-            Dispatcher.UIThread.Post(Reposition);
+                _host ??= new NotificationHost();
+                _host.Push(title, body, action, lifetime ?? TimeSpan.FromSeconds(7), toastIcon);
+            }
         }
+        if (Dispatcher.UIThread.CheckAccess()) Run();
+        else Dispatcher.UIThread.Post(Run);
+    }
 
+    public static void Clear()
+    {
+        void Run()
+        {
+            lock (HostLock) _host?.HideAll();
+        }
         if (Dispatcher.UIThread.CheckAccess()) Run();
         else Dispatcher.UIThread.Post(Run);
     }
@@ -105,54 +106,31 @@ $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
         });
     }
 
-    public static void Clear()
+    private const int ShadowRoom = 24;
+    private const double CardWidth = 380;
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct Win32Point
     {
-        void Run()
-        {
-            foreach (Window window in Active.ToList())
-                window.Close();
-            Active.Clear();
-        }
-        if (Dispatcher.UIThread.CheckAccess()) Run();
-        else Dispatcher.UIThread.Post(Run);
+        public int X;
+        public int Y;
     }
 
-    /// <summary>Stacks toasts from the bottom right corner of the screen where the
-    /// mouse cursor is (multi-monitor), falling back to the primary screen.</summary>
-    private static void Reposition()
-    {
-        if (Active.Count == 0) return;
-        Screen? screen = null;
-        if (OperatingSystem.IsWindows() && GetCursorPos(out Win32Point cursor))
-            screen = Active[0].Screens.ScreenFromPoint(new PixelPoint(cursor.X, cursor.Y));
-        screen ??= Active[0].Screens.Primary;
-        if (screen is null) return;
-        PixelRect area = screen.WorkingArea;
-        double scale = Active[0].RenderScaling <= 0 ? 1 : Active[0].RenderScaling;
-        double cardBottom = area.Y + area.Height - 16;
-        foreach (Window window in Active.AsEnumerable().Reverse())
-        {
-            double shadowPx = ShadowRoom * scale;
-            double cardWidth = Math.Max(120, (window.Width - 2 * ShadowRoom) * scale);
-            double cardHeight = Math.Max(80, (window.Bounds.Height - 2 * ShadowRoom) * scale);
-            // The card (not the shadow room) must sit 16px from the screen edges.
-            int x = (int)Math.Round(area.X + area.Width - 16 - shadowPx - cardWidth);
-            int y = (int)Math.Round(cardBottom - shadowPx - cardHeight);
-            y = Math.Max(area.Y + 8, y);
-            window.Position = new PixelPoint(x, y);
-            cardBottom = y + shadowPx - 10;
-        }
-    }
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static extern bool GetCursorPos(out Win32Point point);
 
-    private sealed class ToastWindow : Window
+    /// <summary>Одно прозрачное окно-хост у нижнего правого края экрана: внутри
+    /// стопка карточек и кнопка «Hide all». Показывается, пока есть карточки.</summary>
+    private sealed class NotificationHost : Window
     {
-        private readonly DispatcherTimer _timer;
+        private readonly StackPanel _stack = new() { Spacing = 10 };
+        private readonly Border _hideAllBar;
+        private int _liveCards;
 
-        public ToastWindow(string title, string body, NotificationAction? action,
-            TimeSpan lifetime, string toastIcon)
+        public NotificationHost()
         {
-            Width = 380 + 2 * ShadowRoom;
-            SizeToContent = SizeToContent.Height;
+            Width = CardWidth + 2 * ShadowRoom;
             SystemDecorations = SystemDecorations.None;
             ShowInTaskbar = false;
             ShowActivated = false;
@@ -162,10 +140,67 @@ $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
             Background = Brushes.Transparent;
             TransparencyLevelHint = new[] { WindowTransparencyLevel.Transparent };
 
+            _hideAllBar = new Border
+            {
+                Margin = new Thickness(ShadowRoom, 0, ShadowRoom, 4),
+                HorizontalAlignment = HorizontalAlignment.Right,
+                IsVisible = false,
+                Child = new Button
+                {
+                    Content = "Скрыть все",
+                    FontSize = 12,
+                    Padding = new Thickness(12, 4),
+                    CornerRadius = new CornerRadius(8),
+                    Background = new SolidColorBrush(Color.FromRgb(56, 62, 72)),
+                    Foreground = new SolidColorBrush(Color.FromRgb(206, 212, 220)),
+                },
+            };
+            ((Button)_hideAllBar.Child!).Click += (_, _) => HideAll();
+
+            var shell = new StackPanel
+            {
+                VerticalAlignment = VerticalAlignment.Bottom,
+                Children = { _hideAllBar, _stack },
+            };
+            Content = new Border { Padding = new Thickness(ShadowRoom), Child = shell };
+            // Контент меняет высоту: держим хост прижатым к нижнему краю.
+            PositionChanged += (_, _) => { };
+        }
+
+        public void Push(string title, string body, NotificationAction? action, TimeSpan lifetime, string toastIcon)
+        {
+            if (!Dispatcher.UIThread.CheckAccess())
+            {
+                Dispatcher.UIThread.Post(() => Push(title, body, action, lifetime, toastIcon));
+                return;
+            }
+            if (_liveCards >= Math.Max(1, MaxVisible)) return;
+
+            var card = BuildCard(title, body, action, toastIcon);
+            _stack.Children.Add(card);
+            _liveCards++;
+            _hideAllBar.IsVisible = _liveCards > 1;
+
+            if (!IsVisible) PlaceAndShow();
+            else PositionHost();
+
+            _ = PlayEntranceAsync(card);
+
+            var timer = new DispatcherTimer { Interval = lifetime };
+            timer.Tick += (_, _) =>
+            {
+                timer.Stop();
+                _ = RemoveCardAsync(card);
+            };
+            timer.Start();
+        }
+
+        private Border BuildCard(string title, string body, NotificationAction? action, string toastIcon)
+        {
+            Border card = null!;
             var content = new Grid
             {
                 ColumnDefinitions = new ColumnDefinitions("Auto,*"),
-                RowDefinitions = new RowDefinitions("Auto"),
             };
 
             var icon = new Border
@@ -173,7 +208,7 @@ $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
                 Width = 38,
                 Height = 38,
                 CornerRadius = new CornerRadius(11),
-                Background = AccentSoft,
+                Background = new SolidColorBrush(Color.FromRgb(38, 55, 45)),
                 VerticalAlignment = VerticalAlignment.Top,
                 Child = new Material.Icons.Avalonia.MaterialIcon
                 {
@@ -181,24 +216,20 @@ $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
                         ? parsed : Material.Icons.MaterialIconKind.Message,
                     Width = 18,
                     Height = 18,
-                    Foreground = AccentBrush,
+                    Foreground = new SolidColorBrush(Color.FromRgb(91, 154, 116)),
                     HorizontalAlignment = HorizontalAlignment.Center,
                     VerticalAlignment = VerticalAlignment.Center,
                 },
             };
             content.Children.Add(icon);
 
-            var text = new StackPanel
-            {
-                Margin = new Thickness(12, 0, 0, 0),
-                Spacing = 3,
-            };
+            var text = new StackPanel { Margin = new Thickness(12, 0, 0, 0), Spacing = 3 };
             text.Children.Add(new TextBlock
             {
                 Text = title,
                 FontSize = 13.5,
                 FontWeight = FontWeight.SemiBold,
-                Foreground = TextBrush,
+                Foreground = new SolidColorBrush(Color.FromRgb(244, 246, 249)),
                 TextTrimming = TextTrimming.CharacterEllipsis,
             });
             if (!string.IsNullOrWhiteSpace(body))
@@ -207,7 +238,7 @@ $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
                 {
                     Text = body,
                     FontSize = 12,
-                    Foreground = MutedBrush,
+                    Foreground = new SolidColorBrush(Color.FromRgb(176, 182, 192)),
                     TextWrapping = TextWrapping.Wrap,
                     MaxHeight = 46,
                     TextTrimming = TextTrimming.CharacterEllipsis,
@@ -222,22 +253,19 @@ $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
                     Margin = new Thickness(0, 7, 0, 0),
                     Padding = new Thickness(12, 4),
                     FontSize = 12,
-                    Background = AccentBrush,
+                    Background = new SolidColorBrush(Color.FromRgb(91, 154, 116)),
                     Foreground = Brushes.White,
                     CornerRadius = new CornerRadius(8),
                 };
                 button.Click += (_, _) =>
                 {
                     try { action.OnClick(); } catch { }
-                    Close();
+                    _ = RemoveCardAsync(card);
                 };
                 text.Children.Add(button);
             }
             Grid.SetColumn(text, 1);
             content.Children.Add(text);
-
-            var grid = new Grid();
-            grid.Children.Add(content);
 
             var close = new Button
             {
@@ -249,104 +277,151 @@ $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
                 HorizontalAlignment = HorizontalAlignment.Right,
                 VerticalAlignment = VerticalAlignment.Top,
                 Background = Brushes.Transparent,
-                Foreground = MutedBrush,
+                Foreground = new SolidColorBrush(Color.FromRgb(176, 182, 192)),
                 CornerRadius = new CornerRadius(7),
             };
-            close.Click += (_, _) => Close();
-            grid.Children.Add(close);
+            Grid.SetColumn(close, 1);
+            content.Children.Add(close);
 
-            var card = new Border
+            var cardBorder = new Border
             {
-                Background = Surface,
+                Background = new SolidColorBrush(Color.FromRgb(30, 34, 41)),
                 CornerRadius = new CornerRadius(15),
-                BorderBrush = BorderBrush,
+                BorderBrush = new SolidColorBrush(Color.FromRgb(56, 62, 72)),
                 BorderThickness = new Thickness(1),
                 Padding = new Thickness(14, 13, 12, 13),
                 BoxShadow = BoxShadows.Parse("0 12 32 0 #66000000"),
-                Child = grid,
-                // Entrance: slide in from the right edge + fade, like Windows toasts.
+                Child = content,
+                // Стартовое состояние до анимации входа.
                 Opacity = 0,
                 RenderTransform = new TranslateTransform(60, 0),
             };
-            // Room for the soft shadow so it is never clipped into a square frame.
-            var shell = new Border { Padding = new Thickness(ShadowRoom), Child = card };
-            content.Margin = new Thickness(0);
-            Content = shell;
-
-            PointerPressed += (_, _) =>
+            card = cardBorder;
+            close.Click += (_, _) => _ = RemoveCardAsync(card);
+            card.PointerPressed += (_, _) =>
             {
                 if (action is null) return;
                 try { action.OnClick(); } catch { }
-                Close();
+                _ = RemoveCardAsync(card);
             };
 
-            _timer = new DispatcherTimer { Interval = lifetime };
-            _timer.Tick += (_, _) => { _timer.Stop(); Close(); };
-            // Position before and after the layout settles: setting Position only
-            // during Opened can leave the toast at the default (top-left) spot.
-            Opened += (_, _) =>
+            return card;
+        }
+
+        private async System.Threading.Tasks.Task RemoveCardAsync(Border card)
+        {
+            if (!Dispatcher.UIThread.CheckAccess())
             {
-                _timer.Start();
-                Reposition();
-                global::Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+                Dispatcher.UIThread.Post(() => _ = RemoveCardAsync(card));
+                return;
+            }
+            if (!ReferenceEquals(card.Parent, _stack)) return;
+            try
+            {
+                var exit = new global::Avalonia.Animation.Animation
                 {
-                    Reposition();
-                    _ = PlayEntranceAsync(card);
-                });
+                    Duration = TimeSpan.FromMilliseconds(160),
+                    Easing = new global::Avalonia.Animation.Easings.CubicEaseIn(),
+                    Children =
+                    {
+                        new global::Avalonia.Animation.KeyFrame
+                        {
+                            Cue = new global::Avalonia.Animation.Cue(0.0),
+                            Setters =
+                            {
+                                new global::Avalonia.Styling.Setter(Border.OpacityProperty, 1.0),
+                                new global::Avalonia.Styling.Setter(TranslateTransform.XProperty, 0d),
+                            },
+                        },
+                        new global::Avalonia.Animation.KeyFrame
+                        {
+                            Cue = new global::Avalonia.Animation.Cue(1.0),
+                            Setters =
+                            {
+                                new global::Avalonia.Styling.Setter(Border.OpacityProperty, 0.0),
+                                new global::Avalonia.Styling.Setter(TranslateTransform.XProperty, 60d),
+                            },
+                        },
+                    },
+                };
+                await exit.RunAsync(card);
+            }
+            catch { /* анимация не критична */ }
+            if (ReferenceEquals(card.Parent, _stack)) _stack.Children.Remove(card);
+            _liveCards--;
+            _hideAllBar.IsVisible = _liveCards > 1;
+            if (_liveCards == 0) Hide();
+            else PositionHost();
+        }
+
+        public void HideAll()
+        {
+            var cards = _stack.Children.OfType<Border>().ToList();
+            foreach (var card in cards) _ = RemoveCardAsync(card);
+        }
+
+        private void PlaceAndShow()
+        {
+            PositionHost();
+            Show();
+            Dispatcher.UIThread.Post(PositionHost);
+        }
+
+        /// <summary>Хост прижат к правому нижнему углу экрана под курсором.</summary>
+        private void PositionHost()
+        {
+            Screen? screen = null;
+            if (OperatingSystem.IsWindows() && GetCursorPos(out Win32Point cursor))
+                screen = Screens.ScreenFromPoint(new PixelPoint(cursor.X, cursor.Y));
+            screen ??= Screens.Primary;
+            if (screen is null) return;
+            PixelRect area = screen.WorkingArea;
+            double scale = RenderScaling <= 0 ? 1 : RenderScaling;
+            double height = Bounds.Height * scale;
+            double width = Width * scale;
+            int x = (int)Math.Round(area.X + area.Width - 16 - ShadowRoom * scale - width + ShadowRoom * scale);
+            int y = (int)Math.Round(area.Y + area.Height - 16 - ShadowRoom * scale - height);
+            Position = new PixelPoint(x, Math.Max(area.Y + 8, y));
+        }
+
+        private static async System.Threading.Tasks.Task PlayEntranceAsync(Border card)
+        {
+            var animation = new global::Avalonia.Animation.Animation
+            {
+                Duration = TimeSpan.FromMilliseconds(240),
+                Easing = new global::Avalonia.Animation.Easings.CubicEaseOut(),
+                Children =
+                {
+                    new global::Avalonia.Animation.KeyFrame
+                    {
+                        Cue = new global::Avalonia.Animation.Cue(0.0),
+                        Setters =
+                        {
+                            new global::Avalonia.Styling.Setter(Border.OpacityProperty, 0.0),
+                            new global::Avalonia.Styling.Setter(TranslateTransform.XProperty, 60d),
+                        },
+                    },
+                    new global::Avalonia.Animation.KeyFrame
+                    {
+                        Cue = new global::Avalonia.Animation.Cue(1.0),
+                        Setters =
+                        {
+                            new global::Avalonia.Styling.Setter(Border.OpacityProperty, 1.0),
+                            new global::Avalonia.Styling.Setter(TranslateTransform.XProperty, 0d),
+                        },
+                    },
+                },
             };
-        }
-    }
-
-    private static async global::System.Threading.Tasks.Task PlayEntranceAsync(Border card)
-    {
-        var animation = new global::Avalonia.Animation.Animation
-        {
-            Duration = TimeSpan.FromMilliseconds(240),
-            Easing = new global::Avalonia.Animation.Easings.CubicEaseOut(),
-            Children =
+            try
             {
-                new global::Avalonia.Animation.KeyFrame
-                {
-                    Cue = new global::Avalonia.Animation.Cue(0.0),
-                    Setters =
-                    {
-                        new global::Avalonia.Styling.Setter(Border.OpacityProperty, 0.0),
-                        new global::Avalonia.Styling.Setter(TranslateTransform.XProperty, 60d),
-                    },
-                },
-                new global::Avalonia.Animation.KeyFrame
-                {
-                    Cue = new global::Avalonia.Animation.Cue(1.0),
-                    Setters =
-                    {
-                        new global::Avalonia.Styling.Setter(Border.OpacityProperty, 1.0),
-                        new global::Avalonia.Styling.Setter(TranslateTransform.XProperty, 0d),
-                    },
-                },
-            },
-        };
-        try
-        {
-            await animation.RunAsync(card);
-            card.Opacity = 1;
-            if (card.RenderTransform is TranslateTransform translate) translate.X = 0;
-        }
-        catch
-        {
-            card.Opacity = 1;
+                await animation.RunAsync(card);
+                card.Opacity = 1;
+                if (card.RenderTransform is TranslateTransform translate) translate.X = 0;
+            }
+            catch
+            {
+                card.Opacity = 1;
+            }
         }
     }
-
-    private const int ShadowRoom = 24;
-
-    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
-    private struct Win32Point
-    {
-        public int X;
-        public int Y;
-    }
-
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
-    private static extern bool GetCursorPos(out Win32Point point);
 }

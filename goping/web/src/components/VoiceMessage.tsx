@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ApiClient } from '../api';
 import type { MessageDto } from '../types';
+import { cachedMediaUrl } from '../mediaCache';
 import { Icon } from './Icon';
+import { renderVoiceWav16k } from '../voiceFeatures';
 import {
   cycleVoiceSpeed,
   formatDuration,
@@ -16,9 +18,10 @@ import {
 interface Props {
   api: ApiClient;
   message: MessageDto;
+  autoDownload: boolean;
 }
 
-export function VoiceMessage({ api, message }: Props) {
+export function VoiceMessage({ api, message, autoDownload }: Props) {
   const voice = parseVoice(message);
   const fallbackDuration = voice?.durationSec || 0;
   const audioRef = useRef<HTMLAudioElement>(null);
@@ -26,17 +29,54 @@ export function VoiceMessage({ api, message }: Props) {
   const [duration, setDuration] = useState(fallbackDuration);
   const [position, setPosition] = useState(0);
   const [playing, setPlaying] = useState(false);
+  const [requested, setRequested] = useState(autoDownload);
   const [speed, setSpeed] = useState(() => getVoiceSpeed());
   const [listened, setListened] = useState(() => wasVoiceListened(message.id));
   const [error, setError] = useState('');
+  // Расшифровка голосового: '' — ещё не запрашивали; null — модель не знает текст.
+  const [transcript, setTranscript] = useState<string | null>(null);
+  const [transcriptSource, setTranscriptSource] = useState('');
+  const [transcribing, setTranscribing] = useState(false);
+  const wavRef = useRef<Blob | null>(null);
+  const transcriptFetched = useRef(false);
+  const shouldLoad = autoDownload || requested;
+
+  useEffect(() => { if (autoDownload) setRequested(true); }, [autoDownload]);
+
+  // Уже сохранённая расшифровка (своя правка или гипотеза модели) — показать сразу.
+  useEffect(() => {
+    if (transcriptFetched.current) return;
+    transcriptFetched.current = true;
+    void api.getVoiceTranscript(message.id)
+      .then((result) => {
+        if (result.text) {
+          setTranscript(result.text);
+          setTranscriptSource(result.source);
+        }
+      })
+      .catch(() => { /* нет расшифровки — покажем кнопку */ });
+  }, [api, message.id]);
+
+  // Расшифровка пришла по realtime (например, собеседник поправил текст).
+  useEffect(() => {
+    if (message.transcript?.text) {
+      setTranscript(message.transcript.text);
+      setTranscriptSource(message.transcript.source || 'user');
+    }
+  }, [message.transcript?.text, message.transcript?.source]);
+
+  useEffect(() => { if (autoDownload) setRequested(true); }, [autoDownload]);
 
   useEffect(() => () => {
     audioRef.current?.pause();
   }, []);
 
   useEffect(() => {
-    if (audioRef.current && voice) audioRef.current.src = api.mediaUrl(voice.url || '');
-  }, [api, voice?.url]);
+    if (shouldLoad && audioRef.current && voice) {
+      const source = api.mediaUrl(voice.url || '');
+      void cachedMediaUrl(source).then((value) => { if (audioRef.current) audioRef.current.src = value; });
+    }
+  }, [api, voice?.url, shouldLoad]);
 
   // Одна скорость на все голосовые сообщения; изменение сразу видно всем.
   useEffect(() => {
@@ -48,8 +88,76 @@ export function VoiceMessage({ api, message }: Props) {
     return <span className="plain-text">{message.text}</span>;
   }
 
-  const audio = audioRef.current;
+  // ---------- расшифровка ----------
 
+  const analyze = async () => {
+    if (transcribing || !voice) return;
+    setTranscribing(true);
+    setError('');
+    try {
+      const source = api.mediaUrl(voice.url || '');
+      const resolved = await cachedMediaUrl(source);
+      const response = await fetch(resolved || source);
+      const bytes = await response.arrayBuffer();
+      if (!wavRef.current) {
+        wavRef.current = await renderVoiceWav16k(bytes);
+      }
+      const result = await api.recognizeVoice(message.id, wavRef.current);
+      setTranscript(result.text || '');
+      setTranscriptSource(result.source || 'none');
+    } catch (e) {
+      setTranscript('');
+      setTranscriptSource('none');
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setTranscribing(false);
+    }
+  };
+
+  const transcriptBlock = (
+    <div className="voice-transcript">
+      {transcribing ? (
+        <span className="voice-transcript-status"><Icon name="refresh" size={13} className="spin" /> Распознаю…</span>
+      ) : transcript === null || transcript === '' ? (
+        <>
+          <button className="voice-transcript-button" onClick={() => void analyze()} title="Расшифровать голосовое">
+            <Icon name="message" size={13} /> Расшифровать
+          </button>
+          {transcript !== null && transcript === '' && (
+            <span className="voice-transcript-hint">Речь не распознана</span>
+          )}
+        </>
+      ) : (
+        <span className="voice-transcript-text">«{transcript}»</span>
+      )}
+    </div>
+  );
+
+  if (!shouldLoad) {
+    return (
+      <>
+      <div className="voice-message voice-download">
+        <button
+          className="voice-play"
+          onClick={() => setRequested(true)}
+          aria-label="Download voice message"
+          title="Download"
+        >
+          <Icon name="download" size={15} />
+        </button>
+        <div className="voice-body">
+          <div className="voice-download-copy">
+            <b>Voice message</b>
+            <small>{formatDuration(duration)} · tap to download</small>
+          </div>
+        </div>
+      </div>
+      {transcriptBlock}
+    </>
+  );
+  }
+
+  const audio = audioRef.current;
   const markListened = () => {
     markVoiceListened(message.id);
     setListened(true);
@@ -97,6 +205,7 @@ export function VoiceMessage({ api, message }: Props) {
   });
 
   return (
+    <>
     <div className="voice-message">
       <audio
         ref={audioRef}
@@ -128,7 +237,7 @@ export function VoiceMessage({ api, message }: Props) {
           {bars.map((height, index) => (
             <span
               key={index}
-              style={{ height: `${height}px`, opacity: index / bars.length <= ratio ? 1 : 0.42 }}
+              style={{ height: `${height}px`, opacity: index / bars.length <= ratio ? 1 : 0.45 }}
             />
           ))}
         </div>
@@ -151,7 +260,11 @@ export function VoiceMessage({ api, message }: Props) {
           <div className="voice-track-fill" style={{ width: `${ratio * 100}%` }} />
         </div>
         <div className="voice-meta">
-          <span>{playing ? `${formatDuration(position)} / ${formatDuration(duration)}` : formatDuration(duration)}</span>
+          <span>
+            {position > 0
+              ? `${playing ? 'Playing' : 'Paused'} ${formatDuration(position)} / ${formatDuration(duration)}`
+              : formatDuration(duration)}
+          </span>
           {listened && <span className="listened" title="Listened"><Icon name="check" size={13} /></span>}
           <button className="speed-button" onClick={changeSpeed} title="Playback speed">
             {speed}x
@@ -160,5 +273,7 @@ export function VoiceMessage({ api, message }: Props) {
         {error && <div className="voice-error">{error}</div>}
       </div>
     </div>
+    {transcriptBlock}
+    </>
   );
 }

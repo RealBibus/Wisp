@@ -8,6 +8,7 @@ import com.goping.web.dto.ApiDtos;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -63,6 +64,26 @@ public class PollController {
         String optionId = body == null ? null : body.optionId();
         ApiDtos.PollDto poll = polls.vote(
                 RequestContext.userId(request), parseChatId(chatId), pollId, optionId);
+        realtime.pollUpdated(parseChatId(chatId), poll);
+        return poll;
+    }
+
+    @PostMapping("/{pollId}/close")
+    public ApiDtos.PollDto close(
+            @PathVariable String chatId,
+            @PathVariable String pollId,
+            HttpServletRequest request) {
+        ApiDtos.PollDto poll = polls.close(RequestContext.userId(request), parseChatId(chatId), pollId);
+        realtime.pollUpdated(parseChatId(chatId), poll);
+        return poll;
+    }
+
+    @DeleteMapping("/{pollId}/vote")
+    public ApiDtos.PollDto withdrawVote(
+            @PathVariable String chatId,
+            @PathVariable String pollId,
+            HttpServletRequest request) {
+        ApiDtos.PollDto poll = polls.withdrawVote(RequestContext.userId(request), parseChatId(chatId), pollId);
         realtime.pollUpdated(parseChatId(chatId), poll);
         return poll;
     }

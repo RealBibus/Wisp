@@ -1,22 +1,15 @@
 import { useState } from 'react';
 import type { ApiClient } from '../api';
-import { DEFAULT_SERVER, SERVER_PRESETS } from '../api';
 import type { LimitsDto } from '../types';
 import { Glyph } from './Icon';
 
 interface Props {
   api: ApiClient;
-  servers: string[];
-  serverInput: string;
-  activeServer: string;
   limits: LimitsDto | null;
   adminSecret: string;
-  onServerInput: (value: string) => void;
-  onServersChange: (values: string[]) => void;
-  onActivateServer: (value: string) => void;
   onLimits: (limits: LimitsDto) => void;
-  onAdmin: () => void;
-  onClearCache: () => void;
+  autoDownload: boolean;
+  onAutoDownload: (value: boolean) => void;
   chatBg: string;
   onChatBg: (value: string) => void;
   chatBgDim: number;
@@ -25,6 +18,8 @@ interface Props {
   onChatBgBlur: (value: number) => void;
   chatBgMotion: boolean;
   onChatBgMotion: (value: boolean) => void;
+  theme: 'dark' | 'light';
+  onToggleTheme: () => void;
   onClose: () => void;
 }
 
@@ -34,49 +29,26 @@ const BG_PRESETS = [
   { id: 'black-gradient', label: 'Black gradient' },
   { id: 'white', label: 'White' },
   { id: 'white-gradient', label: 'White gradient' },
+  { id: 'aurora', label: 'Aurora' },
+  { id: 'bokeh', label: 'Bokeh' },
+  { id: 'dots', label: 'Dots' },
+  { id: 'grainy', label: 'Grainy' },
+  { id: 'hex', label: 'Hex' },
+  { id: 'lowpoly', label: 'Low poly' },
+  { id: 'mesh', label: 'Mesh' },
+  { id: 'nebula', label: 'Nebula' },
+  { id: 'rings', label: 'Rings' },
+  { id: 'topo', label: 'Topo' },
+  { id: 'particles-video', label: 'Particles' },
+  { id: 'aurora-video', label: 'Aurora' },
+  { id: 'orbits-video', label: 'Orbits' },
 ];
 
-if (typeof Image !== 'undefined') {
-  for (const p of BG_PRESETS) {
-    if (p.id) { const img = new Image(); img.src = `/backgrounds/messenger-bg-${p.id}.png`; }
-  }
-}
-
 export function SettingsPanel(props: Props) {
-  const [name, setName] = useState('');
-  const [url, setUrl] = useState('');
   const [status, setStatus] = useState('');
   const [limitFields, setLimitFields] = useState<LimitsDto>(() => props.limits || {
     maxTextLength: 4000, maxVoiceSeconds: 300, maxCallMinutes: 0, maxFileBytes: 524288000,
   });
-  const [capture, setCapture] = useState('Auto (WGC, then GDI)');
-  const [typing, setTyping] = useState(true);
-  const [native, setNative] = useState(true);
-
-  const allServers = Array.from(new Set([...SERVER_PRESETS, ...props.servers]));
-
-  const addServer = () => {
-    const normalized = url.trim().replace(/\/+$/, '');
-    if (!normalized) return;
-    const values = Array.from(new Set([...props.servers, normalized]));
-    props.onServersChange(values);
-    setName('');
-    setUrl('');
-    setStatus(`Added ${name || normalized}.`);
-  };
-
-  const removeServer = () => {
-    const target = url.trim().replace(/\/+$/, '') || props.serverInput.trim().replace(/\/+$/, '');
-    props.onServersChange(props.servers.filter((item) => item !== target));
-    setStatus('Server removed.');
-  };
-
-  const resetServers = () => {
-    props.onServersChange([DEFAULT_SERVER]);
-    props.onServerInput(DEFAULT_SERVER);
-    props.onActivateServer(DEFAULT_SERVER);
-    setStatus('Servers reset.');
-  };
 
   const saveLimits = async () => {
     try {
@@ -101,83 +73,22 @@ export function SettingsPanel(props: Props) {
       </div>
       <div className="settings-scroll">
         <div className="settings-content">
-          <section className="settings-card">
-            <div className="settings-card-title">
-              <Glyph code="\uEA8F" size={16} className="accent" />
-              <b>Notifications</b>
-            </div>
-            <label className="wpf-check"><input type="checkbox" defaultChecked /> <span>Show message notifications</span></label>
-            <label className="wpf-check"><input type="checkbox" defaultChecked /> <span>Bring window to front on incoming call</span></label>
-            <p className="settings-note">Call notifications are shown inside GoPing, not as Windows system notifications.</p>
-          </section>
 
           <section className="settings-card">
             <div className="settings-card-title">
-              <Glyph code="\uE7F4" size={16} className="accent" />
-              <b>Screen sharing</b>
+              <Glyph code={"\uE706"} size={16} className="accent" />
+              <b>Appearance and screen sharing</b>
             </div>
-            <div className="settings-label">Capture mode</div>
-            <select value={capture} onChange={(e) => setCapture(e.target.value)} className="wpf-select">
-              <option>Auto (WGC, then GDI)</option>
-              <option>WGC only</option>
-              <option>GDI only</option>
-            </select>
-            <p className="settings-note">WGC gives better performance on supported systems. Auto falls back to GDI when WGC is unavailable.</p>
-          </section>
-
-          <section className="settings-card muted-card">
-            <div className="settings-card-title">
-              <Glyph code="\uE945" size={16} className="muted-glyph" />
-              <b>Experimental features</b>
-            </div>
-            <p className="settings-note">Nothing here yet. New experimental options will appear in this section.</p>
-          </section>
-
-          <section className="settings-card">
-            <div className="settings-card-title"><b>Servers</b></div>
-            <div className="settings-server-list">
-              {allServers.map((server) => (
-                <button
-                  key={server}
-                  className={server === props.activeServer ? 'selected' : ''}
-                  onClick={() => props.onActivateServer(server)}
-                >
-                  {server}
-                </button>
-              ))}
-            </div>
-            <p className="settings-muted">Active server: {props.activeServer}</p>
-            <div className="settings-label">Server name</div>
-            <input className="wpf-field" value={name} onChange={(e) => setName(e.target.value)} />
-            <div className="settings-label">Server URL</div>
-            <input className="wpf-field" value={url} onChange={(e) => setUrl(e.target.value)} />
-            <div className="settings-button-row">
-              <button className="wpf-primary" onClick={addServer}>Add server</button>
-              <button className="wpf-secondary" onClick={removeServer}>Remove</button>
-              <button className="wpf-ghost" onClick={resetServers}>Reset all</button>
-            </div>
-          </section>
-
-          <section className="settings-card">
-            <div className="settings-card-title"><b>Limits</b></div>
-            <div className="settings-label">Max text length</div>
-            <input className="wpf-field" value={limitFields.maxTextLength} onChange={(e) => setLimitFields({ ...limitFields, maxTextLength: Number(e.target.value) })} />
-            <div className="settings-label">Max voice seconds</div>
-            <input className="wpf-field" value={limitFields.maxVoiceSeconds} onChange={(e) => setLimitFields({ ...limitFields, maxVoiceSeconds: Number(e.target.value) })} />
-            <div className="settings-label">Max call minutes (0 means unlimited)</div>
-            <input className="wpf-field" value={limitFields.maxCallMinutes} onChange={(e) => setLimitFields({ ...limitFields, maxCallMinutes: Number(e.target.value) })} />
-            <div className="settings-label">Max file bytes</div>
-            <input className="wpf-field" value={limitFields.maxFileBytes} onChange={(e) => setLimitFields({ ...limitFields, maxFileBytes: Number(e.target.value) })} />
-            <button className="wpf-primary settings-save-limits" onClick={() => void saveLimits()}>Save limits</button>
-            <p className="settings-note">{status}</p>
-          </section>
-
-          <section className="settings-card">
-            <div className="settings-card-title"><b>Chat background</b></div>
+            <label className="wpf-check"><input type="checkbox" checked={props.theme === 'dark'} onChange={(e) => { if (e.target.checked !== (props.theme === 'dark')) props.onToggleTheme(); }} /> <span>Dark theme</span></label>
+            <div className="settings-label">Chat background</div>
             <div className="bg-grid">
               {BG_PRESETS.map((p) => (
                 <button key={p.id || 'none'} type="button" className={'bg-tile' + (props.chatBg === p.id ? ' active' : '')} onClick={() => { if (props.chatBg !== p.id) props.onChatBg(p.id); }}>
-                  <span className="bg-thumb" style={p.id ? { backgroundImage: `url(/backgrounds/messenger-bg-${p.id}.png)` } : undefined} />
+                  <span className="bg-thumb" style={p.id ? { backgroundImage: `url(/backgrounds/${p.id.endsWith('-video') ? `messenger-bg-${p.id.replace(/-video$/, '')}-poster` : `messenger-bg-${p.id}`}.png)` } : undefined}>
+                    {p.id.endsWith('-video') && (
+                      <span className="bg-animated-badge"><Glyph code={'\u25B6'} size={8} /></span>
+                    )}
+                  </span>
                   <span className="bg-label">{p.label}</span>
                 </button>
               ))}
@@ -213,18 +124,28 @@ export function SettingsPanel(props: Props) {
           </section>
 
           <section className="settings-card">
-            <div className="settings-card-title"><b>Experimental</b></div>
-            <label className="wpf-check"><input type="checkbox" checked={typing} onChange={(e) => setTyping(e.target.checked)} /> <span>Show typing status</span></label>
-            <label className="wpf-check"><input type="checkbox" checked={native} onChange={(e) => setNative(e.target.checked)} /> <span>Native notifications</span></label>
-            <button className="wpf-secondary" onClick={props.onClearCache}>Clear cache</button>
-            <p className="settings-muted settings-cache-size" />
+            <div className="settings-card-title">
+              <Glyph code={"\uE8A5"} size={16} className="accent" />
+              <b>Media</b>
+            </div>
+            <label className="wpf-check"><input type="checkbox" checked={props.autoDownload} onChange={(e) => props.onAutoDownload(e.target.checked)} /> <span>Automatically download media</span></label>
+            <p className="settings-note">When off, photos and videos show a download button in the chat and are fetched only when you tap them.</p>
           </section>
 
           <section className="settings-card">
-            <div className="settings-card-title"><b>Admin</b></div>
-            <button className="wpf-primary" onClick={props.onAdmin}>Open admin panel</button>
-            <p className="settings-note">Requires the server admin secret.</p>
+            <div className="settings-card-title"><b>Limits</b></div>
+            <div className="settings-label">Max text length</div>
+            <input className="wpf-field" value={limitFields.maxTextLength} onChange={(e) => setLimitFields({ ...limitFields, maxTextLength: Number(e.target.value) })} />
+            <div className="settings-label">Max voice seconds</div>
+            <input className="wpf-field" value={limitFields.maxVoiceSeconds} onChange={(e) => setLimitFields({ ...limitFields, maxVoiceSeconds: Number(e.target.value) })} />
+            <div className="settings-label">Max call minutes (0 means unlimited)</div>
+            <input className="wpf-field" value={limitFields.maxCallMinutes} onChange={(e) => setLimitFields({ ...limitFields, maxCallMinutes: Number(e.target.value) })} />
+            <div className="settings-label">Max file bytes</div>
+            <input className="wpf-field" value={limitFields.maxFileBytes} onChange={(e) => setLimitFields({ ...limitFields, maxFileBytes: Number(e.target.value) })} />
+            <button className="wpf-primary settings-save-limits" onClick={() => void saveLimits()}>Save limits</button>
+            <p className="settings-note">{status}</p>
           </section>
+
         </div>
       </div>
     </div>

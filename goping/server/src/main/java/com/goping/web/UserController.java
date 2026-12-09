@@ -62,8 +62,9 @@ public class UserController {
     @GetMapping("/search")
     public ApiDtos.UserSearchResponse search(@RequestParam(required = false) String q,
                                              HttpServletRequest request) {
-        List<UserDto> found = users.search(RequestContext.userId(request), q).stream()
-                .map(mapper::user)
+        UUID viewerId = RequestContext.userId(request);
+        List<UserDto> found = users.search(viewerId, q).stream()
+                .map(target -> mapper.user(target, viewerId))
                 .toList();
         return new ApiDtos.UserSearchResponse(found);
     }
@@ -108,13 +109,14 @@ public class UserController {
         }
 
         User user = users.get(targetId);
-        return new ApiDtos.UserEnvelope(mapper.user(user));
+        return new ApiDtos.UserEnvelope(mapper.user(user, RequestContext.userId(request)));
     }
 
     /** Профиль пользователя по username (используется в личных чатах). */
     @GetMapping("/username/{username}")
-    public ApiDtos.UserEnvelope getByUsername(@PathVariable String username) {
+    public ApiDtos.UserEnvelope getByUsername(@PathVariable String username,
+                                              HttpServletRequest request) {
         User user = users.getByUsername(username);
-        return new ApiDtos.UserEnvelope(mapper.user(user));
+        return new ApiDtos.UserEnvelope(mapper.user(user, RequestContext.userId(request)));
     }
 }

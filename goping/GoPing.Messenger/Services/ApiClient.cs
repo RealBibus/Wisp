@@ -50,7 +50,16 @@ public sealed class ApiClient : IDisposable
             ? DefaultBaseUrl
             : configured.TrimEnd('/');
 
-        _http = new HttpClient
+        _http = new HttpClient(new SocketsHttpHandler
+        {
+            // A system proxy (VPN clients set 127.0.0.1:10808 silently) must not
+            // swallow our traffic: through such a proxy the login request never
+            // reaches the server and the app hangs on startup with no window.
+            UseProxy = false,
+            AllowAutoRedirect = true,
+            // 500 MB uploads need far more than the old 20 second default.
+            PooledConnectionLifetime = TimeSpan.FromMinutes(10)
+        })
         {
             BaseAddress = new Uri(BaseUrl + "/"),
             // 500 MB uploads need far more than the old 20 second default.
@@ -89,7 +98,7 @@ public sealed class ApiClient : IDisposable
     public async Task<AuthResult> LoginWithTokenAsync(string token, CancellationToken ct = default)
     {
         AuthResult auth = await SendPublicAsync<AuthResult>(
-            HttpMethod.Post, "api/v1/auth/token", new { token }, ct);
+            HttpMethod.Post, "api/v1/auth/token", new { token }, WithAuthTimeout(ct));
         SetTokens(auth);
         return auth;
     }
@@ -102,9 +111,20 @@ public sealed class ApiClient : IDisposable
         }
 
         AuthResult auth = await SendPublicAsync<AuthResult>(
-            HttpMethod.Post, "api/v1/auth/refresh", new { refreshToken = _refreshToken }, ct);
+            HttpMethod.Post, "api/v1/auth/refresh", new { refreshToken = _refreshToken }, WithAuthTimeout(ct));
         SetTokens(auth);
         return auth;
+    }
+
+    /// <summary>
+    /// Auth calls run on the startup path: a wedged server must not freeze the
+    /// app with no window for the full 10-minute client timeout.
+    /// </summary>
+    private static CancellationToken WithAuthTimeout(CancellationToken ct)
+    {
+        CancellationTokenSource? linked = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        linked.CancelAfter(TimeSpan.FromSeconds(15));
+        return linked.Token;
     }
 
     public async Task LogoutAsync(CancellationToken ct = default)
@@ -155,6 +175,23 @@ public sealed class ApiClient : IDisposable
         return poll;
     }
 
+    public Task<TelegramStart> StartTelegramAsync(CancellationToken ct = default)
+        => SendPublicAsync<TelegramStart>(HttpMethod.Get, "api/v1/auth/telegram/start", null, ct);
+
+    public async Task<TelegramPoll> PollTelegramAsync(string state, CancellationToken ct = default)
+    {
+        TelegramPoll poll = await SendPublicAsync<TelegramPoll>(
+            HttpMethod.Get,
+            "api/v1/auth/telegram/poll?state=" + Uri.EscapeDataString(state),
+            null,
+            ct);
+        if (poll.Auth is not null)
+        {
+            SetTokens(poll.Auth);
+        }
+        return poll;
+    }
+
     public async Task<UserProfile> GetMeAsync(CancellationToken ct = default)
     {
         UserEnvelope envelope = await SendAuthenticatedAsync<UserEnvelope>(
@@ -197,6 +234,15 @@ public sealed class ApiClient : IDisposable
 
     public Task HeartbeatAsync(CancellationToken ct = default)
         => SendAuthenticatedEmptyAsync(HttpMethod.Post, "api/v1/presence/heartbeat", null, ct);
+
+    /// <summary>Sets my manual status (online / idle / dnd / invisible) on the server.
+    /// durationMinutes null = until I change it back.</summary>
+    public Task SetStatusAsync(string status, int? durationMinutes, CancellationToken ct = default)
+    {
+        var body = new Dictionary<string, object?> { ["status"] = status, ["durationMinutes"] = durationMinutes };
+        return SendAuthenticatedEmptyAsync(
+            HttpMethod.Post, "api/v1/presence/status", JsonContent.Create(body, options: JsonOptions), ct);
+    }
 
     public Task MarkReadAsync(string chatId, CancellationToken ct = default)
         => SendAuthenticatedEmptyAsync(
@@ -358,11 +404,73 @@ public sealed class ApiClient : IDisposable
         => "api/v1/chats/" + Uri.EscapeDataString(chatId)
             + "/messages/" + Uri.EscapeDataString(messageId) + "/pin";
 
-    /// <summary>Notifies the server that the local user is typing in a chat.</summary>
-    public Task SendTypingAsync(string chatId, CancellationToken ct = default)
+    // ---------- расшифровка голосовых (Vosk на сервере) ----------
+
+    public sealed record VoiceTranscriptResult(string Text, double Confidence, string Source);
+
+    public async Task<VoiceTranscriptResult> GetVoiceTranscriptAsync(string messageId, CancellationToken ct = default)
+    {
+        var doc = await SendAuthenticatedAsync<System.Text.Json.JsonElement>(
+            HttpMethod.Get,
+            "api/v1/messages/" + Uri.EscapeDataString(messageId) + "/transcript", null, ct);
+        return FromTranscriptJson(doc);
+    }
+
+    /// <summary>Расшифровка серверным движком (Vosk ru+en): WAV 16 кГц моно в multipart.</summary>
+    public async Task<VoiceTranscriptResult> RecognizeVoiceAsync(string messageId, byte[] wav, CancellationToken ct = default)
+    {
+        using var form = new MultipartFormDataContent();
+        var file = new ByteArrayContent(wav);
+        file.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("audio/wav");
+        form.Add(file, "audio", "voice.wav");
+        var doc = await SendAuthenticatedAsync<System.Text.Json.JsonElement>(
+            HttpMethod.Post,
+            "api/v1/messages/" + Uri.EscapeDataString(messageId) + "/transcript/recognize",
+            form, ct);
+        return FromTranscriptJson(doc);
+    }
+
+    private static VoiceTranscriptResult FromTranscriptJson(System.Text.Json.JsonElement doc)
+    {
+        string text = doc.TryGetProperty("text", out var t) && t.ValueKind == System.Text.Json.JsonValueKind.String
+            ? t.GetString() ?? string.Empty : string.Empty;
+        double confidence = doc.TryGetProperty("confidence", out var c) && c.TryGetDouble(out double cd) ? cd : 0;
+        string source = doc.TryGetProperty("source", out var s) && s.ValueKind == System.Text.Json.JsonValueKind.String
+            ? s.GetString() ?? "none" : "none";
+        return new VoiceTranscriptResult(text, confidence, source);
+    }
+
+    /// <summary>Notifies the server that the local user is typing in a chat.
+    /// <paramref name="stopped"/> reports that typing just ended (composer cleared or pause).</summary>
+    public Task SendTypingAsync(string chatId, bool stopped = false, CancellationToken ct = default)
         => SendAuthenticatedEmptyAsync(
             HttpMethod.Post,
             "api/v1/chats/" + Uri.EscapeDataString(chatId) + "/typing",
+            JsonContent.Create(new { stopped }, options: JsonOptions),
+            ct);
+
+    /// <summary>Pins or unpins a chat at the top of the list (server-side, per account).</summary>
+    public Task SetChatPinnedAsync(string chatId, bool pinned, CancellationToken ct = default)
+        => SendAuthenticatedEmptyAsync(
+            pinned ? HttpMethod.Post : HttpMethod.Delete,
+            "api/v1/chats/" + Uri.EscapeDataString(chatId) + "/pin",
+            null,
+            ct);
+
+    /// <summary>Mutes or unmutes a chat: no message notifications and no incoming calls.
+    /// minutes = null mutes until turned back; unmute ignores it.</summary>
+    public Task SetChatMutedAsync(string chatId, bool muted, int? minutes = null, CancellationToken ct = default)
+        => SendAuthenticatedEmptyAsync(
+            muted ? HttpMethod.Post : HttpMethod.Delete,
+            "api/v1/chats/" + Uri.EscapeDataString(chatId) + "/mute",
+            muted ? JsonContent.Create(new { minutes }, options: JsonOptions) : null,
+            ct);
+
+    /// <summary>Deletes the chat entirely for every member.</summary>
+    public Task DeleteChatAsync(string chatId, CancellationToken ct = default)
+        => SendAuthenticatedEmptyAsync(
+            HttpMethod.Delete,
+            "api/v1/chats/" + Uri.EscapeDataString(chatId),
             null,
             ct);
 
@@ -410,8 +518,37 @@ public sealed class ApiClient : IDisposable
             JsonContent.Create(new { optionId }, options: JsonOptions),
             ct);
 
+    /// <summary>Withdraws the own vote so the user can pick another option.</summary>
+    public Task<PollDto> WithdrawPollVoteAsync(
+        string chatId, string pollId, CancellationToken ct = default)
+        => SendAuthenticatedAsync<PollDto>(
+            HttpMethod.Delete,
+            "api/v1/chats/" + Uri.EscapeDataString(chatId) + "/polls/"
+                + Uri.EscapeDataString(pollId) + "/vote",
+            null,
+            ct);
+
+    /// <summary>Ends the poll; only the creator is allowed to.</summary>
+    public Task<PollDto> ClosePollAsync(
+        string chatId, string pollId, CancellationToken ct = default)
+        => SendAuthenticatedAsync<PollDto>(
+            HttpMethod.Post,
+            "api/v1/chats/" + Uri.EscapeDataString(chatId) + "/polls/"
+                + Uri.EscapeDataString(pollId) + "/close",
+            null,
+            ct);
+
+    public Task<PollDto> GetPollAsync(
+        string chatId, string pollId, CancellationToken ct = default)
+        => SendAuthenticatedAsync<PollDto>(
+            HttpMethod.Get,
+            "api/v1/chats/" + Uri.EscapeDataString(chatId) + "/polls/"
+                + Uri.EscapeDataString(pollId),
+            null,
+            ct);
+
     /// <summary>Streams a media file to the server and reports 0 to 100 percent.</summary>
-    public async Task UploadMediaAsync(
+    public async Task<ChatMessage> UploadMediaAsync(
         string chatId,
         Stream data,
         string fileName,
@@ -432,12 +569,21 @@ public sealed class ApiClient : IDisposable
         form.Add(file, "file", string.IsNullOrWhiteSpace(fileName) ? "upload.bin" : fileName);
         form.Add(new StringContent(string.IsNullOrWhiteSpace(kind) ? "file" : kind), "kind");
 
-        await SendAuthenticatedEmptyAsync(
-            HttpMethod.Post,
-            "api/v1/chats/" + Uri.EscapeDataString(chatId) + "/messages/media",
-            form,
-            ct);
+        await EnsureFreshTokenAsync(ct);
+        using var request = new HttpRequestMessage(HttpMethod.Post,
+            "api/v1/chats/" + Uri.EscapeDataString(chatId) + "/messages/media") { Content = form };
+        if (_accessToken is not null)
+        {
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _accessToken);
+        }
+        using HttpResponseMessage response = await SendAsync(request, ct);
+        await EnsureSuccessAsync(response, ct);
         progress?.Report(100);
+
+        // The created message comes back in the body — callers can render it
+        // immediately without re-fetching the whole history.
+        ChatMessage? created = await response.Content.ReadFromJsonAsync<ChatMessage>(JsonOptions, ct);
+        return created ?? throw new ApiException("EMPTY_RESPONSE", "The server returned no message.");
     }
 
     /// <summary>Issues an admin token using the shared admin secret.</summary>

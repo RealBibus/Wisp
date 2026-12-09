@@ -8,7 +8,9 @@ import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
 
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -23,6 +25,7 @@ public class UserRepository {
             rs.getString("avatar_path"),
             rs.getString("avatar_url"),
             rs.getString("github_id"),
+            rs.getString("telegram_id"),
             readAvatarColor(rs),
             Instant.ofEpochMilli(rs.getLong("created_at")),
             Instant.ofEpochMilli(rs.getLong("updated_at"))
@@ -40,7 +43,7 @@ public class UserRepository {
     }
 
     private static final String COLUMNS =
-            "id, username, nickname, bio, avatar_path, avatar_url, github_id, avatar_color, created_at, updated_at";
+            "id, username, nickname, bio, avatar_path, avatar_url, github_id, telegram_id, avatar_color, created_at, updated_at";
 
     private final JdbcTemplate jdbc;
 
@@ -59,8 +62,8 @@ public class UserRepository {
             jdbc.update("""
                             INSERT INTO users
                                 (id, username, nickname, email, password_hash, bio,
-                                 avatar_path, avatar_url, github_id, avatar_color, created_at, updated_at)
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                 avatar_path, avatar_url, github_id, telegram_id, avatar_color, created_at, updated_at)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                             """,
                     user.id().toString(),
                     user.username(),
@@ -71,6 +74,7 @@ public class UserRepository {
                     user.avatarPath(),
                     user.avatarUrl(),
                     user.githubId(),
+                    user.telegramId(),
                     user.avatarColor(),
                     user.createdAt().toEpochMilli(),
                     user.updatedAt().toEpochMilli());
@@ -83,6 +87,36 @@ public class UserRepository {
     public void assignAvatarColor(UUID id, int color) {
         jdbc.update("UPDATE users SET avatar_color = ? WHERE id = ? AND avatar_color IS NULL",
                 color, id.toString());
+    }
+
+    /** Persisted "last seen": survives server restarts. */
+    public void updateLastSeen(UUID id, Instant at) {
+        jdbc.update("UPDATE users SET last_seen_at = ? WHERE id = ?", at.toEpochMilli(), id.toString());
+    }
+
+    public Instant findLastSeen(UUID id) {
+        List<Long> rows = jdbc.queryForList(
+                "SELECT last_seen_at FROM users WHERE id = ?", Long.class, id.toString());
+        if (rows.isEmpty() || rows.get(0) == null) {
+            return null;
+        }
+        return Instant.ofEpochMilli(rows.get(0));
+    }
+
+    /** Loads every persisted last-seen stamp (for warming the cache at startup). */
+    public Map<UUID, Instant> loadAllLastSeen() {
+        Map<UUID, Instant> result = new HashMap<>();
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT id, last_seen_at FROM users WHERE last_seen_at IS NOT NULL");
+        for (Map<String, Object> row : rows) {
+            try {
+                result.put(UUID.fromString(row.get("id").toString()),
+                        Instant.ofEpochMilli(((Number) row.get("last_seen_at")).longValue()));
+            } catch (Exception ignored) {
+                // Bad row must not break startup.
+            }
+        }
+        return result;
     }
 
     public Optional<User> findById(UUID id) {
@@ -179,7 +213,21 @@ public class UserRepository {
             if (message.contains("users.github_id")) {
                 return ApiException.githubAlreadyLinked();
             }
+            if (message.contains("users.telegram_id")) {
+                return new ApiException(org.springframework.http.HttpStatus.CONFLICT,
+                        "TELEGRAM_ALREADY_LINKED", "Этот Telegram уже привязан к другому аккаунту");
+            }
         }
         return e;
+    }
+
+    public Optional<User> findByTelegramId(String telegramId) {
+        if (telegramId == null || telegramId.isBlank()) {
+            return Optional.empty();
+        }
+        List<User> users = jdbc.query(
+                "SELECT " + COLUMNS + " FROM users WHERE telegram_id = ? LIMIT 1",
+                USER_MAPPER, telegramId);
+        return users.stream().findFirst();
     }
 }
