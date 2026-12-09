@@ -437,3 +437,4 @@ goping/tmp_clean.ps1
 
 # Whisper engine (large binaries, ~200 MB) — provisioned locally on the server host
 goping/server/models/whisper/
+goping/installer/output.rar
