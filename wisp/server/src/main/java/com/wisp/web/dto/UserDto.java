@@ -17,6 +17,7 @@ public record UserDto(
         Instant lastSeenAt,
         String status,
         Instant statusUntil,
-        String avatarDisplayUrl
+        String avatarDisplayUrl,
+        String bannerUrl
 ) {
 }

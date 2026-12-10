@@ -24,6 +24,7 @@ public class UserRepository {
             rs.getString("bio"),
             rs.getString("avatar_path"),
             rs.getString("avatar_url"),
+            rs.getString("banner_path"),
             rs.getString("github_id"),
             rs.getString("telegram_id"),
             readAvatarColor(rs),
@@ -43,7 +44,7 @@ public class UserRepository {
     }
 
     private static final String COLUMNS =
-            "id, username, nickname, bio, avatar_path, avatar_url, github_id, telegram_id, avatar_color, created_at, updated_at";
+            "id, username, nickname, bio, avatar_path, avatar_url, banner_path, github_id, telegram_id, avatar_color, created_at, updated_at";
 
     private final JdbcTemplate jdbc;
 
@@ -62,8 +63,8 @@ public class UserRepository {
             jdbc.update("""
                             INSERT INTO users
                                 (id, username, nickname, email, password_hash, bio,
-                                 avatar_path, avatar_url, github_id, telegram_id, avatar_color, created_at, updated_at)
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                 avatar_path, avatar_url, banner_path, github_id, telegram_id, avatar_color, created_at, updated_at)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                             """,
                     user.id().toString(),
                     user.username(),
@@ -73,6 +74,7 @@ public class UserRepository {
                     user.bio(),
                     user.avatarPath(),
                     user.avatarUrl(),
+                    user.bannerPath(),
                     user.githubId(),
                     user.telegramId(),
                     user.avatarColor(),
@@ -200,6 +202,18 @@ public class UserRepository {
 
     public Optional<User> clearAvatar(UUID id, Instant updatedAt) {
         jdbc.update("UPDATE users SET avatar_path = NULL, avatar_url = NULL, updated_at = ? WHERE id = ?",
+                updatedAt.toEpochMilli(), id.toString());
+        return findById(id);
+    }
+
+    public Optional<User> setBanner(UUID id, String bannerPath, Instant updatedAt) {
+        jdbc.update("UPDATE users SET banner_path = ?, updated_at = ? WHERE id = ?",
+                bannerPath, updatedAt.toEpochMilli(), id.toString());
+        return findById(id);
+    }
+
+    public Optional<User> clearBanner(UUID id, Instant updatedAt) {
+        jdbc.update("UPDATE users SET banner_path = NULL, updated_at = ? WHERE id = ?",
                 updatedAt.toEpochMilli(), id.toString());
         return findById(id);
     }

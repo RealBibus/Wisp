@@ -2,8 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import {
   ApiClient, ApiError, DEFAULT_SERVER, loadServers, loadSession, saveServers,
-} from './api';
-import { CallManager, type CallState, type CallStats, type ScreenShareOptions } from './calls';
+} from './api/api';
+import { CallManager, type CallState, type CallStats, type ScreenShareOptions } from './calls/calls';
 import type {
   ChatDto, ClientConfigDto, LimitsDto, MessageDto, PollDto, Session, UserDto, WsEvent,
 } from './types';
@@ -11,22 +11,22 @@ import {
   formatDay, isImageFile, isVideoFile, parsePoll, peerStatusColor, peerStatusText,
   playSound, prepareUpload, timeGreeting,
   type PresenceInfo,
-} from './utils';
-import { AdminPanel } from './components/AdminPanel';
-import { CallOverlay } from './components/CallOverlay';
-import { EmojiPicker } from './components/EmojiPicker';
-import { TypingIndicator } from './components/TypingIndicator';
-import { ScrambleText } from './components/ScrambleText';
-import { Glyph, MdiIcon } from './components/Icon';
-import { PollComposer } from './components/PollComposer';
-import { SettingsPanel } from './components/SettingsPanel';
-import { LoginScreen } from './components/LoginScreen';
-import { MediaPreview } from './components/MediaPreview';
-import { MessageView } from './components/MessageView';
-import { ProfilePanel } from './components/ProfilePanel';
-import { ProfileCard } from './components/ProfileCard';
-import { VoiceRecorder } from './components/VoiceRecorder';
-import { clearMediaCache, clearSystemCache, useCachedUrl } from './mediaCache';
+} from './utils/utils';
+import { AdminPanel } from './components/ui/AdminPanel';
+import { CallOverlay } from './components/calls/CallOverlay';
+import { EmojiPicker } from './components/ui/EmojiPicker';
+import { TypingIndicator } from './components/chat/TypingIndicator';
+import { ScrambleText } from './components/ui/ScrambleText';
+import { Glyph, MdiIcon } from './components/ui/Icon';
+import { PollComposer } from './components/chat/PollComposer';
+import { SettingsPanel } from './components/ui/SettingsPanel';
+import { LoginScreen } from './components/ui/LoginScreen';
+import { MediaPreview } from './components/chat/MediaPreview';
+import { MessageView } from './components/chat/MessageView';
+import { ProfilePanel } from './components/profile/ProfilePanel';
+import { ProfileCard } from './components/profile/ProfileCard';
+import { VoiceRecorder } from './components/chat/VoiceRecorder';
+import { clearMediaCache, clearSystemCache, useCachedUrl } from './media/mediaCache';
 
 
 function CachedAvatar({ mediaUrl, fallback }: { mediaUrl: string | null; fallback: string }) {
@@ -815,6 +815,13 @@ export default function App() {
     }
   };
 
+  const sendSticker = async (file: string) => {
+    const response = await fetch(`/stickers/${file}`);
+    if (!response.ok) return;
+    const blob = await response.blob();
+    await uploadFile(new File([blob], `sticker-${file}`, { type: 'image/png' }));
+  };
+
   const deleteMessage = async (message: MessageDto, forEveryone: boolean) => {
     try {
       await api.deleteMessage(message.chatId, message.id, forEveryone);
@@ -1598,7 +1605,7 @@ export default function App() {
                           <div className="wpf-voice-slot" ref={voicePanelRef} />
                           <div className="wpf-composer-row">
                             <div className="wpf-composer-tools">
-                              <EmojiPicker onPick={insertDraftAtCaret} open={emojiOpen} onOpenChange={toggleEmoji} />
+                              <EmojiPicker onPick={insertDraftAtCaret} onPickSticker={sendSticker} open={emojiOpen} onOpenChange={toggleEmoji} />
                               <div className="wpf-attach-holder" ref={attachHolderRef}>
                                 <button
                                   className={`wpf-composer-icon ${uploading ? 'busy' : ''}`}
@@ -1798,6 +1805,7 @@ export default function App() {
           onToggleDeafen={() => callManager.current?.toggleDeafen()}
           onShare={chooseScreen}
           onShareStop={stopScreenShare}
+          onPlaySound={(sound) => callManager.current?.playSound(sound)}
         />
 
         {toasts.length > 0 && (

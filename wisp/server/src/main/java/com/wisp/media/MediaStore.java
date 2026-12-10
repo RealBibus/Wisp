@@ -30,6 +30,7 @@ import java.util.UUID;
 public class MediaStore {
 
     public static final String MEDIA_PREFIX = "/media/avatars/";
+    public static final String BANNER_PREFIX = "/media/banners/";
     public static final String VOICE_PREFIX = "/media/voice/";
     public static final String CHAT_MEDIA_PREFIX = "/media/media/";
 
@@ -37,10 +38,12 @@ public class MediaStore {
 
     private final Path uploadRoot;
     private final Path avatarsDir;
+    private final Path bannersDir;
     private final Path voiceDir;
     private final Path chatMediaDir;
     private final String publicBaseUrl;
     private final long maxBytes;
+    private final long maxBannerBytes;
     private final LiveLimits limits;
 
     public record StoredMedia(String path, String fileName, long sizeBytes, String mime, Path absolutePath) {
@@ -49,12 +52,15 @@ public class MediaStore {
     public MediaStore(AppProperties properties, LiveLimits limits) throws IOException {
         this.uploadRoot = Paths.get(properties.uploadDir()).toAbsolutePath().normalize();
         this.avatarsDir = uploadRoot.resolve("avatars");
+        this.bannersDir = uploadRoot.resolve("banners");
         this.voiceDir = uploadRoot.resolve("voice");
         this.chatMediaDir = uploadRoot.resolve("media");
         this.publicBaseUrl = properties.publicBaseUrl();
         this.maxBytes = properties.maxAvatarBytes();
+        this.maxBannerBytes = properties.maxBannerBytes();
         this.limits = limits;
         Files.createDirectories(avatarsDir);
+        Files.createDirectories(bannersDir);
         Files.createDirectories(voiceDir);
         Files.createDirectories(chatMediaDir);
     }
@@ -106,7 +112,27 @@ public class MediaStore {
         return MEDIA_PREFIX + fileName;
     }
 
+    public String saveBanner(MultipartFile file) throws IOException {
+        if (file == null || file.isEmpty()) {
+            throw unsupported();
+        }
+        if (file.getSize() > maxBannerBytes) {
+            throw new ApiException(HttpStatus.PAYLOAD_TOO_LARGE, "BANNER_TOO_LARGE", "Файл слишком большой");
+        }
 
+        byte[] bytes = file.getBytes();
+        if (bytes.length == 0) {
+            throw unsupported();
+        }
+        if (bytes.length > maxBannerBytes) {
+            throw new ApiException(HttpStatus.PAYLOAD_TOO_LARGE, "BANNER_TOO_LARGE", "Файл слишком большой");
+        }
+
+        String extension = inspectBanner(bytes, file.getOriginalFilename(), file.getContentType());
+        String fileName = UUID.randomUUID() + extension;
+        Files.write(bannersDir.resolve(fileName), bytes);
+        return BANNER_PREFIX + fileName;
+    }
 
 
     public String saveVoice(MultipartFile file) throws IOException {
@@ -217,6 +243,47 @@ public class MediaStore {
         } catch (IOException ignored) {
 
         }
+    }
+
+    public void deleteBanner(String bannerPath) {
+        if (bannerPath == null || !bannerPath.startsWith(BANNER_PREFIX)) {
+            return;
+        }
+        try {
+            Files.deleteIfExists(bannersDir.resolve(Paths.get(bannerPath).getFileName().toString()));
+        } catch (IOException ignored) {
+
+        }
+    }
+
+    private String inspectBanner(byte[] bytes, String originalName, String contentType) {
+        String name = originalName == null ? "" : originalName.toLowerCase(Locale.ROOT);
+        String type = contentType == null ? "" : contentType.toLowerCase(Locale.ROOT);
+        if (name.endsWith(".mp4") || type.equals("video/mp4")) {
+            if (!looksLikeVideo(bytes, ".mp4")) {
+                throw unsupported();
+            }
+            return ".mp4";
+        }
+        if (name.endsWith(".webm") || type.equals("video/webm")) {
+            if (!looksLikeVideo(bytes, ".webm")) {
+                throw unsupported();
+            }
+            return ".webm";
+        }
+        return inspectImage(bytes);
+    }
+
+    private static boolean looksLikeVideo(byte[] bytes, String extension) {
+        if (".mp4".equals(extension)) {
+            return bytes.length >= 12
+                    && bytes[4] == 'f' && bytes[5] == 't' && bytes[6] == 'y' && bytes[7] == 'p';
+        }
+        return bytes.length >= 4
+                && (bytes[0] & 0xFF) == 0x1A
+                && (bytes[1] & 0xFF) == 0x45
+                && (bytes[2] & 0xFF) == 0xDF
+                && (bytes[3] & 0xFF) == 0xA3;
     }
 
     private String inspectImage(byte[] bytes) {

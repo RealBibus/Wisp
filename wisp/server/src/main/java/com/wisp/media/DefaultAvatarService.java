@@ -35,7 +35,7 @@ import java.util.concurrent.ConcurrentHashMap;
 @Component
 public class DefaultAvatarService {
 
-    private static final int SIZE = 128;
+    private static final int SIZE = 256;
     private static final String PUBLIC_PREFIX = "/media/avatars/default/";
     private static final String FAVORITES_FILE = "favorites-v3.png";
     private static final Color[] BACKGROUNDS = {
@@ -77,8 +77,9 @@ public class DefaultAvatarService {
 
     public String urlFor(User user) {
         int colorIndex = colorIndex(user);
-        String file = "user-" + user.id() + "-" + colorIndex + ".png";
         int codePoint = initialCodePoint(user.nickname(), user.username());
+        // Буква в имени файла: сменил ник — аватар перегенерировался.
+        String file = "user-" + user.id() + "-" + colorIndex + "-" + keyFor(codePoint) + ".png";
         return urls.computeIfAbsent(file, key -> generateInitial(key, codePoint, colorIndex));
     }
 
@@ -117,13 +118,16 @@ public class DefaultAvatarService {
                 BufferedImage image = new BufferedImage(SIZE, SIZE, BufferedImage.TYPE_INT_ARGB);
                 Graphics2D g = image.createGraphics();
                 try {
-                    g.setColor(BACKGROUNDS[colorIndex]);
+                    Color base = BACKGROUNDS[colorIndex];
+                    // Лёгкий градиент, чтобы фон не выглядел плоским пятном.
+                    g.setPaint(new GradientPaint(0, 0, base.brighter(), 0, SIZE, base.darker()));
                     g.fillRect(0, 0, SIZE, SIZE);
 
                     String glyph = new String(Character.toChars(codePoint));
-                    Font font = new Font("Segoe UI", Font.BOLD, 68);
+                    // Крупный глиф почти во всю ширину: без пустых полей вокруг буквы.
+                    Font font = new Font("Segoe UI", Font.BOLD, 150);
                     if (!font.canDisplay(codePoint)) {
-                        font = new Font(Font.SANS_SERIF, Font.BOLD, 68);
+                        font = new Font(Font.SANS_SERIF, Font.BOLD, 150);
                     }
                     g.setFont(font);
                     g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);

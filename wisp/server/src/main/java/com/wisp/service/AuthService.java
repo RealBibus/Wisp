@@ -232,7 +232,7 @@ public class AuthService {
         String username = uniqueUsername("ping_" + randomLower(8));
         String nickname = "Ping " + randomUpper(4);
         Instant now = Instant.now();
-        return new User(UUID.randomUUID(), username, nickname, "", null, null, null,
+        return new User(UUID.randomUUID(), username, nickname, "", null, null, null, null,
                 null, avatars.randomColor(), now, now);
     }
 
@@ -244,7 +244,7 @@ public class AuthService {
                 ? profile.avatarUrl()
                 : null;
         Instant now = Instant.now();
-        return new User(UUID.randomUUID(), username, nickname, "", null, avatarUrl,
+        return new User(UUID.randomUUID(), username, nickname, "", null, avatarUrl, null,
                 Long.toString(profile.id()), null, avatars.randomColor(), now, now);
     }
 
@@ -260,7 +260,7 @@ public class AuthService {
             }
         }
         Instant now = Instant.now();
-        return new User(UUID.randomUUID(), username, nickname, "", avatarPath, null,
+        return new User(UUID.randomUUID(), username, nickname, "", avatarPath, null, null,
                 null, Long.toString(profile.id()), avatars.randomColor(), now, now);
     }
 

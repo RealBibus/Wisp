@@ -104,6 +104,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     private double _messageMenuX;
     private double _messageMenuY;
     private bool _isEmojiOpen;
+    private bool _isStickerTab;
     private bool _isPollComposerOpen;
     private bool _isMediaPreviewOpen;
     private bool _isConnectionFailed;
@@ -187,6 +188,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
 
     private Bitmap? _myAvatarBitmap;
     private string _myAvatarInitial = "?";
+    private Bitmap? _bannerBitmap;
+    private string? _bannerVideoPath;
 
     private Bitmap? _previewBitmap;
     private string _previewCaption = string.Empty;
@@ -351,7 +354,11 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         ClosePeerPanelCommand = new RelayCommand(_ => ClosePeerPanel());
         StartChatWithFirstResultCommand = new RelayCommand(_ => StartChatWithFirstResult());
         OpenProfileCommand = new RelayCommand(_ => OpenProfile());
-        OpenProfileCardCommand = new RelayCommand(_ => IsProfileCardOpen = !IsProfileCardOpen);
+        OpenProfileCardCommand = new RelayCommand(_ =>
+        {
+            IsProfileCardOpen = !IsProfileCardOpen;
+            if (IsProfileCardOpen) _ = LoadMyBannerAsync();
+        });
         ToggleStatusMenuCommand = new RelayCommand(_ =>
         {
             IsStatusMenuOpen = !IsStatusMenuOpen;
@@ -369,6 +376,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         CloseProfileCommand = new RelayCommand(_ => CloseProfile());
         SaveProfileCommand = new RelayCommand(_ => SaveProfileAsync());
         RemoveAvatarCommand = new RelayCommand(_ => RemoveAvatarAsync());
+        UploadBannerCommand = new RelayCommand(_ => UploadBannerAsync());
+        RemoveBannerCommand = new RelayCommand(_ => RemoveBannerAsync());
         OpenFavoritesCommand = new RelayCommand(_ => OpenFavoritesAsync());
         StartChatWithUserCommand = new RelayCommand(p => StartChatWithUserAsync(p as string));
         RetryConnectionCommand = new RelayCommand(_ => RetryConnection());
@@ -380,6 +389,14 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         ToggleMuteCommand = new RelayCommand(_ => ToggleMuteAsync());
         ToggleDeafenCommand = new RelayCommand(_ => ToggleDeafenAsync());
         ToggleScreenShareCommand = new RelayCommand(_ => ToggleScreenShareAsync());
+        PlayVoicePadCommand = new RelayCommand(o =>
+        {
+            if (o is not string sound) return;
+            Wisp.Services.VoicePadService.Play(sound);
+            try { _ = _calls?.SendSoundboardAsync(sound); }
+            catch (Exception ex) { AppLog.Warn("VoicePad: " + ex.Message); }
+        });
+        ToggleVoicePadCommand = new RelayCommand(_ => IsVoicePadOpen = !IsVoicePadOpen);
 
         OpenScreenPickerCommand = new RelayCommand(_ => OpenScreenPicker());
         CancelScreenPickerCommand = new RelayCommand(_ => CloseScreenPicker());
@@ -404,6 +421,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         CancelForwardCommand = new RelayCommand(_ => IsForwardOpen = false);
         CloseMessageMenuCommand = new RelayCommand(_ => CloseMessageMenu());
         CloseEmojiCommand = new RelayCommand(_ => IsEmojiOpen = false);
+        SelectEmojiTabCommand = new RelayCommand(_ => IsStickerTab = false);
+        SelectStickerTabCommand = new RelayCommand(_ => IsStickerTab = true);
         OpenMentionCommand = new RelayCommand(p => _ = OpenMentionProfileAsync(p as string));
         OpenLinkCommand = new RelayCommand(p => OpenExternalLink(p as string));
         MessageMenuViewCommand = new RelayCommand(p => SetMessageMenuView(p as string));
@@ -421,7 +440,6 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
 
         _presenceTextTimer.Tick += (_, _) => RefreshPresenceTexts();
         _presenceTextTimer.Start();
-        RefreshHeroBackground();
         StartGreetingCycle();
         _chatBackgroundBlurTimer.Tick += (_, _) =>
         {
@@ -450,6 +468,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
             ConsoleLines.Add(entry.Line);
         AppLog.Info("vm ctor: done");
         _ = LoadMyAvatarAsync();
+        _ = LoadMyBannerAsync();
     }
 
 
@@ -502,6 +521,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     public ICommand CycleVoiceSpeedCommand { get; }
     public ICommand ToggleEmojiCommand { get; }
     public ICommand SelectEmojiCategoryCommand { get; }
+    public ICommand SelectEmojiTabCommand { get; }
+    public ICommand SelectStickerTabCommand { get; }
     public ICommand TogglePollComposerCommand { get; }
     public ICommand CancelPollCommand { get; }
     public ICommand CreatePollCommand { get; }
@@ -542,6 +563,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     public ICommand AcceptCallCommand { get; }
     public ICommand RejectCallCommand { get; }
     public ICommand EndCallCommand { get; }
+    public ICommand PlayVoicePadCommand { get; }
+    public ICommand ToggleVoicePadCommand { get; }
     public ICommand ToggleMuteCommand { get; }
     public ICommand ToggleDeafenCommand { get; }
     public ICommand ToggleScreenShareCommand { get; }
@@ -558,6 +581,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     public ICommand CopyChatIdCommand { get; }
     public ICommand StartCallFromChatCommand { get; }
     public ICommand UploadAvatarCommand { get; }
+    public ICommand UploadBannerCommand { get; }
+    public ICommand RemoveBannerCommand { get; }
     public ICommand CloseMediaPreviewCommand { get; }
     public ICommand SaveMediaCommand { get; }
     public ICommand OpenMediaExternallyCommand { get; }
@@ -734,8 +759,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         {
             if (SetProperty(ref _isProfileCardOpen, value))
             {
-                if (value) RefreshHeroBackground();
-                else
+                if (!value)
                 {
                     IsStatusMenuOpen = false;
                     CollapseStatusSections();
@@ -793,15 +817,52 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         "invisible" => StatusInvisibleBrush,
         _ => StatusOnlineBrush
     };
-    public string ProfileNickname { get => _profileNickname; set => SetProperty(ref _profileNickname, value); }
-    public string ProfileUsername { get => _profileUsername; set => SetProperty(ref _profileUsername, value); }
-    public string ProfileBio { get => _profileBio; set => SetProperty(ref _profileBio, value); }
+    public string ProfileNickname
+    {
+        get => _profileNickname;
+        set
+        {
+            if (SetProperty(ref _profileNickname, value))
+                OnPropertyChanged(nameof(ProfileNicknameCount));
+        }
+    }
+    public string ProfileUsername
+    {
+        get => _profileUsername;
+        set
+        {
+            if (SetProperty(ref _profileUsername, value))
+                OnPropertyChanged(nameof(ProfileUsernameCount));
+        }
+    }
+    public string ProfileBio
+    {
+        get => _profileBio;
+        set
+        {
+            if (SetProperty(ref _profileBio, value))
+                OnPropertyChanged(nameof(ProfileBioCount));
+        }
+    }
+    public string ProfileNicknameCount => $"{_profileNickname.Length}/50";
+    public string ProfileUsernameCount => $"{_profileUsername.Length}/32";
+    public string ProfileBioCount => $"{_profileBio.Length}/300";
     public string ProfileStatus { get => _profileStatus; set => SetProperty(ref _profileStatus, value); }
     public bool ProfileBusy { get => _profileBusy; set => SetProperty(ref _profileBusy, value); }
     public bool IsSettingsOpen { get => _isSettingsOpen; set => SetProperty(ref _isSettingsOpen, value); }
     public bool IsConsoleOpen { get => _isConsoleOpen; set => SetProperty(ref _isConsoleOpen, value); }
     public bool IsForwardOpen { get => _isForwardOpen; set => SetProperty(ref _isForwardOpen, value); }
     public bool IsEmojiOpen { get => _isEmojiOpen; set => SetProperty(ref _isEmojiOpen, value); }
+    public bool IsStickerTab
+    {
+        get => _isStickerTab;
+        set
+        {
+            if (!SetProperty(ref _isStickerTab, value)) return;
+            OnPropertyChanged(nameof(IsEmojiTab));
+        }
+    }
+    public bool IsEmojiTab => !_isStickerTab;
     public bool IsPollComposerOpen { get => _isPollComposerOpen; set => SetProperty(ref _isPollComposerOpen, value); }
     public bool IsMediaPreviewOpen
     {
@@ -1019,6 +1080,37 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
 
     public bool HasUploadedAvatar => !string.IsNullOrWhiteSpace(_user.AvatarUrl);
 
+    public Bitmap? BannerBitmap
+    {
+        get => _bannerBitmap;
+        set
+        {
+            if (SetProperty(ref _bannerBitmap, value))
+            {
+                OnPropertyChanged(nameof(HasBannerPhoto));
+                OnPropertyChanged(nameof(HasBanner));
+            }
+        }
+    }
+
+    public string? BannerVideoPath
+    {
+        get => _bannerVideoPath;
+        set
+        {
+            if (SetProperty(ref _bannerVideoPath, value))
+            {
+                OnPropertyChanged(nameof(HasBannerVideo));
+                OnPropertyChanged(nameof(HasBanner));
+            }
+        }
+    }
+
+    public bool HasBannerPhoto => _bannerBitmap is not null;
+    public bool HasBannerVideo => !string.IsNullOrWhiteSpace(_bannerVideoPath);
+    public bool HasBanner => HasBannerPhoto || HasBannerVideo;
+    public bool HasUploadedBanner => !string.IsNullOrWhiteSpace(_user.BannerUrl);
+
     public Bitmap? PreviewBitmap
     {
         get => _previewBitmap;
@@ -1121,6 +1213,9 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     public string CallDuration { get => _callDuration; set => SetProperty(ref _callDuration, value); }
     public string CallStats { get => _callStats; set => SetProperty(ref _callStats, value); }
     public bool IsCallOverlayVisible { get => _isCallOverlayVisible; set => SetProperty(ref _isCallOverlayVisible, value); }
+
+    private bool _isVoicePadOpen;
+    public bool IsVoicePadOpen { get => _isVoicePadOpen; set => SetProperty(ref _isVoicePadOpen, value); }
     public bool IsCallVideoVisible { get => _isCallVideoVisible; set => SetProperty(ref _isCallVideoVisible, value); }
     public bool IsSelfPreviewVisible { get => _isSelfPreviewVisible; set => SetProperty(ref _isSelfPreviewVisible, value); }
     public bool IsIncomingCall { get => _isIncomingCall; private set { if (SetProperty(ref _isIncomingCall, value)) OnPropertyChanged(nameof(IsCallActionBarVisible)); } }
@@ -1504,31 +1599,6 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     }
 
     public bool HasChatBackground => !string.IsNullOrWhiteSpace(_settings.ChatBackground);
-
-
-
-    private void RefreshHeroBackground()
-    {
-        int hour = DateTime.Now.Hour;
-        bool morning = hour >= 5 && hour < 11;
-        bool day = hour >= 11 && hour < 17;
-        bool evening = hour >= 17 && hour < 22;
-        if (IsHeroMorning == morning && IsHeroDay == day && IsHeroEvening == evening) return;
-        IsHeroMorning = morning;
-        IsHeroDay = day;
-        IsHeroEvening = evening;
-        IsHeroNight = !morning && !day && !evening;
-        OnPropertyChanged(nameof(IsHeroMorning));
-        OnPropertyChanged(nameof(IsHeroDay));
-        OnPropertyChanged(nameof(IsHeroEvening));
-        OnPropertyChanged(nameof(IsHeroNight));
-    }
-
-
-    public bool IsHeroMorning { get; private set; }
-    public bool IsHeroDay { get; private set; } = true;
-    public bool IsHeroEvening { get; private set; }
-    public bool IsHeroNight { get; private set; }
 
     private void SyncBackgroundSelection()
     {
@@ -5517,6 +5587,128 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         }
     }
 
+    private async Task LoadMyBannerAsync(bool refresh = false)
+    {
+        string? url = _user.BannerUrl;
+        if (string.IsNullOrWhiteSpace(url))
+        {
+            BannerVideoPath = null;
+            BannerBitmap = null;
+            return;
+        }
+
+        try
+        {
+            string loadUrl = ResolveMediaUrl(url);
+            if (refresh)
+                loadUrl += (loadUrl.Contains('?') ? "&" : "?") + "v=" + DateTime.UtcNow.Ticks;
+
+            if (IsVideoUrl(loadUrl))
+            {
+                BannerBitmap = null;
+                string local = await _images.DownloadToFileAsync(loadUrl, BannerFileName(loadUrl));
+                if (string.Equals(_user.BannerUrl, url, StringComparison.Ordinal)
+                    && !string.IsNullOrWhiteSpace(local) && File.Exists(local))
+                {
+                    BannerVideoPath = local;
+                }
+            }
+            else
+            {
+                BannerVideoPath = null;
+                Bitmap? bitmap = await _images.LoadAsync(loadUrl, 720);
+                if (string.Equals(_user.BannerUrl, url, StringComparison.Ordinal))
+                    BannerBitmap = bitmap;
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn("Banner load failed: " + ex.Message);
+        }
+    }
+
+    private static bool IsVideoUrl(string url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return false;
+        string path = url;
+        int cut = path.IndexOfAny(new[] { '?', '#' });
+        if (cut >= 0) path = path[..cut];
+        return path.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase)
+            || path.EndsWith(".webm", StringComparison.OrdinalIgnoreCase)
+            || path.EndsWith(".mov", StringComparison.OrdinalIgnoreCase)
+            || path.EndsWith(".mkv", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string BannerFileName(string url)
+    {
+        try
+        {
+            string name = Path.GetFileName(new Uri(url).AbsolutePath);
+            if (!string.IsNullOrWhiteSpace(name) && name.LastIndexOf('.') > 0) return name;
+        }
+        catch
+        {
+        }
+        return "banner.mp4";
+    }
+
+    private async Task UploadBannerAsync()
+    {
+        if (ProfileBusy) return;
+        string? path = await _window.PickFileAsync(audioOnly: false, mediaOnly: true);
+        if (path is null) return;
+
+        ProfileBusy = true;
+        ProfileStatus = "Uploading banner…";
+        StatusText = "Uploading banner…";
+        try
+        {
+            UserProfile updated = await _api.UploadBannerAsync(path);
+            _user = updated;
+            OnPropertyChanged(nameof(User));
+            OnPropertyChanged(nameof(HasUploadedBanner));
+            await LoadMyBannerAsync(refresh: true);
+            ProfileStatus = "Banner updated.";
+            StatusText = "Banner updated.";
+        }
+        catch (Exception ex)
+        {
+            ProfileStatus = ex.Message;
+            StatusText = "Banner upload failed: " + ex.Message;
+            AppLog.Error("Banner upload failed: " + ex.Message);
+        }
+        finally
+        {
+            ProfileBusy = false;
+        }
+    }
+
+    private async Task RemoveBannerAsync()
+    {
+        if (ProfileBusy) return;
+        ProfileBusy = true;
+        ProfileStatus = "Removing banner…";
+        try
+        {
+            UserProfile updated = await _api.DeleteBannerAsync();
+            _user = updated;
+            OnPropertyChanged(nameof(User));
+            OnPropertyChanged(nameof(HasUploadedBanner));
+            BannerBitmap = null;
+            BannerVideoPath = null;
+            ProfileStatus = "Banner removed.";
+        }
+        catch (Exception ex)
+        {
+            ProfileStatus = ex.Message;
+            AppLog.Error("Banner removal failed: " + ex.Message);
+        }
+        finally
+        {
+            ProfileBusy = false;
+        }
+    }
+
     private async Task UploadAvatarAsync()
     {
         string? path = await _window.PickFileAsync(audioOnly: false);
@@ -5580,6 +5772,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         ProfileBio = _user.Bio ?? string.Empty;
         ProfileStatus = string.Empty;
         IsProfileOpen = true;
+        _ = LoadMyBannerAsync();
     }
 
     private void CloseProfile() => IsProfileOpen = false;
@@ -5620,8 +5813,6 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     {
         foreach (ChatViewModel chat in Chats)
             chat.RaisePresenceAged();
-
-        RefreshHeroBackground();
 
         if (SelectedChat is { } selected && !selected.IsFavorites)
         {
@@ -8047,10 +8238,14 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
             Char = emoji;
             Name = name;
             SelectCommand = new RelayCommand(_ => owner.SelectEmoji(emoji));
+            try { Image = StickerService.ImageForName(name); }
+            catch { Image = null; }
         }
 
         public string Char { get; }
         public string Name { get; }
+        public IImage? Image { get; }
+        public bool HasImage => Image is not null;
         public ICommand SelectCommand { get; }
     }
 

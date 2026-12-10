@@ -339,6 +339,25 @@
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="CornerRadius" Value="10" />
             <Setter Property="FontSize" Value="14" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+        </Style>
+        <Style Selector="TextBox.field:pointerover /template/ Border#PART_BorderElement">
+            <Setter Property="Background" Value="{DynamicResource BgBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="10" />
+        </Style>
+        <Style Selector="TextBox.field:focus /template/ Border#PART_BorderElement">
+            <Setter Property="Background" Value="{DynamicResource BgBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+            <Setter Property="BorderThickness" Value="1.5" />
+            <Setter Property="CornerRadius" Value="10" />
+        </Style>
+        <Style Selector="TextBox.field:focus-within /template/ Border#PART_BorderElement">
+            <Setter Property="Background" Value="{DynamicResource BgBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+            <Setter Property="BorderThickness" Value="1.5" />
+            <Setter Property="CornerRadius" Value="10" />
         </Style>
 
         <Style Selector="TextBox.searchInner">
@@ -826,8 +845,11 @@
                                            Foreground="{DynamicResource MutedBrush}"
                                            HorizontalAlignment="Center" VerticalAlignment="Center"
                                            IsVisible="{Binding HasNoMyAvatar}" />
-                                <Image Source="{Binding MyAvatarBitmap}" Stretch="UniformToFill"
-                                       IsVisible="{Binding HasMyAvatar}" />
+                                <Ellipse IsVisible="{Binding HasMyAvatar}">
+                                    <Ellipse.Fill>
+                                        <ImageBrush Source="{Binding MyAvatarBitmap}" Stretch="UniformToFill" />
+                                    </Ellipse.Fill>
+                                </Ellipse>
                             </Grid>
                         </Border>
                     </Button>
@@ -923,16 +945,18 @@
                     BoxShadow="0 16 48 0 #59101018">
                 <StackPanel>
 
-                    <Border Height="96" ClipToBounds="True">
+                    <Border Height="96" ClipToBounds="True"
+                            Background="{DynamicResource SurfaceHoverBrush}">
+                        <Border.Clip>
+                            <RectangleGeometry Rect="0,0,286,96" RadiusX="14" RadiusY="14" />
+                        </Border.Clip>
                         <Panel>
-                            <Image Source="avares://Wisp/Assets/hero/hero-morning.png" Stretch="UniformToFill"
-                                   IsVisible="{Binding IsHeroMorning}" />
-                            <Image Source="avares://Wisp/Assets/hero/hero-day.png" Stretch="UniformToFill"
-                                   IsVisible="{Binding IsHeroDay}" />
-                            <Image Source="avares://Wisp/Assets/hero/hero-evening.png" Stretch="UniformToFill"
-                                   IsVisible="{Binding IsHeroEvening}" />
-                            <Image Source="avares://Wisp/Assets/hero/hero-night.png" Stretch="UniformToFill"
-                                   IsVisible="{Binding IsHeroNight}" />
+                            <Image Source="{Binding BannerBitmap}" Stretch="UniformToFill"
+                                   IsVisible="{Binding HasBannerPhoto}" />
+                            <behaviors:VideoSurface SourcePath="{Binding BannerVideoPath}"
+                                                    Stretch="UniformToFill"
+                                                    PlaybackEnabled="{Binding IsProfileCardOpen}"
+                                                    IsVisible="{Binding HasBannerVideo}" />
                         </Panel>
                     </Border>
 
@@ -947,8 +971,11 @@
                                                Foreground="{DynamicResource MutedBrush}"
                                                HorizontalAlignment="Center" VerticalAlignment="Center"
                                                IsVisible="{Binding HasNoMyAvatar}" />
-                                    <Image Source="{Binding MyAvatarBitmap}" Stretch="UniformToFill"
-                                           IsVisible="{Binding HasMyAvatar}" />
+                                    <Ellipse IsVisible="{Binding HasMyAvatar}">
+                                        <Ellipse.Fill>
+                                            <ImageBrush Source="{Binding MyAvatarBitmap}" Stretch="UniformToFill" />
+                                        </Ellipse.Fill>
+                                    </Ellipse>
                                 </Grid>
                             </Border>
                             <Ellipse Width="16" Height="16" Fill="{Binding MyStatusBrush}"
@@ -1177,8 +1204,11 @@
                                                     <TextBlock Text="{Binding Initial}" FontSize="12" FontWeight="SemiBold"
                                                                Foreground="{DynamicResource MutedBrush}"
                                                                HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                                    <Image Source="{Binding Avatar}" Stretch="UniformToFill"
-                                                           IsVisible="{Binding HasAvatar}" />
+                                                    <Ellipse IsVisible="{Binding HasAvatar}">
+                                                        <Ellipse.Fill>
+                                                            <ImageBrush Source="{Binding Avatar}" Stretch="UniformToFill" />
+                                                        </Ellipse.Fill>
+                                                    </Ellipse>
                                                 </Grid>
                                             </Border>
                                             <StackPanel Grid.Column="1" Margin="10,0,0,0" VerticalAlignment="Center"
@@ -1282,7 +1312,7 @@
                                     <Border Width="40" Height="40" CornerRadius="20" ClipToBounds="True"
                                             Background="{DynamicResource SurfaceHoverBrush}">
                                         <Grid>
-                                            <Border Background="#2FA6E0" IsVisible="{Binding IsFavorites}" />
+                                            <Ellipse Fill="#2FA6E0" IsVisible="{Binding IsFavorites}" />
                                             <TextBlock Text="{Binding Initial}" FontSize="14" FontWeight="SemiBold"
                                                        Foreground="{DynamicResource MutedBrush}"
                                                        IsVisible="{Binding !IsFavorites}"
@@ -1291,8 +1321,11 @@
                                                   Width="13" Height="16" Stretch="Uniform"
                                                   IsVisible="{Binding IsFavorites}"
                                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                            <Image Source="{Binding Avatar}" Stretch="UniformToFill"
-                                                   IsVisible="{Binding HasAvatar}" />
+                                            <Ellipse IsVisible="{Binding HasAvatar}">
+                                                <Ellipse.Fill>
+                                                    <ImageBrush Source="{Binding Avatar}" Stretch="UniformToFill" />
+                                                </Ellipse.Fill>
+                                            </Ellipse>
                                         </Grid>
                                     </Border>
                                     <Border Width="11" Height="11" CornerRadius="6" Margin="0,0,-1,-1"
@@ -1386,7 +1419,7 @@
                                     <Border Width="44" Height="44" CornerRadius="22" ClipToBounds="True"
                                             Background="{DynamicResource SurfaceHoverBrush}">
                                         <Grid>
-                                            <Border Background="#2FA6E0" IsVisible="{Binding SelectedChat.IsFavorites}" />
+                                            <Ellipse Fill="#2FA6E0" IsVisible="{Binding SelectedChat.IsFavorites}" />
                                             <TextBlock Text="{Binding PeerInitial}" FontSize="18" FontWeight="SemiBold"
                                                        Foreground="{DynamicResource MutedBrush}"
                                                        HorizontalAlignment="Center" VerticalAlignment="Center"
@@ -1395,8 +1428,11 @@
                                                   Width="16" Height="20" Stretch="Uniform"
                                                   IsVisible="{Binding SelectedChat.IsFavorites}"
                                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                            <Image Source="{Binding SelectedChat.Avatar}" Stretch="UniformToFill"
-                                                   IsVisible="{Binding SelectedChat.HasAvatar}" />
+                                            <Ellipse IsVisible="{Binding SelectedChat.HasAvatar}">
+                                                <Ellipse.Fill>
+                                                    <ImageBrush Source="{Binding SelectedChat.Avatar}" Stretch="UniformToFill" />
+                                                </Ellipse.Fill>
+                                            </Ellipse>
                                         </Grid>
                                     </Border>
 
@@ -1522,8 +1558,11 @@
                                                                    HorizontalAlignment="Center"
                                                                    VerticalAlignment="Center"
                                                                    IsVisible="{Binding !HasSenderAvatar}" />
-                                                        <Image Source="{Binding SenderAvatar}" Stretch="UniformToFill"
-                                                               IsVisible="{Binding HasSenderAvatar}" />
+                                                        <Ellipse IsVisible="{Binding HasSenderAvatar}">
+                                                            <Ellipse.Fill>
+                                                                <ImageBrush Source="{Binding SenderAvatar}" Stretch="UniformToFill" />
+                                                            </Ellipse.Fill>
+                                                        </Ellipse>
                                                     </Grid>
                                                 </Border>
                                             </Button>
@@ -2257,18 +2296,27 @@
                                                 CornerRadius="12" Padding="10">
                                             <Grid RowDefinitions="Auto,Auto,Auto,*">
                                                 <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="2,0,0,6">
-                                                    <TextBlock Grid.Column="0" Text="Emoji" FontSize="13"
-                                                               FontWeight="SemiBold" VerticalAlignment="Center"
-                                                               Foreground="{DynamicResource TextBrush}" />
+                                                    <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="2"
+                                                                VerticalAlignment="Center">
+                                                        <Button Classes="emojiChip" Classes.selected="{Binding IsEmojiTab}"
+                                                                Content="Emoji" Margin="0,0,4,0"
+                                                                Command="{Binding SelectEmojiTabCommand}" />
+                                                        <Button Classes="emojiChip" Classes.selected="{Binding IsStickerTab}"
+                                                                Content="Stickers"
+                                                                Command="{Binding SelectStickerTabCommand}" />
+                                                    </StackPanel>
                                                     <Button Grid.Column="1" Classes="ghost icon" Width="26" Height="26"
                                                             Command="{Binding CloseEmojiCommand}"
                                                             VerticalAlignment="Center">
                                                         <materialIcons:MaterialIcon Kind="Close" Width="14" Height="14" />
                                                     </Button>
                                                 </Grid>
-                                                <TextBox Grid.Row="1" Classes="emojiSearch" Watermark="Search emoji"
-                                                         Text="{Binding EmojiSearch}" Margin="0,0,0,8" />
+                                                <TextBox Grid.Row="1" Classes="emojiSearch" Watermark="Search"
+                                                         Text="{Binding EmojiSearch, Mode=TwoWay}"
+                                                         IsVisible="{Binding IsEmojiTab}"
+                                                         Margin="0,0,0,8" />
                                                 <ItemsControl Grid.Row="2" ItemsSource="{Binding EmojiCategories}"
+                                                              IsVisible="{Binding IsEmojiTab}"
                                                               Margin="0,0,0,8">
                                                     <ItemsControl.ItemsPanel>
                                                         <ItemsPanelTemplate>
@@ -2285,8 +2333,10 @@
                                                 </ItemsControl>
 
                                                 <ScrollViewer Grid.Row="3" Height="216">
-                                                    <ItemsControl ItemsSource="{Binding Emojis}"
-                                                                  Margin="0,0,12,0">
+                                                    <StackPanel>
+                                                        <ItemsControl ItemsSource="{Binding Emojis}"
+                                                                      IsVisible="{Binding IsEmojiTab}"
+                                                                      Margin="0,0,12,0">
                                                         <ItemsControl.ItemsPanel>
                                                             <ItemsPanelTemplate>
                                                                 <WrapPanel />
@@ -2297,13 +2347,31 @@
                                                                 <Button Classes="emojiCell" Width="36" Height="36"
                                                                         ToolTip.Tip="{Binding Name}"
                                                                         Command="{Binding SelectCommand}">
-                                                                    <TextBlock Text="{Binding Char}" FontSize="20"
+                                                                    <Panel>
+                                                                        <Image Source="{Binding Image}" Width="28" Height="28"
+                                                                               HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                                               IsVisible="{Binding HasImage}" />
+                                                                        <TextBlock Text="{Binding Char}" FontSize="20"
                                                                                HorizontalAlignment="Center"
-                                                                               VerticalAlignment="Center" />
+                                                                               VerticalAlignment="Center"
+                                                                               IsVisible="{Binding !HasImage}" />
+                                                                    </Panel>
                                                                 </Button>
                                                             </DataTemplate>
                                                         </ItemsControl.ItemTemplate>
-                                                    </ItemsControl>
+                                                        </ItemsControl>
+
+                                                        <StackPanel IsVisible="{Binding IsStickerTab}"
+                                                                    VerticalAlignment="Center"
+                                                                    HorizontalAlignment="Center">
+                                                            <TextBlock Text="No stickers yet" FontSize="13"
+                                                                       Foreground="{DynamicResource MutedBrush}"
+                                                                       HorizontalAlignment="Center" Margin="0,72,0,0" />
+                                                            <TextBlock Text="Sticker packs will appear here later."
+                                                                       FontSize="11.5" Foreground="{DynamicResource FaintBrush}"
+                                                                       HorizontalAlignment="Center" Margin="0,4,0,0" />
+                                                        </StackPanel>
+                                                    </StackPanel>
                                                 </ScrollViewer>
                                             </Grid>
                                         </Border>
@@ -2358,7 +2426,7 @@
                                 <Border Width="96" Height="96" CornerRadius="48" ClipToBounds="True"
                                         HorizontalAlignment="Center" Background="{DynamicResource SurfaceHoverBrush}">
                                     <Grid>
-                                        <Border Background="#2FA6E0" IsVisible="{Binding SelectedChat.IsFavorites}" />
+                                        <Ellipse Fill="#2FA6E0" IsVisible="{Binding SelectedChat.IsFavorites}" />
                                         <TextBlock Text="{Binding PeerInitial}" FontSize="34" FontWeight="SemiBold"
                                                    Foreground="{DynamicResource MutedBrush}"
                                                    HorizontalAlignment="Center" VerticalAlignment="Center"
@@ -2367,8 +2435,11 @@
                                               Width="26" Height="34" Stretch="Uniform"
                                               IsVisible="{Binding SelectedChat.IsFavorites}"
                                               HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                        <Image Source="{Binding SelectedChat.Avatar}" Stretch="UniformToFill"
-                                               IsVisible="{Binding SelectedChat.HasAvatar}" />
+                                        <Ellipse IsVisible="{Binding SelectedChat.HasAvatar}">
+                                            <Ellipse.Fill>
+                                                <ImageBrush Source="{Binding SelectedChat.Avatar}" Stretch="UniformToFill" />
+                                            </Ellipse.Fill>
+                                        </Ellipse>
                                     </Grid>
                                 </Border>
                                 <Border Width="16" Height="16" CornerRadius="8"
@@ -2440,8 +2511,11 @@
                                 <TextBlock Text="{Binding CallPeerInitial}" FontSize="46" FontWeight="SemiBold"
                                            Foreground="#F2F3F5" HorizontalAlignment="Center" VerticalAlignment="Center"
                                            IsVisible="{Binding HasNoCallPeerAvatar}" />
-                                <Image Source="{Binding CallPeerAvatar}" Stretch="UniformToFill"
-                                       IsVisible="{Binding HasCallPeerAvatar}" />
+                                <Ellipse IsVisible="{Binding HasCallPeerAvatar}">
+                                    <Ellipse.Fill>
+                                        <ImageBrush Source="{Binding CallPeerAvatar}" Stretch="UniformToFill" />
+                                    </Ellipse.Fill>
+                                </Ellipse>
                                 <Border Width="112" Height="112" CornerRadius="56" BorderBrush="#23A55A"
                                         BorderThickness="3" IsVisible="{Binding IsRemoteSpeaking}"
                                         Opacity="0.85" />
@@ -2591,6 +2665,47 @@
                                                             Foreground="#23A55A" IsVisible="{Binding IsScreenSharing}" />
                             </Panel>
                         </Button>
+                        <Button x:Name="VoicePadButton" Width="56" Height="56" CornerRadius="28" Background="#2B2D33"
+                                Foreground="#F2F3F5" BorderThickness="0" ToolTip.Tip="Soundboard"
+                                Command="{Binding ToggleVoicePadCommand}">
+                            <materialIcons:MaterialIcon Kind="Music" Width="20" Height="20" />
+                        </Button>
+                        <Popup IsOpen="{Binding IsVoicePadOpen, Mode=TwoWay}"
+                               PlacementTarget="{Binding #VoicePadButton}" PlacementMode="Top"
+                               VerticalOffset="10" IsLightDismissEnabled="True">
+                            <Border Background="#1E1F22" CornerRadius="12" Padding="10"
+                                    BorderBrush="#3A3C42" BorderThickness="1" BoxShadow="0 8 24 0 #3D000000">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Button Width="96" Height="84" Background="#2B2D33" Foreground="#F2F3F5"
+                                            BorderThickness="0" CornerRadius="10" Cursor="Hand"
+                                            Command="{Binding PlayVoicePadCommand}" CommandParameter="golfclap">
+                                        <StackPanel VerticalAlignment="Center" Spacing="4">
+                                            <TextBlock Text="👏" FontSize="22" TextAlignment="Center" />
+                                            <TextBlock Text="Golf clap" FontSize="11" TextAlignment="Center"
+                                                       Foreground="#B9BBD1" />
+                                        </StackPanel>
+                                    </Button>
+                                    <Button Width="96" Height="84" Background="#2B2D33" Foreground="#F2F3F5"
+                                            BorderThickness="0" CornerRadius="10" Cursor="Hand"
+                                            Command="{Binding PlayVoicePadCommand}" CommandParameter="joke_drum_effect">
+                                        <StackPanel VerticalAlignment="Center" Spacing="4">
+                                            <TextBlock Text="🥁" FontSize="22" TextAlignment="Center" />
+                                            <TextBlock Text="Ba-dum-tss" FontSize="11" TextAlignment="Center"
+                                                       Foreground="#B9BBD1" />
+                                        </StackPanel>
+                                    </Button>
+                                    <Button Width="96" Height="84" Background="#2B2D33" Foreground="#F2F3F5"
+                                            BorderThickness="0" CornerRadius="10" Cursor="Hand"
+                                            Command="{Binding PlayVoicePadCommand}" CommandParameter="quack_5">
+                                        <StackPanel VerticalAlignment="Center" Spacing="4">
+                                            <TextBlock Text="🦆" FontSize="22" TextAlignment="Center" />
+                                            <TextBlock Text="Quack" FontSize="11" TextAlignment="Center"
+                                                       Foreground="#B9BBD1" />
+                                        </StackPanel>
+                                    </Button>
+                                </StackPanel>
+                            </Border>
+                        </Popup>
                         <Button Width="64" Height="64" CornerRadius="32" Background="#DA373C" Foreground="White"
                                 BorderThickness="0" ToolTip.Tip="End call" Command="{Binding EndCallCommand}">
                             <materialIcons:MaterialIcon Kind="PhoneHangup" Width="26" Height="26" />
@@ -2830,12 +2945,11 @@
                                                            Foreground="{DynamicResource MutedBrush}"
                                                            HorizontalAlignment="Center" VerticalAlignment="Center"
                                                            IsVisible="{Binding HasNoAvatar}" />
-                                                <Image Source="{Binding Avatar}" Stretch="UniformToFill"
-                                                       IsVisible="{Binding HasAvatar}">
-                                                    <Image.Clip>
-                                                        <EllipseGeometry Rect="0,0,36,36" />
-                                                    </Image.Clip>
-                                                </Image>
+                                                <Ellipse IsVisible="{Binding HasAvatar}">
+                                                    <Ellipse.Fill>
+                                                        <ImageBrush Source="{Binding Avatar}" Stretch="UniformToFill" />
+                                                    </Ellipse.Fill>
+                                                </Ellipse>
                                             </Grid>
                                             <TextBlock Grid.Column="1" Text="{Binding Title}" FontSize="13"
                                                        FontWeight="SemiBold" Margin="10,0,0,0"
@@ -3104,73 +3218,151 @@
                 </Grid>
             </Border>
 
-            <Border Grid.ColumnSpan="4" Background="{DynamicResource BgBrush}"
-                    IsVisible="{Binding IsProfileOpen}" Classes.fadeIn="{Binding IsProfileOpen}" ZIndex="28">
-                <Grid>
-                    <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
-                        <StackPanel MaxWidth="460" HorizontalAlignment="Left" Margin="40,30,40,40"
-                                    Classes.slideUp="{Binding IsProfileOpen}">
-                            <TextBlock Text="Edit profile" FontSize="23" FontWeight="SemiBold"
-                                       Foreground="{DynamicResource TextBrush}" />
-                            <TextBlock Text="Changes are saved to your profile."
-                                       FontSize="13" Foreground="{DynamicResource MutedBrush}" Margin="0,6,0,0" />
+            <Border x:Name="ProfileOverlay" Grid.ColumnSpan="4" Background="#B3000000"
+                    IsVisible="{Binding IsProfileOpen}" ZIndex="28">
+                <Border x:Name="ProfileDialog" Width="560" MaxHeight="740" CornerRadius="18"
+                        HorizontalAlignment="Center" VerticalAlignment="Center"
+                        Background="{DynamicResource SurfaceBrush}"
+                        BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
+                        BoxShadow="0 24 60 0 #66000000">
+                    <Grid RowDefinitions="140,Auto,*,Auto">
 
-                            <Grid Margin="0,26,0,0" ColumnDefinitions="64,*">
-                                <Border Width="64" Height="64" CornerRadius="32" ClipToBounds="True"
+                        <Border Grid.Row="0" ClipToBounds="True" Background="{DynamicResource SurfaceHoverBrush}">
+                            <Border.Clip>
+                                <RectangleGeometry Rect="0,0,558,140" RadiusX="18" RadiusY="18" />
+                            </Border.Clip>
+                            <Panel>
+                                <Image Source="{Binding BannerBitmap}" Stretch="UniformToFill"
+                                       IsVisible="{Binding HasBannerPhoto}" />
+                                <behaviors:VideoSurface SourcePath="{Binding BannerVideoPath}"
+                                                        Stretch="UniformToFill"
+                                                        PlaybackEnabled="{Binding IsProfileOpen}"
+                                                        IsVisible="{Binding HasBannerVideo}" />
+
+                                <Border VerticalAlignment="Bottom" HorizontalAlignment="Right" Margin="0,0,14,12"
+                                        Padding="4" CornerRadius="10" Background="#B312141A">
+                                    <StackPanel Orientation="Horizontal" Spacing="4">
+                                        <Button Classes="ghost" Content="Change banner" Height="30" MinHeight="0"
+                                                Padding="12,0" FontSize="12"
+                                                IsEnabled="{Binding !ProfileBusy}"
+                                                Command="{Binding UploadBannerCommand}" />
+                                        <Button Classes="ghost" Content="Remove" Height="30" MinHeight="0"
+                                                Padding="12,0" FontSize="12"
+                                                IsVisible="{Binding HasUploadedBanner}"
+                                                IsEnabled="{Binding !ProfileBusy}"
+                                                Command="{Binding RemoveBannerCommand}" />
+                                    </StackPanel>
+                                </Border>
+
+                                <Button Classes="titlebar" HorizontalAlignment="Right" VerticalAlignment="Top"
+                                        Margin="0,8,8,0" ToolTip.Tip="Close"
+                                        Command="{Binding CloseProfileCommand}">
+                                    <materialIcons:MaterialIcon Kind="Close" Width="15" Height="15" />
+                                </Button>
+                            </Panel>
+                        </Border>
+
+                        <Grid Grid.Row="1" Margin="24,-38,24,0" ColumnDefinitions="Auto,*,Auto">
+                            <Panel Width="88" Height="88">
+                                <Border Width="88" Height="88" CornerRadius="44"
                                         Background="{DynamicResource SurfaceHoverBrush}"
-                                        Classes.popIn="{Binding IsProfileOpen}">
+                                        BorderBrush="{DynamicResource SurfaceBrush}" BorderThickness="4">
                                     <Grid>
-                                        <TextBlock Text="{Binding MyAvatarInitial}" FontSize="24" FontWeight="SemiBold"
+                                        <TextBlock Text="{Binding MyAvatarInitial}" FontSize="26" FontWeight="SemiBold"
                                                    Foreground="{DynamicResource MutedBrush}"
                                                    HorizontalAlignment="Center" VerticalAlignment="Center"
                                                    IsVisible="{Binding HasNoMyAvatar}" />
-                                        <Image Source="{Binding MyAvatarBitmap}" Stretch="UniformToFill"
-                                               IsVisible="{Binding HasMyAvatar}" />
+                                        <Ellipse IsVisible="{Binding HasMyAvatar}">
+                                            <Ellipse.Fill>
+                                                <ImageBrush Source="{Binding MyAvatarBitmap}" Stretch="UniformToFill" />
+                                            </Ellipse.Fill>
+                                        </Ellipse>
                                     </Grid>
                                 </Border>
-                                <StackPanel Grid.Column="1" Margin="16,0,0,0" VerticalAlignment="Center" Spacing="4">
-                                    <Button Classes="secondary" Content="Upload avatar" HorizontalAlignment="Left"
-                                            IsEnabled="{Binding !ProfileBusy}" Command="{Binding UploadAvatarCommand}" />
-                                    <Button Classes="ghost" Content="Remove avatar" HorizontalAlignment="Left"
-                                            IsVisible="{Binding HasUploadedAvatar}"
-                                            IsEnabled="{Binding !ProfileBusy}" Command="{Binding RemoveAvatarCommand}" />
-                                </StackPanel>
-                            </Grid>
+                                <Ellipse Width="18" Height="18" Fill="{Binding MyStatusBrush}"
+                                         Stroke="{DynamicResource SurfaceBrush}" StrokeThickness="3"
+                                         HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                                         Margin="0,0,2,2" />
+                            </Panel>
 
-                            <TextBlock Text="Nickname" FontSize="12" FontWeight="SemiBold"
-                                       Foreground="{DynamicResource MutedBrush}" Margin="0,26,0,6" />
-                            <TextBox Classes="field" MaxLength="50" Text="{Binding ProfileNickname}"
-                                     Watermark="Your nickname" />
-
-                            <TextBlock Text="Username" FontSize="12" FontWeight="SemiBold"
-                                       Foreground="{DynamicResource MutedBrush}" Margin="0,18,0,6" />
-                            <TextBox Classes="field" MaxLength="32" Text="{Binding ProfileUsername}"
-                                     Watermark="username" />
-                            <TextBlock Text="3–32 characters: latin letters, digits and _"
-                                       FontSize="12" Foreground="{DynamicResource FaintBrush}" Margin="0,6,0,0" />
-
-                            <TextBlock Text="Bio" FontSize="12" FontWeight="SemiBold"
-                                       Foreground="{DynamicResource MutedBrush}" Margin="0,18,0,6" />
-                            <TextBox Classes="field" Height="92" MaxLength="300" AcceptsReturn="True"
-                                     TextWrapping="Wrap" VerticalContentAlignment="Top" Padding="10,9"
-                                     Watermark="A few words about you" Text="{Binding ProfileBio}" />
-
-                            <StackPanel Orientation="Horizontal" Margin="0,24,0,0" Spacing="10">
-                                <Button Classes="primary" Content="Save changes" MinWidth="130"
-                                        IsEnabled="{Binding !ProfileBusy}" Command="{Binding SaveProfileCommand}" />
-                                <Button Classes="secondary" Content="Cancel" MinWidth="90"
-                                        Command="{Binding CloseProfileCommand}" />
+                            <StackPanel Grid.Column="1" Margin="16,0,0,10" VerticalAlignment="Bottom">
+                                <TextBlock Text="{Binding User.Nickname}" FontSize="18" FontWeight="Bold"
+                                           Foreground="{DynamicResource TextBrush}"
+                                           TextTrimming="CharacterEllipsis" />
+                                <TextBlock Text="{Binding User.Username}" FontSize="12.5"
+                                           Foreground="{DynamicResource MutedBrush}" Margin="0,2,0,0"
+                                           TextTrimming="CharacterEllipsis" />
                             </StackPanel>
 
-                            <TextBlock Text="{Binding ProfileStatus}" MinHeight="20" FontSize="13" TextWrapping="Wrap"
-                                       Foreground="{DynamicResource MutedBrush}" Margin="0,12,0,0" />
-                        </StackPanel>
-                    </ScrollViewer>
-                    <Button Classes="titlebar" HorizontalAlignment="Right" VerticalAlignment="Top"
-                            Margin="0,10,10,0" ToolTip.Tip="Close" Command="{Binding CloseProfileCommand}">
-                        <materialIcons:MaterialIcon Kind="Close" Width="15" Height="15" />
-                    </Button>
-                </Grid>
+                            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8"
+                                        VerticalAlignment="Bottom" Margin="0,0,0,4">
+                                <Button Classes="secondary" Content="Upload avatar" Height="34" MinHeight="0"
+                                        Padding="12,0" FontSize="12.5"
+                                        IsEnabled="{Binding !ProfileBusy}"
+                                        Command="{Binding UploadAvatarCommand}" />
+                                <Button Classes="ghost" Content="Remove avatar" Height="34" MinHeight="0"
+                                        Padding="12,0" FontSize="12.5"
+                                        IsVisible="{Binding HasUploadedAvatar}"
+                                        IsEnabled="{Binding !ProfileBusy}"
+                                        Command="{Binding RemoveAvatarCommand}" />
+                            </StackPanel>
+                        </Grid>
+
+                        <ScrollViewer Grid.Row="2" HorizontalScrollBarVisibility="Disabled"
+                                      VerticalScrollBarVisibility="Auto" Margin="24,18,24,0">
+                            <StackPanel>
+                                <TextBlock Text="PROFILE DETAILS" FontSize="10.5" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource FaintBrush}" Margin="0,0,0,10" />
+
+                                <Grid ColumnDefinitions="*,Auto" Margin="0,0,0,6">
+                                    <TextBlock Text="Nickname" FontSize="12" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource MutedBrush}" />
+                                    <TextBlock Grid.Column="1" Text="{Binding ProfileNicknameCount}" FontSize="11.5"
+                                               Foreground="{DynamicResource FaintBrush}" />
+                                </Grid>
+                                <TextBox Classes="field" MaxLength="50" Text="{Binding ProfileNickname}"
+                                         Watermark="Your nickname" />
+
+                                <Grid ColumnDefinitions="*,Auto" Margin="0,18,0,6">
+                                    <TextBlock Text="Username" FontSize="12" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource MutedBrush}" />
+                                    <TextBlock Grid.Column="1" Text="{Binding ProfileUsernameCount}" FontSize="11.5"
+                                               Foreground="{DynamicResource FaintBrush}" />
+                                </Grid>
+                                <TextBox Classes="field" MaxLength="32" Text="{Binding ProfileUsername}"
+                                         Watermark="username" />
+                                <TextBlock Text="3–32 characters: latin letters, digits and _"
+                                           FontSize="12" Foreground="{DynamicResource FaintBrush}" Margin="0,6,0,0" />
+
+                                <Grid ColumnDefinitions="*,Auto" Margin="0,18,0,6">
+                                    <TextBlock Text="About" FontSize="12" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource MutedBrush}" />
+                                    <TextBlock Grid.Column="1" Text="{Binding ProfileBioCount}" FontSize="11.5"
+                                               Foreground="{DynamicResource FaintBrush}" />
+                                </Grid>
+                                <TextBox Classes="field" Height="104" MaxLength="300" AcceptsReturn="True"
+                                         TextWrapping="Wrap" VerticalContentAlignment="Top" Padding="10,9"
+                                         Watermark="A few words about you" Text="{Binding ProfileBio}" />
+                            </StackPanel>
+                        </ScrollViewer>
+
+                        <Border Grid.Row="3" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0"
+                                Padding="24,14" Margin="0,16,0,0">
+                            <Grid ColumnDefinitions="*,Auto">
+                                <TextBlock Text="{Binding ProfileStatus}" MinHeight="18" FontSize="12.5"
+                                           TextWrapping="Wrap" MaxWidth="300" VerticalAlignment="Center"
+                                           Foreground="{DynamicResource MutedBrush}" />
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10">
+                                    <Button Classes="secondary" Content="Cancel" MinWidth="90"
+                                            Command="{Binding CloseProfileCommand}" />
+                                    <Button Classes="primary" Content="Save changes" MinWidth="130"
+                                            IsEnabled="{Binding !ProfileBusy}"
+                                            Command="{Binding SaveProfileCommand}" />
+                                </StackPanel>
+                            </Grid>
+                        </Border>
+                    </Grid>
+                </Border>
             </Border>
 
             <Border Grid.ColumnSpan="4" Background="#99000000" IsVisible="{Binding IsConnectionFailed}" ZIndex="29">

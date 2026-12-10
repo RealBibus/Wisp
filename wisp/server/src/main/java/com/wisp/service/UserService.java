@@ -158,4 +158,26 @@ public class UserService {
         media.delete(current.avatarPath());
         return updated;
     }
+
+    public User setBanner(UUID userId, MultipartFile file) {
+        User current = get(userId);
+        String bannerPath;
+        try {
+            bannerPath = media.saveBanner(file);
+        } catch (IOException e) {
+            throw new ApiException(HttpStatus.INTERNAL_SERVER_ERROR, "INTERNAL", "Не удалось сохранить файл");
+        }
+
+        User updated = users.setBanner(userId, bannerPath, Instant.now())
+                .orElseThrow(ApiException::notFound);
+        media.deleteBanner(current.bannerPath());
+        return updated;
+    }
+
+    public User deleteBanner(UUID userId) {
+        User current = get(userId);
+        User updated = users.clearBanner(userId, Instant.now()).orElseThrow(ApiException::notFound);
+        media.deleteBanner(current.bannerPath());
+        return updated;
+    }
 }

@@ -232,6 +232,26 @@ public sealed class ApiClient : IDisposable
         return envelope.User;
     }
 
+    public async Task<UserProfile> UploadBannerAsync(string filePath, CancellationToken ct = default)
+    {
+        byte[] bytes = await File.ReadAllBytesAsync(filePath, ct);
+        using var form = new MultipartFormDataContent();
+        var file = new ByteArrayContent(bytes);
+        file.Headers.ContentType = new MediaTypeHeaderValue(MediaTypeFor(filePath));
+        form.Add(file, "banner", Path.GetFileName(filePath));
+
+        UserEnvelope envelope = await SendAuthenticatedAsync<UserEnvelope>(
+            HttpMethod.Post, "api/v1/users/me/banner", form, ct);
+        return envelope.User;
+    }
+
+    public async Task<UserProfile> DeleteBannerAsync(CancellationToken ct = default)
+    {
+        UserEnvelope envelope = await SendAuthenticatedAsync<UserEnvelope>(
+            HttpMethod.Delete, "api/v1/users/me/banner", null, ct);
+        return envelope.User;
+    }
+
     public Task HeartbeatAsync(CancellationToken ct = default)
         => SendAuthenticatedEmptyAsync(HttpMethod.Post, "api/v1/presence/heartbeat", null, ct);
 
@@ -804,6 +824,8 @@ public sealed class ApiClient : IDisposable
             ".png" => "image/png",
             ".gif" => "image/gif",
             ".jpg" or ".jpeg" => "image/jpeg",
+            ".mp4" => "video/mp4",
+            ".webm" => "video/webm",
             _ => "application/octet-stream"
         };
     }

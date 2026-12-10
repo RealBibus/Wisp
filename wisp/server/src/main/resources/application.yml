@@ -39,6 +39,7 @@ app:
   upload-dir: ${UPLOAD_DIR:./data/uploads}
   public-base-url: ${PUBLIC_BASE_URL:http://localhost:8080}
   max-avatar-bytes: ${MAX_AVATAR_BYTES:5242880}
+  max-banner-bytes: ${MAX_BANNER_BYTES:26214400}
   # Runtime limits. max-call-minutes = 0 means unlimited calls.
   max-text-length: ${MAX_TEXT_LENGTH:4000}
   max-voice-seconds: ${MAX_VOICE_SECONDS:300}

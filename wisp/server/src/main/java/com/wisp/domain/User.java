@@ -17,6 +17,7 @@ public record User(
         String bio,
         String avatarPath,
         String avatarUrl,
+        String bannerPath,
         String githubId,
         String telegramId,
         Integer avatarColor,

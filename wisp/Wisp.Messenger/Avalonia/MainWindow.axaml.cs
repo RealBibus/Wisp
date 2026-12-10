@@ -202,6 +202,11 @@ public partial class MainWindow : Window
             {
                 if (ViewModel.IsMessageMenuOpen) PlayMessageMenuOpenAnimation();
             }
+            else if (args.PropertyName == nameof(MainViewModel.IsProfileOpen))
+            {
+                if (ViewModel.IsProfileOpen) AnimateProfileOpen();
+                else { _profileAnimTimer?.Stop(); _profileAnimTimer = null; }
+            }
             else if (args.PropertyName == nameof(MainViewModel.IsSearchActive))
             {
                 UpdateSidebarHeaders();
@@ -1249,6 +1254,50 @@ public partial class MainWindow : Window
                     panel.IsVisible = false;
                     ViewModel.IsPeerPanelVisible = false;
                 }
+            }
+        };
+        timer.Start();
+    }
+
+    private DispatcherTimer? _profileAnimTimer;
+
+    /// <summary>
+    /// Plays the profile dialog open animation (overlay fade + dialog slide-up).
+    /// Runs on every open, driven from code so it replays reliably.
+    /// </summary>
+    private void AnimateProfileOpen()
+    {
+        _profileAnimTimer?.Stop();
+        Border dialog = ProfileDialog;
+        Border overlay = ProfileOverlay;
+
+        if (dialog.RenderTransform is not TranslateTransform)
+            dialog.RenderTransform = new TranslateTransform(0, 0);
+        overlay.Opacity = 0;
+        dialog.Opacity = 0;
+
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var overlayDuration = TimeSpan.FromMilliseconds(180);
+        var dialogDuration = TimeSpan.FromMilliseconds(320);
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
+        _profileAnimTimer = timer;
+        timer.Tick += (_, _) =>
+        {
+            double ms = clock.Elapsed.TotalMilliseconds;
+            overlay.Opacity = Math.Min(1, ms / overlayDuration.TotalMilliseconds);
+            double t = Math.Min(1, ms / dialogDuration.TotalMilliseconds);
+            double eased = 1 - Math.Pow(1 - t, 3);
+            dialog.Opacity = eased;
+            if (dialog.RenderTransform is TranslateTransform translate)
+                translate.Y = 34 * (1 - eased);
+            if (t >= 1)
+            {
+                timer.Stop();
+                _profileAnimTimer = null;
+                overlay.Opacity = 1;
+                dialog.Opacity = 1;
+                if (dialog.RenderTransform is TranslateTransform settled)
+                    settled.Y = 0;
             }
         };
         timer.Start();

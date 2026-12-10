@@ -19,6 +19,7 @@ public record AppProperties(
         String uploadDir,
         String publicBaseUrl,
         long maxAvatarBytes,
+        long maxBannerBytes,
         int authRateLimit,
         int availabilityRateLimit,
         List<String> corsOrigins,
@@ -48,8 +49,8 @@ public record AppProperties(
                          String githubClientId, String githubClientSecret, String githubCallbackUrl,
                          String githubScope) {
         this(databasePath, jwtSecret, jwtIssuer, accessTokenTtl, refreshTokenTtl, uploadDir,
-                publicBaseUrl, maxAvatarBytes, authRateLimit, availabilityRateLimit, corsOrigins,
-                autoMigrate, allowDeleteOthersMessages, adminSecret, messageKey, githubClientId,
+                publicBaseUrl, maxAvatarBytes, 25L * 1024 * 1024, authRateLimit, availabilityRateLimit,
+                corsOrigins, autoMigrate, allowDeleteOthersMessages, adminSecret, messageKey, githubClientId,
                 githubClientSecret, githubCallbackUrl, githubScope, "",
                 "", 4000, 300, 0, 524288000L, 400);
     }
@@ -83,6 +84,9 @@ public record AppProperties(
         publicBaseUrl = publicBaseUrl.replaceAll("/+$", "");
         if (maxAvatarBytes <= 0) {
             maxAvatarBytes = 5L * 1024 * 1024;
+        }
+        if (maxBannerBytes <= 0) {
+            maxBannerBytes = 25L * 1024 * 1024;
         }
         if (maxTextLength <= 0) {
             throw new IllegalStateException("MAX_TEXT_LENGTH must be positive");

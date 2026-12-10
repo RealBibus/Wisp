@@ -53,7 +53,8 @@ public class DtoMapper {
                 presence.lastSeenAt(user.id()),
                 presence.effectiveStatus(user.id()),
                 presence.manualStatusUntil(user.id()),
-                displayUrl
+                displayUrl,
+                media.publicUrl(user.bannerPath())
         );
     }
 
@@ -76,7 +77,8 @@ public class DtoMapper {
                 presence.lastSeenFor(viewerId, target.id()),
                 "offline",
                 null,
-                full.avatarDisplayUrl()
+                full.avatarDisplayUrl(),
+                full.bannerUrl()
         );
     }
 

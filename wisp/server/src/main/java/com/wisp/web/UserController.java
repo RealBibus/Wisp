@@ -97,6 +97,19 @@ public class UserController {
         return new ApiDtos.UserEnvelope(mapper.user(user));
     }
 
+    @PostMapping(value = "/me/banner", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ApiDtos.UserEnvelope uploadBanner(@RequestPart("banner") MultipartFile banner,
+                                             HttpServletRequest request) {
+        User user = users.setBanner(RequestContext.userId(request), banner);
+        return new ApiDtos.UserEnvelope(mapper.user(user));
+    }
+
+    @DeleteMapping("/me/banner")
+    public ApiDtos.UserEnvelope deleteBanner(HttpServletRequest request) {
+        User user = users.deleteBanner(RequestContext.userId(request));
+        return new ApiDtos.UserEnvelope(mapper.user(user));
+    }
+
 
     @GetMapping("/{id}")
     public ApiDtos.UserEnvelope getById(@PathVariable String id, HttpServletRequest request) {
