@@ -53,6 +53,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\Wisp.Ignis\Wisp.Ignis.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
     <Content Include="Assets\call\**\*">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>

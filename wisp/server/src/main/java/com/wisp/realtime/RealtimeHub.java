@@ -100,10 +100,26 @@ public class RealtimeHub {
         }
         try {
             synchronized (session) {
-                session.sendMessage(message);
+                session.sendMessage(wrap(session, message));
             }
         } catch (IOException e) {
             log.debug("ws send failed: {}", e.getMessage());
         }
+    }
+
+    /** Шифрует исходящий фрейм, если для сессии активен Noise-канал; иначе отдаёт как есть. */
+    static TextMessage wrap(WebSocketSession session, TextMessage message) {
+        Object transport = session.getAttributes().get(RealtimeWebSocketHandler.ATTR_NOISE);
+        if (transport instanceof com.wisp.crypto.NoiseTransport noise && noise.isReady()) {
+            String sealed = noise.sealToClient(message.getPayload());
+            if (sealed != null) {
+                return new TextMessage("{\"type\":\"ne\",\"d\":\"" + sealed + "\"}");
+            }
+        }
+        return message;
+    }
+
+    static TextMessage wrap(WebSocketSession session, String payload) {
+        return wrap(session, new TextMessage(payload));
     }
 }

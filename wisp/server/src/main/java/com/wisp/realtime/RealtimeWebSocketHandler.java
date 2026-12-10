@@ -23,6 +23,7 @@ import java.util.UUID;
 public class RealtimeWebSocketHandler extends TextWebSocketHandler {
 
     public static final String ATTR_USER_ID = "wisp.userId";
+    public static final String ATTR_NOISE = "wisp.noise";
 
     private static final Logger log = LoggerFactory.getLogger(RealtimeWebSocketHandler.class);
 
@@ -34,6 +35,8 @@ public class RealtimeWebSocketHandler extends TextWebSocketHandler {
     private final MessageService messages;
     private final DtoMapper mapper;
     private final ObjectMapper json;
+    private final com.wisp.crypto.NoiseServerKeys noiseKeys;
+    private final com.wisp.crypto.IgnisCloudKeys cloudKeys;
 
     public RealtimeWebSocketHandler(RealtimeHub hub,
                                     RealtimeEvents events,
@@ -42,7 +45,9 @@ public class RealtimeWebSocketHandler extends TextWebSocketHandler {
                                     CallSignalingService calls,
                                     MessageService messages,
                                     DtoMapper mapper,
-                                    ObjectMapper json) {
+                                    ObjectMapper json,
+                                    com.wisp.crypto.NoiseServerKeys noiseKeys,
+                                    com.wisp.crypto.IgnisCloudKeys cloudKeys) {
         this.hub = hub;
         this.events = events;
         this.presence = presence;
@@ -51,6 +56,8 @@ public class RealtimeWebSocketHandler extends TextWebSocketHandler {
         this.messages = messages;
         this.mapper = mapper;
         this.json = json;
+        this.noiseKeys = noiseKeys;
+        this.cloudKeys = cloudKeys;
     }
 
     @Override
@@ -73,6 +80,7 @@ public class RealtimeWebSocketHandler extends TextWebSocketHandler {
 
     @Override
     public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
+        cloudKeys.unregister(session.getId());
         UUID userId = (UUID) session.getAttributes().get(ATTR_USER_ID);
         if (userId == null) {
             return;
@@ -93,13 +101,38 @@ public class RealtimeWebSocketHandler extends TextWebSocketHandler {
         }
         JsonNode root = json.readTree(message.getPayload());
         String type = root.path("type").asText("");
+
+        // Noise-канал клиент↔сервер: хендшейк и зашифрованные фреймы.
+        switch (type) {
+            case "noise.init" -> {
+                handleNoiseInit(session, root);
+                return;
+            }
+            case "noise.fin" -> {
+                handleNoiseFin(session, root);
+                return;
+            }
+            case "ne" -> {
+                JsonNode inner = handleEncryptedFrame(session, root);
+                if (inner == null) {
+                    return;
+                }
+                dispatch(userId, session, inner);
+                return;
+            }
+            default -> dispatch(userId, session, root);
+        }
+    }
+
+    private void dispatch(UUID userId, WebSocketSession session, JsonNode root) throws Exception {
+        String type = root.path("type").asText("");
         if (type.startsWith("call.")) {
             log.info("ws recv type={} from={}", type, userId);
         }
         switch (type) {
 
 
-            case "ping" -> { presence.heartbeat(userId); session.sendMessage(new TextMessage("{\"type\":\"pong\"}")); }
+            case "ping" -> { presence.heartbeat(userId); sendToSession(session, "{\"type\":\"pong\"}"); }
             case "typing" -> handleTyping(userId, root);
             case "read" -> handleRead(userId, root);
             case "call.invite" -> { log.info("ws call.invite from={} chatId={}", userId, root.path("chatId").asText()); calls.invite(userId, root); }
@@ -109,6 +142,71 @@ public class RealtimeWebSocketHandler extends TextWebSocketHandler {
             case "call.signal" -> calls.signal(userId, root);
             case "call.rejoin" -> { log.info("ws call.rejoin from={} callId={}", userId, root.path("callId").asText()); calls.rejoin(userId, root); }
             default -> log.debug("unknown ws type={}", type);
+        }
+    }
+
+    private void handleNoiseInit(WebSocketSession session, JsonNode root) {
+        try {
+            com.wisp.crypto.NoiseTransport transport = noiseKeys.newTransport();
+            byte[] m1 = java.util.Base64.getDecoder().decode(root.path("m1").asText(""));
+            transport.readMessage1(m1);
+            byte[] m2 = transport.writeMessage2();
+            session.getAttributes().put(ATTR_NOISE, transport);
+            sendToSession(session, "{\"type\":\"noise.accept\",\"m2\":\""
+                    + java.util.Base64.getEncoder().encodeToString(m2) + "\"}");
+        } catch (Exception e) {
+            log.debug("noise.init failed: {}", e.getMessage());
+            try {
+                session.close(CloseStatus.POLICY_VIOLATION);
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private void handleNoiseFin(WebSocketSession session, JsonNode root) {
+        try {
+            com.wisp.crypto.NoiseTransport transport =
+                    (com.wisp.crypto.NoiseTransport) session.getAttributes().get(ATTR_NOISE);
+            if (transport == null || transport.isReady()) {
+                return;
+            }
+            byte[] m3 = java.util.Base64.getDecoder().decode(root.path("m3").asText(""));
+            transport.readMessage3(m3);
+            // Ignis Cloud: регистрируем REST-ключ этой WS-сессии и сообщаем sid клиенту
+            cloudKeys.register(session.getId(), transport.exportRestKey());
+            sendToSession(session, "{\"type\":\"noise.ready\",\"sid\":\"" + session.getId() + "\"}");
+        } catch (Exception e) {
+            log.debug("noise.fin failed: {}", e.toString());
+            session.getAttributes().remove(ATTR_NOISE);
+        }
+    }
+
+    private JsonNode handleEncryptedFrame(WebSocketSession session, JsonNode root) {
+        try {
+            com.wisp.crypto.NoiseTransport transport =
+                    (com.wisp.crypto.NoiseTransport) session.getAttributes().get(ATTR_NOISE);
+            if (transport == null || !transport.isReady()) {
+                return null;
+            }
+            String payload = transport.openFromClient(root.path("d").asText(""));
+            return payload == null ? null : json.readTree(payload);
+        } catch (Exception e) {
+            log.debug("noise frame open failed: {}", e.getMessage());
+            return null;
+        }
+    }
+
+    /** Отправка в конкретную сессию с шифрованием, если Noise-канал активен. */
+    private void sendToSession(WebSocketSession session, String payload) {
+        if (!session.isOpen()) {
+            return;
+        }
+        try {
+            synchronized (session) {
+                session.sendMessage(RealtimeHub.wrap(session, payload));
+            }
+        } catch (Exception e) {
+            log.debug("ws send failed: {}", e.getMessage());
         }
     }
 

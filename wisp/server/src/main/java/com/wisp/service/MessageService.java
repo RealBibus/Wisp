@@ -4,7 +4,6 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.wisp.config.DeletePolicy;
 import com.wisp.config.LiveLimits;
-import com.wisp.crypto.MessageCipher;
 import com.wisp.domain.Message;
 import com.wisp.domain.User;
 import com.wisp.error.ApiException;
@@ -20,9 +19,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.io.IOException;
-import java.security.GeneralSecurityException;
 import java.time.Instant;
-import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -43,10 +40,16 @@ public class MessageService {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final Set<String> MEDIA_KINDS = Set.of("photo", "video", "file");
 
+    public static final String ALGORITHM_IGNIS = "ignis-v1";
+    public static final String ALGORITHM_PLAIN = "plain";
+    public static final String LEGACY_GOST = "GOST34.12-2015/KUZNYECHIK/CTR";
+    private static final int MAX_ENVELOPE_LENGTH = 12000;
+    private static final Set<String> IGNIS_KINDS = Set.of("text", "ignis");
+
     private final ChatRepository chats;
     private final MessageRepository messages;
     private final UserRepository users;
-    private final MessageCipher cipher;
+    private final ChatKeysService chatKeys;
     private final DeletePolicy deletePolicy;
     private final Validation validation;
     private final LiveLimits limits;
@@ -54,27 +57,57 @@ public class MessageService {
     public MessageService(ChatRepository chats,
                           MessageRepository messages,
                           UserRepository users,
-                          MessageCipher cipher,
+                          ChatKeysService chatKeys,
                           DeletePolicy deletePolicy,
                           Validation validation,
                           LiveLimits limits) {
         this.chats = chats;
         this.messages = messages;
         this.users = users;
-        this.cipher = cipher;
+        this.chatKeys = chatKeys;
         this.deletePolicy = deletePolicy;
         this.validation = validation;
         this.limits = limits;
     }
 
     public Message send(UUID userId, UUID chatId, String rawText, String rawReplyToId) {
+        return send(userId, chatId, rawText, rawReplyToId, null, null, null, null);
+    }
+
+    public Message send(UUID userId, UUID chatId, String rawText, String rawReplyToId,
+                        String rawAlgorithm, String rawKind, String forwardedFrom, String forwardedPreview) {
         if (!chats.isMember(chatId, userId)) {
             throw ApiException.notFound();
         }
 
-        Validation.Checked checked = validation.message(rawText);
-        if (checked.hasError()) {
-            throw new ValidationException(Map.of("text", checked.error()));
+        String kind;
+        String algorithm;
+        String text;
+        if (ALGORITHM_IGNIS.equals(rawAlgorithm)) {
+            // Ignis-конверты принимаются только в секретных чатах (клиент↔клиент E2EE).
+            String chatKind = chats.findChatKind(chatId);
+            if (!ChatService.KIND_SECRET.equals(chatKind)) {
+                throw new ApiException(HttpStatus.BAD_REQUEST, "IGNIS_NOT_ALLOWED",
+                        "Сквозное шифрование доступно только в секретных чатах");
+            }
+            // Сообщение уже зашифровано клиентом (Ignis): сервер хранит его как непрозрачный конверт.
+            algorithm = ALGORITHM_IGNIS;
+            kind = IGNIS_KINDS.contains(rawKind) ? rawKind : "text";
+            if (rawText == null || rawText.isBlank()) {
+                throw new ValidationException(Map.of("text", "сообщение не может быть пустым"));
+            }
+            text = rawText.strip();
+            if (text.length() > MAX_ENVELOPE_LENGTH) {
+                throw new ValidationException(Map.of("text", "сообщение слишком большое"));
+            }
+        } else {
+            algorithm = ALGORITHM_PLAIN;
+            kind = "text";
+            Validation.Checked checked = validation.message(rawText);
+            if (checked.hasError()) {
+                throw new ValidationException(Map.of("text", checked.error()));
+            }
+            text = checked.value();
         }
 
         UUID replyToId = null;
@@ -91,7 +124,17 @@ public class MessageService {
             }
         }
 
-        return storeMessage(userId, chatId, checked.value(), "text", createdNow(), replyToId);
+        String safeForwardedFrom = forwardedFrom == null ? null : forwardedFrom.strip();
+        if (safeForwardedFrom != null && safeForwardedFrom.isEmpty()) {
+            safeForwardedFrom = null;
+        }
+        String safeForwardedPreview = forwardedPreview == null ? null : forwardedPreview.strip();
+        if (safeForwardedPreview != null && safeForwardedPreview.length() > 300) {
+            safeForwardedPreview = safeForwardedPreview.substring(0, 299) + "…";
+        }
+
+        return storeMessage(userId, chatId, text, algorithm, kind, createdNow(), replyToId,
+                safeForwardedFrom, safeForwardedPreview);
     }
 
 
@@ -105,7 +148,7 @@ public class MessageService {
         };
         long safeDuration = Math.max(0, durationSec);
         String payload = "{\"status\":\"" + safeStatus + "\",\"durationSec\":" + safeDuration + "}";
-        return storeMessage(actorUserId, chatId, payload, "call", createdNow(), null);
+        return storeMessage(actorUserId, chatId, payload, ALGORITHM_PLAIN, "call", createdNow(), null);
     }
 
 
@@ -132,7 +175,7 @@ public class MessageService {
         int safeDuration = Math.max(0, Math.min(durationSec, limits.get().maxVoiceSeconds()));
         String safePath = voicePath.replace("\\", "/");
         String payload = "{\"path\":\"" + safePath.replace("\"", "") + "\",\"durationSec\":" + safeDuration + "}";
-        return storeMessage(userId, chatId, payload, "voice", createdNow(), replyToId);
+        return storeMessage(userId, chatId, payload, ALGORITHM_PLAIN, "voice", createdNow(), replyToId);
     }
 
 
@@ -150,7 +193,7 @@ public class MessageService {
         payload.put("sizeBytes", media.sizeBytes());
         payload.put("mime", media.mime());
         try {
-            return storeMessage(userId, chatId, JSON.writeValueAsString(payload), safeKind, createdNow(), null);
+            return storeMessage(userId, chatId, JSON.writeValueAsString(payload), ALGORITHM_PLAIN, safeKind, createdNow(), null);
         } catch (IOException e) {
             throw new IllegalStateException("failed to build media payload", e);
         }
@@ -158,17 +201,13 @@ public class MessageService {
 
 
     public Message storePayloadMessage(UUID userId, UUID chatId, String payload, String kind) {
-        return storeMessage(userId, chatId, payload, kind, createdNow(), null);
+        return storeMessage(userId, chatId, payload, ALGORITHM_PLAIN, kind, createdNow(), null);
     }
 
     @Transactional
     public Message edit(UUID userId, UUID chatId, UUID messageId, String rawText) {
         if (!chats.isMember(chatId, userId)) {
             throw ApiException.notFound();
-        }
-        Validation.Checked checked = validation.message(rawText);
-        if (checked.hasError()) {
-            throw new ValidationException(Map.of("text", checked.error()));
         }
         MessageRepository.EncryptedMessage stored = messages.findById(messageId)
                 .orElseThrow(ApiException::notFound);
@@ -182,9 +221,26 @@ public class MessageService {
             throw new ValidationException(Map.of("message", "Редактировать можно только текстовые сообщения"));
         }
 
-        MessageCipher.Sealed sealed = cipher.seal(checked.value());
+        String newText;
+        if (ALGORITHM_IGNIS.equals(stored.algorithm())) {
+            // Клиент присылает новый Ignis-конверт вместо открытого текста.
+            if (rawText == null || rawText.isBlank()) {
+                throw new ValidationException(Map.of("text", "сообщение не может быть пустым"));
+            }
+            newText = rawText.strip();
+            if (newText.length() > MAX_ENVELOPE_LENGTH) {
+                throw new ValidationException(Map.of("text", "сообщение слишком большое"));
+            }
+        } else {
+            Validation.Checked checked = validation.message(rawText);
+            if (checked.hasError()) {
+                throw new ValidationException(Map.of("text", checked.error()));
+            }
+            newText = checked.value();
+        }
+
         Instant editedAt = Instant.now();
-        messages.updateContent(messageId, encode(sealed.ciphertext()), encode(sealed.nonce()), encode(sealed.mac()), editedAt);
+        messages.updateContent(messageId, chatKeys.seal(stored.chatId(), newText), "", "", editedAt);
         return messages.findById(messageId)
                 .map(m -> decrypt(m, userId, null))
                 .orElseThrow(ApiException::notFound);
@@ -204,8 +260,16 @@ public class MessageService {
             throw ApiException.notFound();
         }
 
-        String originalText = openText(stored.ciphertext(), stored.nonce(), stored.mac(), stored.id(), stored.chatId());
-        if (DAMAGED_TEXT.equals(originalText)) {
+        if (ALGORITHM_IGNIS.equals(stored.algorithm())) {
+            // Ignis-сообщения пересылаются клиентом: он сам расшифровывает
+            // и отправляет заново зашифрованную копию в целевой чат.
+            throw new ApiException(HttpStatus.BAD_REQUEST, "IGNIS_FORWARD",
+                    "Зашифрованные сообщения пересылаются клиентом");
+        }
+
+        // Расшифровываем at-rest слой исходного чата; в целевой чат запишется заново его ChatKey.
+        String originalText = chatKeys.open(fromChatId, stored.ciphertext());
+        if (LEGACY_GOST.equals(stored.algorithm())) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "MESSAGE_DAMAGED", "Нельзя переслать повреждённое сообщение");
         }
 
@@ -215,7 +279,7 @@ public class MessageService {
             preview = preview.substring(0, 299) + "…";
         }
 
-        return storeMessage(userId, targetChatId, originalText, stored.kind(), createdNow(), null, forwardedNick, preview);
+        return storeMessage(userId, targetChatId, originalText, ALGORITHM_PLAIN, stored.kind(), createdNow(), null, forwardedNick, preview);
     }
 
 
@@ -257,22 +321,29 @@ public class MessageService {
         return question.isEmpty() ? "Poll" : "Poll: " + question;
     }
 
-    private Message storeMessage(UUID userId, UUID chatId, String text, String kind, Instant createdAt, UUID replyToId) {
-        return storeMessage(userId, chatId, text, kind, createdAt, replyToId, null, null);
+    private Message storeMessage(UUID userId, UUID chatId, String text, String algorithm, String kind,
+                                 Instant createdAt, UUID replyToId) {
+        return storeMessage(userId, chatId, text, algorithm, kind, createdAt, replyToId, null, null);
     }
 
-    private Message storeMessage(UUID userId, UUID chatId, String text, String kind, Instant createdAt, UUID replyToId,
+    /**
+     * Сохраняет сообщение как есть: для Ignis это base64-конверт от клиента,
+     * для служебных payload'ов (голосовые, медиа, звонки, опросы) — открытый JSON.
+     */
+    private Message storeMessage(UUID userId, UUID chatId, String text, String algorithm, String kind,
+                                 Instant createdAt, UUID replyToId,
                                  String forwardedFromSenderNickname, String forwardedFromText) {
-        MessageCipher.Sealed sealed = cipher.seal(text);
         UUID id = UUID.randomUUID();
+        // Шифруем сообщение ChatKey чата при записи (cloud chats); для secret-чатов
+        // это дополнительный слой at-rest поверх клиентского Ignis-конверта.
         messages.insert(
                 id,
                 chatId,
                 userId,
-                encode(sealed.ciphertext()),
-                encode(sealed.nonce()),
-                encode(sealed.mac()),
-                MessageCipher.ALGORITHM,
+                chatKeys.seal(chatId, text),
+                "",
+                "",
+                algorithm,
                 kind,
                 createdAt,
                 replyToId,
@@ -383,21 +454,24 @@ public class MessageService {
     }
 
     private Message decrypt(MessageRepository.EncryptedMessage stored, UUID viewerId, String pinScope) {
-        String text = openText(stored.ciphertext(), stored.nonce(), stored.mac(), stored.id(), stored.chatId());
+        // Расшифровываем at-rest слой (ChatKey); для Ignis-конвертов получаем сам конверт.
+        String text = chatKeys.open(stored.chatId(), stored.ciphertext());
+        if (LEGACY_GOST.equals(stored.algorithm())) {
+            text = DAMAGED_TEXT;
+        }
 
         String replyText = null;
         if (stored.replyToId() != null
                 && stored.replyCiphertext() != null
-                && stored.replyNonce() != null
-                && stored.replyMac() != null) {
-            replyText = openText(
-                    stored.replyCiphertext(),
-                    stored.replyNonce(),
-                    stored.replyMac(),
-                    stored.replyToId(),
-                    stored.chatId());
-            if (replyText.length() > 120) {
-                replyText = replyText.substring(0, 119) + "…";
+                && !stored.replyCiphertext().isBlank()) {
+            if (ALGORITHM_IGNIS.equals(stored.replyAlgorithm())) {
+                // Ignis-конверт нельзя показать как превью: клиент расшифрует сам по replyToId.
+                replyText = null;
+            } else {
+                replyText = chatKeys.open(stored.chatId(), stored.replyCiphertext());
+                if (replyText.length() > 120) {
+                    replyText = replyText.substring(0, 119) + "…";
+                }
             }
         }
 
@@ -430,23 +504,6 @@ public class MessageService {
                 stored.forwardedFromSenderNickname(),
                 stored.forwardedFromText()
         );
-    }
-
-    private String openText(String ciphertext, String nonce, String mac, UUID id, UUID chatId) {
-        try {
-            return cipher.open(decode(ciphertext), decode(nonce), decode(mac));
-        } catch (GeneralSecurityException | IllegalArgumentException e) {
-            log.warn("message {} in chat {} failed integrity check: {}", id, chatId, e.getMessage());
-            return DAMAGED_TEXT;
-        }
-    }
-
-    private static String encode(byte[] value) {
-        return Base64.getEncoder().encodeToString(value);
-    }
-
-    private static byte[] decode(String value) {
-        return Base64.getDecoder().decode(value);
     }
 
     public record DeleteResult(boolean forEveryone, UUID onlyForUser) {

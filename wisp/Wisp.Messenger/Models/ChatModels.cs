@@ -26,6 +26,7 @@ public sealed record ChatSummary(
     DateTimeOffset? MutedUntil = null)
 {
     public bool IsFavorites => string.Equals(Kind, "favorites", StringComparison.Ordinal);
+    public bool IsSecret => string.Equals(Kind, "secret", StringComparison.Ordinal);
 
     public string PreviewLine =>
         string.IsNullOrWhiteSpace(LastMessageText) ? "No messages yet" : LastMessageText!;

@@ -35,7 +35,8 @@ public class AuthFilter extends OncePerRequestFilter {
             "/api/v1/auth/github/poll",
             "/api/v1/auth/telegram/start",
             "/api/v1/auth/telegram/poll",
-            "/api/v1/users/username-available"
+            "/api/v1/users/username-available",
+            "/api/v1/noise/server"
     );
 
     private final TokenService tokens;

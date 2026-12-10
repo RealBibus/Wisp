@@ -26,6 +26,8 @@ import { MessageView } from './components/chat/MessageView';
 import { ProfilePanel } from './components/profile/ProfilePanel';
 import { ProfileCard } from './components/profile/ProfileCard';
 import { VoiceRecorder } from './components/chat/VoiceRecorder';
+import { IgnisService, IGNIS_ALGORITHM } from './content/ignis';
+import { NoiseClientTransport } from './content/ignis/transport';
 import { clearMediaCache, clearSystemCache, useCachedUrl } from './media/mediaCache';
 
 
@@ -227,6 +229,9 @@ export default function App() {
   const permissionResolver = useRef<((allowed: boolean) => void) | null>(null);
   const reconnectNow = useRef<(() => void) | null>(null);
   const themeTimer = useRef<number | null>(null);
+  const ignisRef = useRef<IgnisService | null>(null);
+  if (!ignisRef.current) ignisRef.current = new IgnisService();
+  const ignis = ignisRef.current;
 
   const meId = session?.user.id || '';
   const activeChat = chats.find((chat) => chat.id === activeChatId) || null;
@@ -259,6 +264,20 @@ export default function App() {
     }
     return () => { api.onSessionChange = undefined; };
   }, [api]);
+
+  // Ignis: identity + публикация бандла ключей при входе.
+  useEffect(() => {
+    if (session?.user?.id) void ignis.initialize(api, session.user.id);
+  }, [api, ignis, session?.user?.id]);
+
+  // Расшифровка одного Ignis-сообщения для показа/уведомлений.
+  const ignisDecrypt = (message: MessageDto): MessageDto => {
+    if (message.kind === 'ignis' || message.algorithm !== IGNIS_ALGORITHM) return message;
+    const chat = chatsRef.current.find((item) => item.id === message.chatId);
+    const text = ignis.tryPreview(chat, message);
+    if (text === null) return { ...message, text: 'Unable to decrypt this message.' };
+    return { ...message, text };
+  };
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -380,8 +399,11 @@ export default function App() {
         apiRef.current.pins(chatId),
       ]);
       if (activeChatRef.current !== chatId) return;
-      setMessages(history.items || []);
-      setPins(pinned.items || []);
+      const peer = chatsRef.current.find((item) => item.id === chatId)?.peerUserId ?? null;
+      const decryptedHistory = await ignis.processIncoming(chatId, peer, history.items || []);
+      const decryptedPins = await ignis.processIncoming(chatId, peer, pinned.items || [], false);
+      setMessages(decryptedHistory as MessageDto[]);
+      setPins(decryptedPins as MessageDto[]);
       await apiRef.current.markRead(chatId);
       setChats((items) => items.map((item) => item.id === chatId ? { ...item, unreadCount: 0 } : item));
     } catch (error) {
@@ -463,23 +485,28 @@ export default function App() {
       case 'message.created': {
         const message = event.message as MessageDto;
         if (!message) return;
-        upsertMessage(message);
+        if (message.kind === 'ignis') return; // служебное сообщение хендшейка
+        const decrypted = ignisDecrypt(message);
+        upsertMessage(decrypted);
         if (message.chatId === activeChatRef.current) {
           void apiRef.current.markRead(message.chatId);
         } else {
           setChats((items) => items.map((item) => item.id === message.chatId ? {
             ...item,
-            lastMessageText: lastMessagePreview(message),
+            lastMessageText: lastMessagePreview(decrypted),
             lastMessageAt: message.createdAt,
             unreadCount: message.sender.id === me ? 0 : (item.unreadCount || 0) + 1,
           } : item));
-          notify(message);
+          notify(decrypted);
         }
         if (!chatsRef.current.some((item) => item.id === message.chatId)) void loadChats();
         return;
       }
       case 'message.edited':
-        if (event.message) upsertMessage(event.message as MessageDto);
+        if (event.message) {
+          const edited = event.message as MessageDto;
+          if (edited.kind !== 'ignis') upsertMessage(ignisDecrypt(edited));
+        }
         return;
       case 'message.deleted':
         setMessages((items) => items.filter((item) => item.id !== event.messageId));
@@ -608,13 +635,20 @@ export default function App() {
     let disposed = false;
     let attempts = 0;
     let failed = false;
+    const noiseRef: { current: NoiseClientTransport | null } = { current: null };
     const manager = new CallManager(
       (payload) => {
         if (wsRef.current?.readyState === WebSocket.OPEN) {
+          if (noiseRef.current?.ready) {
+            const sealed = noiseRef.current.seal(JSON.stringify(payload));
+            if (sealed) {
+              wsRef.current.send(JSON.stringify({ type: 'ne', d: sealed }));
+              return;
+            }
+          }
           wsRef.current.send(JSON.stringify(payload));
         }
-      },
-      async () => {
+      },      async () => {
         const response = await apiRef.current.rtcConfig();
         return response.iceServers || [];
       },
@@ -631,16 +665,74 @@ export default function App() {
       setSocketState('connecting');
       const socket = new WebSocket(apiRef.current.wsUrl(sessionRef.current.accessToken));
       wsRef.current = socket;
+      let noise: NoiseClientTransport | null = null;
+      noiseRef.current = null;
+      const wsSend = (payload: Record<string, unknown>) => {
+        if (wsRef.current?.readyState !== WebSocket.OPEN) return;
+        if (noise?.ready) {
+          const sealed = noise.seal(JSON.stringify(payload));
+          if (sealed) {
+            wsRef.current.send(JSON.stringify({ type: 'ne', d: sealed }));
+            return;
+          }
+        }
+        wsRef.current.send(JSON.stringify(payload));
+      };
       socket.onopen = () => {
         attempts = 0;
         setSocketState('online');
         setShowConnectionFailure(false);
         appendConsole(`Realtime: connected (attempt ${attempts + 1})`);
+        // Noise-канал клиент↔сервер: XX-хендшейк после подключения
+        void apiRef.current.noiseServer()
+          .then((bundle) => {
+            if (disposed || wsRef.current !== socket) return;
+            noise = new NoiseClientTransport(
+              new Uint8Array(atob(bundle.x25519Pub).split('').map((c) => c.charCodeAt(0))),
+              new Uint8Array(atob(bundle.xwingPub).split('').map((c) => c.charCodeAt(0))),
+            );
+            noiseRef.current = noise;
+            socket.send(JSON.stringify({ type: 'noise.init', m1: noise.m1 }));
+            appendConsole('Realtime: noise handshake started');
+          })
+          .catch(() => {
+            appendConsole('Realtime: noise unavailable, plain transport');
+          });
       };
       socket.onmessage = (event) => {
         try {
-          const parsed = JSON.parse(event.data) as WsEvent;
-          handlers.current?.handleWs(parsed);
+          const parsed = JSON.parse(event.data) as WsEvent & { type: string; m2?: string; d?: string };
+          if (parsed.type === 'noise.accept' && noise) {
+            const m3 = noise.accept(parsed.m2 || '');
+            socket.send(JSON.stringify({ type: 'noise.fin', m3 }));
+            return;
+          }
+          if (parsed.type === 'noise.ready') {
+            appendConsole('Realtime: noise channel ready');
+            return;
+          }
+          if (parsed.type === 'ne' && noise) {
+            const inner = noise.open(parsed.d || '');
+            if (!inner) return;
+            let innerParsed: (WsEvent & { type: string }) | null = null;
+            try {
+              innerParsed = JSON.parse(inner) as WsEvent & { type: string };
+            } catch {
+              return;
+            }
+            if (innerParsed.type === 'noise.ready') {
+              // Ignis Cloud: включаем шифрование REST на ключе этой WS-сессии
+              const sid = (innerParsed as WsEvent & { type: string; sid?: string }).sid;
+              if (typeof sid === 'string' && noise.restKey) {
+                apiRef.current.setCloudContext(noise.restKey, sid);
+              }
+              appendConsole('Realtime: noise channel ready (rest encrypted)');
+              return;
+            }
+            handlers.current?.handleWs(innerParsed);
+            return;
+          }
+          handlers.current?.handleWs(parsed as WsEvent);
         } catch {
 
         }
@@ -648,6 +740,8 @@ export default function App() {
       socket.onerror = () => socket.close();
       socket.onclose = () => {
         if (wsRef.current === socket) wsRef.current = null;
+        // ключ REST-шифрования привязан к WS-сессии — сбрасываем
+        apiRef.current.clearCloudContext();
         if (disposed || failed) return;
         attempts += 1;
         appendConsole(`Realtime: reconnecting (attempt ${attempts} of 5)`);
@@ -743,14 +837,39 @@ export default function App() {
     const chatId = activeChatRef.current;
     if (!chatId || !draft.trim()) return;
     setStatus('');
+    const plain = draft.trim();
     try {
       if (editing) {
-        const updated = await api.editMessage(chatId, editing.id, draft.trim());
-        upsertMessage(updated);
+        if (editing.algorithm === IGNIS_ALGORITHM) {
+          const chat = chatsRef.current.find((item) => item.id === chatId);
+          const envelope = chat ? ignis.encryptDirect(chat, plain) : null;
+          if (!envelope) {
+            setStatus('Secure session is not ready yet.');
+            return;
+          }
+          const updated = await api.editMessage(chatId, editing.id, envelope);
+          ignis.rememberSent(chatId, updated.id, plain);
+          upsertMessage({ ...updated, text: plain });
+        } else {
+          const updated = await api.editMessage(chatId, editing.id, plain);
+          upsertMessage(updated);
+        }
         setEditing(null);
       } else {
-        const message = await api.sendText(chatId, draft.trim(), replyTo?.id);
-        upsertMessage(message);
+        const chat = chatsRef.current.find((item) => item.id === chatId);
+        const outgoing = chat && ignis.isEnabled(chat) ? await ignis.prepareSend(chat, plain) : { text: plain, algorithm: 'plain', kind: 'text' };
+        if (!outgoing) {
+          // Текст в очереди Ignis: уйдёт после установления шифрованной сессии.
+          setStatus('The message will be sent once the encrypted session is established.');
+          setDraft('');
+          setReplyTo(null);
+          return;
+        }
+        const message = outgoing.algorithm === IGNIS_ALGORITHM
+          ? await api.sendIgnisMessage(chatId, outgoing.text, 'text', replyTo?.id)
+          : await api.sendText(chatId, outgoing.text, replyTo?.id);
+        if (outgoing.algorithm === IGNIS_ALGORITHM) ignis.rememberSent(chatId, message.id, plain);
+        upsertMessage({ ...message, text: plain });
       }
       setDraft('');
       setReplyTo(null);
@@ -879,7 +998,32 @@ export default function App() {
   const forwardMessage = async (targetChatId: string) => {
     if (!forwarding) return;
     try {
-      await api.forwardMessage(targetChatId, forwarding.chatId, forwarding.id);
+      if (forwarding.algorithm === IGNIS_ALGORITHM && forwarding.kind !== 'ignis') {
+        // Ignis-сообщение сервер переслать не может: расшифровываем и шифруем заново.
+        const source = chatsRef.current.find((item) => item.id === forwarding.chatId);
+        const plain = ignis.tryPreview(source, forwarding);
+        if (plain === null) {
+          setStatus("Can't decrypt the message to forward it.");
+          return;
+        }
+        const target = chatsRef.current.find((item) => item.id === targetChatId);
+        if (target && ignis.isEnabled(target)) {
+          const outgoing = await ignis.prepareSend(target, plain);
+          if (!outgoing) {
+            setStatus('The encrypted session with this chat is not ready yet.');
+            return;
+          }
+          await api.sendIgnisMessage(
+            targetChatId, outgoing.text, outgoing.kind === 'ignis' ? 'ignis' : 'text',
+            undefined, forwarding.sender.nickname, plain.slice(0, 120));
+        } else {
+          await api.sendText(
+            targetChatId, plain, undefined,
+            forwarding.sender.nickname, plain.slice(0, 120));
+        }
+      } else {
+        await api.forwardMessage(targetChatId, forwarding.chatId, forwarding.id);
+      }
       setForwarding(null);
       setStatus('Message forwarded.');
       await loadChats();
@@ -994,14 +1138,15 @@ export default function App() {
     searchSeq.current += 1;
   };
 
-  const createChat = async (username: string) => {
+  const createChat = async (username: string, secret = false) => {
     try {
-      const chat = await api.createChat(username);
+      const chat = await api.createChat(username, secret);
       await loadChats();
       await selectChat(chat.id);
       cancelSearch();
       setSearchResults([]);
       setUserQuery('');
+      if (secret) setStatus('Secret chat created — messages are end-to-end encrypted.');
     } catch (error) {
       setStatus(errorText(error));
     }
@@ -1327,6 +1472,16 @@ export default function App() {
                                 <span><i>@</i><b>{user.username}</b></span>
                                 <small>{user.nickname}</small>
                               </span>
+                              <span
+                                className="global-secret"
+                                title="Start secret chat (end-to-end encrypted)"
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  void createChat(user.username, true);
+                                }}
+                              >
+                                <Glyph code="\uE72E" size={13} />
+                              </span>
                             </button>
                           ))}
                         </div>
@@ -1368,7 +1523,12 @@ export default function App() {
                                   })()}
                                 </span>
                                 <span className="wpf-chat-copy">
-                                  <b>{chat.title || chat.username || 'Chat'}</b>
+                                  <b>
+                                    {chat.kind === 'secret' && (
+                                      <Glyph code="\uE72E" size={11} className="secret-lock" />
+                                    )}
+                                    {chat.title || chat.username || 'Chat'}
+                                  </b>
                                   {typing[chat.peerUserId || ''] ? <small className="typing"><TypingIndicator /></small> : (
                                     <small className={(chat.unreadCount || 0) > 0 && previewKind ? 'preview-unread' : undefined}>
                                       {previewKind && (
@@ -1476,9 +1636,15 @@ export default function App() {
                             </span>
                           </button>
                           <div className="wpf-thread-copy">
-                            <button className="wpf-thread-title" onClick={() => setShowPeer(true)}>{peerName}</button>
+                            <button className="wpf-thread-title" onClick={() => setShowPeer(true)}>
+                              {activeChat.kind === 'secret' && (
+                                <Glyph code="\uE72E" size={13} className="secret-lock" />
+                              )}
+                              {peerName}
+                            </button>
                             <div className="wpf-thread-status">
                               {activeChat.kind === 'favorites' ? 'Saved messages'
+                                : activeChat.kind === 'secret' ? 'Secret chat · end-to-end encrypted'
                                 : typing[activeChat.peerUserId || ''] ? <TypingIndicator />
                                   : peerStatusText(activeChat, presence[activeChat.peerUserId || ''])}
                               {status && ` · ${status}`}
@@ -1977,8 +2143,14 @@ export default function App() {
                 <div className="wpf-ctx-sep" />
                 {chat.kind !== 'favorites' && (
                   <button className="wpf-ctx-item" onClick={() => void startChatCall(chat)}>
-                    <Glyph code={''} size={15} />
+                    <Glyph code={''} size={15} />
                     Start call
+                  </button>
+                )}
+                {chat.kind !== 'favorites' && chat.username && (
+                  <button className="wpf-ctx-item" onClick={() => { setChatMenu(null); void createChat(chat.username!, true); }}>
+                    <Glyph code="" size={15} />
+                    Start secret chat
                   </button>
                 )}
                 <button className="wpf-ctx-item" onClick={() => void copyChatId(chat)}>
@@ -1988,7 +2160,7 @@ export default function App() {
                 <div className="wpf-ctx-sep" />
                 {chat.kind !== 'favorites' && (
                   <button className="wpf-ctx-item danger" onClick={() => void deleteChat(chat)}>
-                    <Glyph code={'\uE74D'} size={15} />
+                    <Glyph code={''} size={15} />
                     Delete chat
                   </button>
                 )}

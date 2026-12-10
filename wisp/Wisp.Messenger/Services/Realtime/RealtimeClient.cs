@@ -32,6 +32,7 @@ public sealed class RealtimeClient : IDisposable
     private readonly ManualResetEventSlim _resumeSignal = new(true);
     private volatile bool _paused;
     private ClientWebSocket? _socket;
+    private NoiseClientTransport? _noise;
     private Task? _runner;
     private int _started;
     private int _failedAttempts;
@@ -162,7 +163,7 @@ public sealed class RealtimeClient : IDisposable
 
 
 
-    private static async Task PingLoopAsync(ClientWebSocket socket, CancellationToken token)
+    private async Task PingLoopAsync(ClientWebSocket socket, CancellationToken token)
     {
         try
         {
@@ -192,10 +193,22 @@ public sealed class RealtimeClient : IDisposable
         }
     }
 
-    private static Task SendFrameAsync(ClientWebSocket socket, string json, CancellationToken ct)
+    private async Task SendFrameAsync(ClientWebSocket socket, string json, CancellationToken ct, bool allowNoiseWrap = true)
     {
-        byte[] bytes = Encoding.UTF8.GetBytes(json);
-        return socket.SendAsync(
+        // Noise-канал: шифруем фрейм, если хендшейк завершён.
+        // Хендшейк-фреймы (noise.init / noise.fin) всегда идут в открытом виде.
+        NoiseClientTransport? noise = allowNoiseWrap ? _noise : null;
+        string payload = json;
+        if (noise is { IsReady: true })
+        {
+            string? sealedFrame = noise.Seal(json);
+            if (sealedFrame != null)
+            {
+                payload = "{\"type\":\"ne\",\"d\":\"" + sealedFrame + "\"}";
+            }
+        }
+        byte[] bytes = Encoding.UTF8.GetBytes(payload);
+        await socket.SendAsync(
             new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, ct);
     }
 
@@ -229,6 +242,27 @@ public sealed class RealtimeClient : IDisposable
                 _failureReported = false;
                 Report(RealtimeStatus.Connected);
 
+                // Noise-канал клиент↔сервер: начинаем XX-хендшейк сразу после подключения
+                _noise = null;
+                try
+                {
+                    var bundleElement = await _api.GetNoiseServerAsync(token).ConfigureAwait(false);
+                    NoiseClientTransport.ServerKeyBundle? keys = NoiseClientTransport.ParseBundle(bundleElement.GetRawText());
+                    if (keys is { } bundle)
+                    {
+                        NoiseClientTransport transport = NoiseClientTransport.Start(bundle.X25519Public, bundle.XwingPublic);
+                        _noise = transport;
+                        await SendFrameAsync(socket, "{\"type\":\"noise.init\",\"m1\":\"" + transport.M1 + "\"}", token, allowNoiseWrap: false)
+                            .ConfigureAwait(false);
+                        DebugLog("noise: init sent (m1 " + transport.M1.Length + " b64 chars)");
+                    }
+                }
+                catch (Exception noiseEx)
+                {
+                    DebugLog("noise handshake init failed: " + noiseEx.Message);
+                    _noise = null;
+                }
+
 
                 await FlushPendingAsync(token).ConfigureAwait(false);
                 await Task.Delay(50, token).ConfigureAwait(false);
@@ -250,6 +284,8 @@ public sealed class RealtimeClient : IDisposable
             {
                 if (ReferenceEquals(_socket, socket)) _socket = null;
                 socket?.Dispose();
+                // REST-ключ Ignis Cloud привязан к WS-сессии — сбрасываем
+                _api.ClearCloudContext();
             }
 
             if (token.IsCancellationRequested) break;
@@ -315,6 +351,15 @@ public sealed class RealtimeClient : IDisposable
             string json = Encoding.UTF8.GetString(payload.GetBuffer(), 0, (int)payload.Length);
             try
             {
+                // Noise-канал: служебные фреймы хендшейка и зашифрованные события
+                NoiseClientTransport? noise = _noise;
+                if (noise is not null && (json.Contains("\"noise.", StringComparison.Ordinal)
+                                          || json.Contains("\"type\":\"ne\"", StringComparison.Ordinal)))
+                {
+                    string? converted = await HandleNoiseFrameAsync(socket, noise, json, token).ConfigureAwait(false);
+                    if (converted is null) continue;
+                    json = converted;
+                }
                 if (json.Contains("\"call.", StringComparison.Ordinal))
                 {
                     string? dbgType = null;
@@ -332,6 +377,83 @@ public sealed class RealtimeClient : IDisposable
             {
 
             }
+        }
+    }
+
+    /// <summary>Обрабатывает noise.accept / noise.ready / ne; возвращает расшифрованный JSON или null.</summary>
+    private async Task<string?> HandleNoiseFrameAsync(ClientWebSocket socket, NoiseClientTransport noise, string json, CancellationToken token)
+    {
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(json);
+            string type = doc.RootElement.TryGetProperty("type", out var t) ? t.GetString() ?? "" : "";
+            switch (type)
+            {
+                case "noise.accept":
+                {
+                    string m2 = doc.RootElement.TryGetProperty("m2", out var m) ? m.GetString() ?? "" : "";
+                    string m3 = noise.Accept(m2);
+                    await _sendLock.WaitAsync(token).ConfigureAwait(false);
+                    try
+                    {
+                        // fin уходит БЕЗ шифрования: сервер ещё не может открыть ne-фреймы
+                        await SendFrameAsync(socket, "{\"type\":\"noise.fin\",\"m3\":\"" + m3 + "\"}", token, allowNoiseWrap: false).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        _sendLock.Release();
+                    }
+                    return null;
+                }
+                case "noise.ready":
+                {
+                    TrySetCloudContext(json, noise);
+                    return null;
+                }
+                case "ne" when noise.IsReady:
+                {
+                    string d = doc.RootElement.TryGetProperty("d", out var dd) ? dd.GetString() ?? "" : "";
+                    string? inner = noise.Open(d);
+                    if (inner is null)
+                    {
+                        DebugLog("noise: ne open failed");
+                        return null;
+                    }
+                    if (inner.Contains("\"noise.ready\"", StringComparison.Ordinal))
+                    {
+                        // Ignis Cloud: noise.ready приходит зашифрованным (ne) с sid сессии
+                        TrySetCloudContext(inner, noise);
+                        return null;
+                    }
+                    return inner;
+                }
+                default:
+                    return json;
+            }
+        }
+        catch (Exception ex)
+        {
+            DebugLog("noise: frame handling failed: " + ex.GetType().Name + " " + ex.Message);
+            return null;
+        }
+    }
+
+    /// <summary>Ignis Cloud: привязывает REST-ключ Noise-канала к sid WS-сессии.</summary>
+    private void TrySetCloudContext(string json, NoiseClientTransport noise)
+    {
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(json);
+            if (doc.RootElement.TryGetProperty("sid", out var sidEl)
+                && sidEl.GetString() is { Length: > 0 } sid
+                && noise.RestKey is { } restKey)
+            {
+                _api.SetCloudContext(restKey, sid);
+                DebugLog("ignis cloud: rest encryption enabled, sid=" + sid[..8]);
+            }
+        }
+        catch
+        {
         }
     }
 

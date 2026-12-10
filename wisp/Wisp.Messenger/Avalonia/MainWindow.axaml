@@ -1197,6 +1197,24 @@
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate>
                                     <Button Classes="ghost peopleRow" Command="{Binding StartCommand}">
+                                        <Button.ContextMenu>
+                                            <ContextMenu>
+                                                <MenuItem Header="Start chat"
+                                                          Command="{Binding StartCommand}">
+                                                    <MenuItem.Icon>
+                                                        <materialIcons:MaterialIcon Kind="ChatOutline" Width="15" Height="15"
+                                                                                    Foreground="{DynamicResource MutedBrush}" />
+                                                    </MenuItem.Icon>
+                                                </MenuItem>
+                                                <MenuItem Header="Start secret chat"
+                                                          Command="{Binding StartSecretCommand}">
+                                                    <MenuItem.Icon>
+                                                        <materialIcons:MaterialIcon Kind="LockOutline" Width="15" Height="15"
+                                                                                    Foreground="{DynamicResource MutedBrush}" />
+                                                    </MenuItem.Icon>
+                                                </MenuItem>
+                                            </ContextMenu>
+                                        </Button.ContextMenu>
                                         <Grid ColumnDefinitions="32,*">
                                             <Border Grid.Column="0" Classes="peopleAvatar"
                                                     Background="{DynamicResource SurfaceHoverBrush}" ClipToBounds="True">
@@ -1290,6 +1308,13 @@
                                                                             Foreground="{DynamicResource MutedBrush}" />
                                             </MenuItem.Icon>
                                         </MenuItem>
+                                        <MenuItem Header="Start secret chat" IsVisible="{Binding !IsFavorites}"
+                                                  Command="{Binding StartSecretChatCommand}" CommandParameter="{Binding}">
+                                            <MenuItem.Icon>
+                                                <materialIcons:MaterialIcon Kind="Lock" Width="15" Height="15"
+                                                                            Foreground="{DynamicResource MutedBrush}" />
+                                            </MenuItem.Icon>
+                                        </MenuItem>
                                         <MenuItem Header="Copy user ID"
                                                   Command="{Binding CopyChatIdCommand}" CommandParameter="{Binding}">
                                             <MenuItem.Icon>
@@ -1335,9 +1360,16 @@
                                 </Grid>
                                 <StackPanel Grid.Column="1" VerticalAlignment="Center"
                                             Classes="chatMeta">
-                                    <TextBlock Text="{Binding Title}" FontSize="13" FontWeight="SemiBold"
-                                               Foreground="{DynamicResource TextBrush}" Classes="chatName"
-                                               TextTrimming="CharacterEllipsis" />
+                                    <StackPanel Orientation="Horizontal" Spacing="4">
+                                        <materialIcons:MaterialIcon Kind="Lock" Width="11" Height="11"
+                                                                    Foreground="#7BC96F"
+                                                                    VerticalAlignment="Center"
+                                                                    IsVisible="{Binding IsSecret}"
+                                                                    ToolTip.Tip="Secret chat: end-to-end encrypted" />
+                                        <TextBlock Text="{Binding Title}" FontSize="13" FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource TextBrush}" Classes="chatName"
+                                                   TextTrimming="CharacterEllipsis" />
+                                    </StackPanel>
 
                                     <Grid ColumnDefinitions="Auto,*,Auto" Margin="0,2,0,0"
                                           IsVisible="{Binding !IsTyping}">
@@ -1443,9 +1475,16 @@
                                 </Panel>
                             </Button>
                                 <StackPanel Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center">
-                                    <TextBlock Text="{Binding ThreadTitle}" FontSize="17" FontWeight="SemiBold"
-                                               Foreground="{DynamicResource TextBrush}"
-                                               TextTrimming="CharacterEllipsis" />
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <materialIcons:MaterialIcon Kind="Lock" Width="13" Height="13"
+                                                                    Foreground="#7BC96F"
+                                                                    VerticalAlignment="Center"
+                                                                    IsVisible="{Binding SelectedChat.IsSecret}"
+                                                                    ToolTip.Tip="End-to-end encrypted (Ignis)" />
+                                        <TextBlock Text="{Binding ThreadTitle}" FontSize="17" FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource TextBrush}"
+                                                   TextTrimming="CharacterEllipsis" />
+                                    </StackPanel>
                                     <Panel Margin="0,2,0,0">
                                         <TextBlock Text="{Binding ThreadStatus}" FontSize="12"
                                                    Foreground="{DynamicResource MutedBrush}"
@@ -2000,6 +2039,21 @@
                                                             </StackPanel>
                                                         </StackPanel>
                                                     </Grid>
+
+                                                    <Image Source="{Binding EmojiStickerImage}" Width="120" Height="120"
+                                                           HorizontalAlignment="Left" IsVisible="{Binding IsEmojiSticker}" />
+
+                                                    <StackPanel Spacing="4" IsVisible="{Binding ShowUpdatePlaceholder}">
+                                                        <TextBlock Text="Update Wisp to see this message." FontSize="13"
+                                                                   FontStyle="Italic" TextWrapping="Wrap" MaxWidth="340"
+                                                                   Foreground="{Binding BubbleMutedBrush}" />
+                                                    </StackPanel>
+
+                                                    <StackPanel Spacing="4" IsVisible="{Binding ShowLegacyPlaceholder}">
+                                                        <TextBlock Text="This message can't be displayed on this newer version of Wisp."
+                                                                   FontSize="13" FontStyle="Italic" TextWrapping="Wrap" MaxWidth="340"
+                                                                   Foreground="{Binding BubbleMutedBrush}" />
+                                                    </StackPanel>
 
                                                     <TextBlock FontSize="14"
                                                                Foreground="{Binding BubbleForegroundBrush}"

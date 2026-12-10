@@ -27,6 +27,8 @@ public class ChatService {
     private static final int PREVIEW_MAX = 80;
     private static final String FAVORITES_KIND = "favorites";
     private static final String FAVORITES_TITLE = "Favorites";
+    public static final String KIND_DIRECT = "direct";
+    public static final String KIND_SECRET = "secret";
 
     private final ChatRepository chats;
     private final UserRepository users;
@@ -70,6 +72,11 @@ public class ChatService {
 
     @Transactional
     public EnrichedChat createDirect(UUID userId, String rawUsername) {
+        return createDirect(userId, rawUsername, false);
+    }
+
+    @Transactional
+    public EnrichedChat createDirect(UUID userId, String rawUsername, boolean secret) {
         String username = Validation.normalizeUsername(rawUsername);
         if (username.isEmpty()) {
             throw new ValidationException(Map.of("username", "укажите имя пользователя"));
@@ -81,13 +88,14 @@ public class ChatService {
             throw new ValidationException(Map.of("username", "нельзя создать чат с самим собой"));
         }
 
-        Chat existing = chats.findDirectBetween(userId, peer.id()).orElse(null);
+        String kind = secret ? KIND_SECRET : KIND_DIRECT;
+        Chat existing = chats.findDirectBetween(userId, peer.id(), kind).orElse(null);
         if (existing != null) {
             return enrich(existing, userId);
         }
 
         UUID chatId = UUID.randomUUID();
-        chats.createDirect(chatId, userId, peer.id(), Instant.now());
+        chats.createDirect(chatId, kind, userId, peer.id(), Instant.now());
         Chat created = chats.findForUser(chatId, userId).orElseThrow(ApiException::notFound);
         return enrich(created, userId);
     }

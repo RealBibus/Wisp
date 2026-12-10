@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import type { CSSProperties } from 'react';
 import type { ApiClient } from '../../api/api';
 import type { ChatDto, MessageDto, PollDto } from '../../types';
 import { formatClock, formatDuration, parseCallLog } from '../../utils/utils';
@@ -8,6 +9,28 @@ import { MediaMessage } from './MediaMessage';
 import { PollMessage } from './PollMessage';
 import { RichText } from './RichText';
 import { VoiceMessage } from './VoiceMessage';
+
+const IGNIS_VERSION = 1;
+const LEGACY_GOST_ALGORITHM = 'GOST34.12-2015/KUZNYECHIK/CTR';
+const placeholderStyle: CSSProperties = { opacity: 0.55, fontStyle: 'italic' };
+
+/**
+ * Плейсхолдеры совместимости версий Ignis: слишком новое сообщение просит обновление,
+ * легаси-GOST больше не читается, обычный текст рендерится как раньше.
+ */
+function IgnisBody({ message }: { message: MessageDto }) {
+  const algorithm = message.algorithm || '';
+  if (algorithm.startsWith('ignis-v')) {
+    const version = Number.parseInt(algorithm.slice('ignis-v'.length), 10);
+    if (Number.isFinite(version) && version > IGNIS_VERSION) {
+      return <div style={placeholderStyle}>Update Wisp to see this message.</div>;
+    }
+  }
+  if (algorithm === LEGACY_GOST_ALGORITHM) {
+    return <div style={placeholderStyle}>This message can't be displayed on this newer version of Wisp.</div>;
+  }
+  return <RichText text={message.text || ''} />;
+}
 
 interface Props {
   api: ApiClient;
@@ -124,7 +147,7 @@ export function MessageView(props: Props) {
           {message.kind === 'poll'
             && <PollMessage api={api} message={message} pollOverride={props.pollOverride} onVoted={props.onVoted} />}
           {message.kind === 'call' && <CallLog message={message} />}
-          {!special && <RichText text={message.text || ''} />}
+          {!special && <IgnisBody message={message} />}
           {!special && <LinkPreview api={api} text={message.text || ''} own={own} />}
         </div>
         {message.pending && (

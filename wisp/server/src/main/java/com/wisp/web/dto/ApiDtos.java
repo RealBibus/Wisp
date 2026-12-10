@@ -94,10 +94,11 @@ public final class ApiDtos {
     public record ChatListResponse(List<ChatDto> items, String nextCursor) {
     }
 
-    public record CreateChatRequest(String username) {
+    public record CreateChatRequest(String username, Boolean secret) {
     }
 
-    public record SendMessageRequest(String text, String replyToId) {
+    public record SendMessageRequest(String text, String replyToId, String algorithm, String kind,
+                                     String forwardedFrom, String forwardedPreview) {
     }
 
     public record EditMessageRequest(String text) {

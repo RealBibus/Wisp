@@ -64,7 +64,8 @@ public class ChatController {
             @RequestBody(required = false) ApiDtos.CreateChatRequest body,
             HttpServletRequest request) {
         String username = body == null ? null : body.username();
-        ChatService.EnrichedChat chat = chats.createDirect(RequestContext.userId(request), username);
+        boolean secret = body != null && Boolean.TRUE.equals(body.secret());
+        ChatService.EnrichedChat chat = chats.createDirect(RequestContext.userId(request), username, secret);
         realtime.chatCreated(chat.chat().id());
         return ResponseEntity.status(HttpStatus.CREATED).body(mapper.chat(chat));
     }
@@ -166,7 +167,11 @@ public class ChatController {
         String replyToId = body == null ? null : body.replyToId();
         UUID id = parseChatId(chatId);
         Message message = messages.send(
-                RequestContext.userId(request), id, text, replyToId);
+                RequestContext.userId(request), id, text, replyToId,
+                body == null ? null : body.algorithm(),
+                body == null ? null : body.kind(),
+                body == null ? null : body.forwardedFrom(),
+                body == null ? null : body.forwardedPreview());
         ApiDtos.MessageDto dto = mapper.message(message);
         realtime.messageCreated(id, dto);
         return ResponseEntity.status(HttpStatus.CREATED).body(dto);

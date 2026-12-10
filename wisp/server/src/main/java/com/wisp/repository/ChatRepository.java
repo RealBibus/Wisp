@@ -156,6 +156,13 @@ public class ChatRepository {
         return count != null && count > 0;
     }
 
+    public String findChatKind(UUID chatId) {
+        List<String> kinds = jdbc.queryForList(
+                "SELECT kind FROM chats WHERE id = ?",
+                String.class, chatId.toString());
+        return kinds.isEmpty() ? null : kinds.get(0);
+    }
+
     public List<UUID> listMemberIds(UUID chatId) {
         return jdbc.query("""
                         SELECT user_id FROM chat_members WHERE chat_id = ?
@@ -178,30 +185,31 @@ public class ChatRepository {
     }
 
 
-    public Optional<Chat> findDirectBetween(UUID firstUserId, UUID secondUserId) {
+    public Optional<Chat> findDirectBetween(UUID firstUserId, UUID secondUserId, String kind) {
         String me = firstUserId.toString();
         List<Chat> chats = jdbc.query("""
                         SELECT %s
                         FROM chats c
                         JOIN chat_members m1 ON m1.chat_id = c.id AND m1.user_id = ?
                         JOIN chat_members m2 ON m2.chat_id = c.id AND m2.user_id = ?
-                        WHERE c.kind = 'direct'
+                        WHERE c.kind = ?
                         LIMIT 1
                         """.formatted(CHAT_COLUMNS),
                 CHAT_MAPPER,
                 me, me, me, me, me,
                 me,
-                secondUserId.toString());
+                secondUserId.toString(),
+                kind);
         return chats.stream().findFirst();
     }
 
-    public void createDirect(UUID chatId, UUID firstUserId, UUID secondUserId, Instant createdAt) {
+    public void createDirect(UUID chatId, String kind, UUID firstUserId, UUID secondUserId, Instant createdAt) {
         long epochMillis = createdAt.toEpochMilli();
         jdbc.update("""
                         INSERT INTO chats (id, kind, title, created_at)
-                        VALUES (?, 'direct', '', ?)
+                        VALUES (?, ?, '', ?)
                         """,
-                chatId.toString(), epochMillis);
+                chatId.toString(), kind, epochMillis);
         jdbc.update("""
                         INSERT INTO chat_members (chat_id, user_id, joined_at)
                         VALUES (?, ?, ?)

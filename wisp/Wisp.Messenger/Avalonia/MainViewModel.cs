@@ -54,6 +54,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
 
     private RealtimeClient? _realtime;
     private CallService? _calls;
+    private readonly IgnisService _ignis = new();
 
     private IReadOnlyList<ChatSummary> _allChats = Array.Empty<ChatSummary>();
     private IReadOnlyList<ChatMessage> _messages = Array.Empty<ChatMessage>();
@@ -285,6 +286,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         _window = window;
         _api = api;
         _user = user;
+        _ = _ignis.InitializeAsync(api, user.Id);
         AppLog.Info($"vm ctor: start (tid={Environment.CurrentManagedThreadId})");
         _settings = AppSettingsStore.Load();
         AppLog.Info("vm ctor: settings loaded");
@@ -410,6 +412,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         DeleteChatCommand = new RelayCommand(p => ConfirmDeleteChat(p as ChatViewModel));
         CopyChatIdCommand = new RelayCommand(p => _ = CopyChatIdAsync(p as ChatViewModel));
         StartCallFromChatCommand = new RelayCommand(p => _ = StartCallForChatAsync(p as ChatViewModel));
+        StartSecretFromChatCommand = new RelayCommand(p => StartSecretFromChat(p as ChatViewModel));
         UploadAvatarCommand = new RelayCommand(_ => UploadAvatarAsync());
         CloseMediaPreviewCommand = new RelayCommand(_ => CloseMediaPreview());
         SaveMediaCommand = new RelayCommand(_ => SaveMediaAsync());
@@ -580,6 +583,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     public ICommand DeleteChatCommand { get; }
     public ICommand CopyChatIdCommand { get; }
     public ICommand StartCallFromChatCommand { get; }
+    public ICommand StartSecretFromChatCommand { get; }
     public ICommand UploadAvatarCommand { get; }
     public ICommand UploadBannerCommand { get; }
     public ICommand RemoveBannerCommand { get; }
@@ -1855,6 +1859,11 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
             }
             if (SetProperty(ref _selectedChat, value))
             {
+                string caller = new System.Diagnostics.StackTrace(1, false).ToString()
+                    .Split('\n').FirstOrDefault(l => l.Contains("Wisp.Avalonia") && !l.Contains("set_SelectedChat"))
+                    ?.Trim() ?? "";
+                AppLog.Debug("SelectedChat -> " + (_selectedChat?.Model.Id ?? "null") +
+                             (caller.Length == 0 ? "" : "; via " + caller));
                 CloseMessageMenu();
                 IsEmojiOpen = false;
                 HasChat = value is not null;
@@ -2285,12 +2294,12 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         }
     }
 
-    private async Task StartChatWithUserAsync(string? username)
+    private async Task StartChatWithUserAsync(string? username, bool secret = false)
     {
         if (string.IsNullOrWhiteSpace(username)) return;
         try
         {
-            ChatSummary chat = await _api.CreateChatAsync(username);
+            ChatSummary chat = await _api.CreateChatAsync(username, secret);
             _userSearchCts?.Cancel();
             ChatSearch = string.Empty;
             _searchResults.Clear();
@@ -2299,7 +2308,9 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
             ChatViewModel? opened = Chats.FirstOrDefault(c => c.Model.Id == chat.Id);
             if (opened is not null && !ReferenceEquals(SelectedChat, opened))
                 SelectedChat = opened;
-            StatusText = "Chat with @" + username + " is ready.";
+            StatusText = secret
+                ? "Secret chat with @" + username + " is ready. Messages are end-to-end encrypted."
+                : "Chat with @" + username + " is ready.";
         }
         catch (Exception ex)
         {
@@ -2362,9 +2373,20 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         {
             if (i < Chats.Count && ReferenceEquals(Chats[i], desired[i]))
                 continue;
-            if (Chats.Contains(desired[i]))
-                Chats.Remove(desired[i]);
-            Chats.Insert(Math.Min(i, Chats.Count), desired[i]);
+            // ListBox с TwoWay-биндингом SelectedItem: Remove выбранного чата во время
+            // пересортировки записывает null в SelectedChat и закрывает чат. Гасим реакцию.
+            bool wasReordering = _reorderingChats;
+            _reorderingChats = true;
+            try
+            {
+                if (Chats.Contains(desired[i]))
+                    Chats.Remove(desired[i]);
+                Chats.Insert(Math.Min(i, Chats.Count), desired[i]);
+            }
+            finally
+            {
+                _reorderingChats = wasReordering;
+            }
         }
 
 
@@ -2403,6 +2425,10 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         if (selectedId is not null)
         {
             ChatViewModel? restored = Chats.FirstOrDefault(c => c.Model.Id == selectedId);
+            AppLog.Debug("ApplyChatFilter restore: selectedId=" + selectedId +
+                         " restored=" + (restored?.Model.Id ?? "null") +
+                         " selectedRefSame=" + ReferenceEquals(SelectedChat, restored) +
+                         " selectedBeforeSame=" + ReferenceEquals(selectedBefore, restored));
             if (restored is not null)
             {
                 if (ReferenceEquals(SelectedChat, restored))
@@ -2548,6 +2574,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
             MessageListResponse response = await _api.GetMessagesAsync(chatId);
             if (token.IsCancellationRequested || SelectedChat?.Model.Id != chatId) return;
 
+            response = await IgnisTransformAsync(chatId, response);
             PrunePendingDuplicates(response.Items);
             _messages = response.Items;
             CacheMessages(chatId, response.Items);
@@ -2563,6 +2590,25 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         {
             if (!token.IsCancellationRequested) IsMessagesLoading = false;
         }
+    }
+
+    private async Task<MessageListResponse> IgnisTransformAsync(string chatId, MessageListResponse response)
+    {
+        ChatSummary? chat = _allChats.FirstOrDefault(c => c.Id == chatId);
+        IReadOnlyList<ChatMessage> items = await _ignis.ProcessIncomingAsync(
+            chatId, chat?.PeerUserId, response.Items);
+        return new MessageListResponse(items, response.NextCursor);
+    }
+
+    /// <summary>Расшифровывает одно сообщение для показа (уведомления, WS-события).</summary>
+    private ChatMessage IgnisDecrypt(string chatId, ChatMessage message)
+    {
+        if (string.Equals(message.Kind, "ignis", StringComparison.Ordinal)) return message;
+        if (!string.Equals(message.Algorithm, IgnisService.Algorithm, StringComparison.Ordinal)) return message;
+        ChatSummary? chat = _allChats.FirstOrDefault(c => c.Id == chatId);
+        if (_ignis.TryPreview(chat, message, out string text))
+            return message with { Text = text };
+        return message with { Text = "Unable to decrypt this message." };
     }
 
     private void CacheMessages(string chatId, IReadOnlyList<ChatMessage> items)
@@ -2610,7 +2656,10 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         IReadOnlyList<ChatMessage> pinned;
         try
         {
-            pinned = (await _api.GetPinnedMessagesAsync(chatId)).Items;
+            ChatSummary? chat = _allChats.FirstOrDefault(c => c.Id == chatId);
+            pinned = await _ignis.ProcessIncomingAsync(
+                chatId, chat?.PeerUserId, (await _api.GetPinnedMessagesAsync(chatId)).Items,
+                allowHandshake: false);
         }
         catch
         {
@@ -3069,7 +3118,9 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         ThreadTitle = chat.Title;
         ThreadStatus = chat.IsFavorites
             ? "Saved messages"
-            : chat.PeerTyping ? "typing…" : PeerStatusText(chat);
+            : chat.IsSecret
+                ? chat.PeerTyping ? "typing…" : "Secret chat · E2E encrypted"
+                : chat.PeerTyping ? "typing…" : PeerStatusText(chat);
 
         PeerInitial = chat.IsFavorites ? string.Empty : InitialFor(chat.Title);
         PeerName = chat.Title;
@@ -3176,7 +3227,23 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
             UpdateCanSend();
             try
             {
-                ChatMessage updated = await _api.EditMessageAsync(editing.ChatId, editing.Id, text);
+                ChatMessage updated;
+                if (string.Equals(editing.Algorithm, IgnisService.Algorithm, StringComparison.Ordinal))
+                {
+                    string? envelope = _ignis.EncryptDirect(SelectedChat.Model, text);
+                    if (envelope is null)
+                    {
+                        StatusText = "Secure session is not ready yet.";
+                        return;
+                    }
+                    updated = IgnisDecrypt(chatId,
+                        await _api.EditMessageAsync(editing.ChatId, editing.Id, envelope));
+                    _ignis.RememberSent(chatId, updated.Id, text);
+                }
+                else
+                {
+                    updated = await _api.EditMessageAsync(editing.ChatId, editing.Id, text);
+                }
                 UpsertMessage(updated);
                 DraftText = string.Empty;
                 ClearComposer();
@@ -3217,7 +3284,20 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         StatusText = "Sending…";
         try
         {
-            ChatMessage sent = await _api.SendMessageAsync(chatId, text, reply?.Id);
+            ChatSummary chatInfo = SelectedChat.Model;
+            IgnisService.Outgoing? outgoing = await _ignis.PrepareSendAsync(chatInfo, text, CancellationToken.None);
+            if (outgoing is null)
+            {
+                // Текст в очереди Ignis: уйдёт сразу после установления шифрованной сессии.
+                StatusText = "The message will be sent once the encrypted session is established.";
+                return;
+            }
+
+            ChatMessage sent = string.Equals(outgoing.Algorithm, IgnisService.Algorithm, StringComparison.Ordinal)
+                ? await _api.SendMessageAsync(chatId, outgoing.Text, reply?.Id, outgoing.Algorithm, outgoing.Kind)
+                : await _api.SendMessageAsync(chatId, outgoing.Text, reply?.Id);
+            if (string.Equals(outgoing.Algorithm, IgnisService.Algorithm, StringComparison.Ordinal))
+                _ignis.RememberSent(chatId, sent.Id, text);
             _pendingMessages.Remove(pending);
 
 
@@ -4705,7 +4785,30 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         if (message is null) return;
         try
         {
-            await _api.ForwardMessageAsync(target.Id, message.ChatId, message.Id);
+            if (string.Equals(message.Algorithm, IgnisService.Algorithm, StringComparison.Ordinal)
+                && !string.Equals(message.Kind, "ignis", StringComparison.Ordinal))
+            {
+                // Ignis-сообщение сервер переслать не может: расшифровываем и шифруем заново под целевой чат.
+                ChatSummary? source = _allChats.FirstOrDefault(c => c.Id == message.ChatId);
+                if (!_ignis.TryPreview(source, message, out string plain))
+                {
+                    StatusText = "Can't decrypt the message to forward it.";
+                    return;
+                }
+                IgnisService.Outgoing? outgoing = await _ignis.PrepareSendAsync(target, plain, CancellationToken.None);
+                if (outgoing is null)
+                {
+                    StatusText = "The encrypted session with this chat is not ready yet.";
+                    return;
+                }
+                await _api.SendMessageAsync(
+                    target.Id, outgoing.Text, null, outgoing.Algorithm, outgoing.Kind,
+                    message.Sender.Nickname, Shorten(plain, 120));
+            }
+            else
+            {
+                await _api.ForwardMessageAsync(target.Id, message.ChatId, message.Id);
+            }
             StatusText = "Forwarded to " + target.Title;
             await RefreshChatsAsync(selectFirst: false);
             if (SelectedChat?.Model.Id == target.Id)
@@ -4855,9 +4958,10 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
                     {
                         ChatMessage? created = JsonSerializer.Deserialize<ChatMessage>(
                             createdNode.GetRawText(), new JsonSerializerOptions(JsonSerializerDefaults.Web));
-                        if (created is not null)
+                        if (created is not null && !string.Equals(created.Kind, "ignis", StringComparison.Ordinal))
                         {
-                            PrunePendingDuplicates(new[] { created });
+                            ChatMessage display = IgnisDecrypt(eventChatId, created);
+                            PrunePendingDuplicates(new[] { display });
                             if (created.Sender.Id != _user.Id
                                 && !created.IsCall)
                             {
@@ -4873,11 +4977,11 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
                                     IncrementUnread(eventChatId);
                                     if (_settings.ShowMessageNotifications && !IsChatMuted(eventChatId))
                                     {
-                                        StatusText = SenderName(created) + ": " + Shorten(MessageDisplayText(created), 120);
+                                        StatusText = SenderName(created) + ": " + Shorten(MessageDisplayText(display), 120);
                                         SoundService.Play(AppSound.Notify);
                                         string toastBody = _settings.HideMessageTextInNotifications
                                             ? "Text"
-                                            : Shorten(MessageDisplayText(created), 110);
+                                            : Shorten(MessageDisplayText(display), 110);
                                         NotificationService.ShowMessage(
                                             SenderName(created),
                                             string.IsNullOrWhiteSpace(toastBody) ? "New message" : toastBody,
@@ -4926,8 +5030,9 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
                     {
                         ChatMessage? edited = JsonSerializer.Deserialize<ChatMessage>(
                             editedNode.GetRawText(), new JsonSerializerOptions(JsonSerializerDefaults.Web));
-                        if (edited is not null && edited.ChatId == SelectedChat?.Model.Id)
-                            UpsertMessage(edited);
+                        if (edited is not null && edited.ChatId == SelectedChat?.Model.Id
+                            && !string.Equals(edited.Kind, "ignis", StringComparison.Ordinal))
+                            UpsertMessage(IgnisDecrypt(edited.ChatId, edited));
                     }
                     QueueRealtimeRefresh(chats: true, messages: false);
                     break;
@@ -6134,6 +6239,17 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         await StartCallAsync();
     }
 
+    private void StartSecretFromChat(ChatViewModel? chat)
+    {
+        if (chat is null || chat.IsFavorites) return;
+        if (string.IsNullOrWhiteSpace(chat.Model.Username))
+        {
+            StatusText = "This chat has no username to link a secret chat to.";
+            return;
+        }
+        _ = StartChatWithUserAsync(chat.Model.Username, secret: true);
+    }
+
 
 
     private async Task CopyConsoleAsync()
@@ -7130,6 +7246,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
             _ => MaterialIconKind.ImageOutline,
         };
         public bool IsFavorites => _model.IsFavorites;
+        public bool IsSecret => _model.IsSecret;
         public bool IsOnline => _model.PeerOnline;
 
         public IBrush PresenceBrush => _model.PeerStatus switch
@@ -7194,6 +7311,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         public ICommand DeleteChatCommand => _owner.DeleteChatCommand;
         public ICommand CopyChatIdCommand => _owner.CopyChatIdCommand;
         public ICommand StartCallCommand => _owner.StartCallFromChatCommand;
+        public ICommand StartSecretChatCommand => _owner.StartSecretFromChatCommand;
 
 
         public ICommand MuteForCommand { get; }
@@ -7248,11 +7366,13 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         {
             Model = user;
             StartCommand = new RelayCommand(_ => owner.StartChatWithUserAsync(user.Username));
+            StartSecretCommand = new RelayCommand(_ => owner.StartChatWithUserAsync(user.Username, secret: true));
             _ = owner.LoadUserAvatarAsync(this, user);
         }
 
         public UserProfile Model { get; }
         public ICommand StartCommand { get; }
+        public ICommand StartSecretCommand { get; }
         public string Title => string.IsNullOrWhiteSpace(Model.Nickname) ? "@" + Model.Username : Model.Nickname;
         public string Subtitle => "@" + Model.Username;
         public string Initial => InitialFor(Title);
@@ -7528,7 +7648,52 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         public MaterialIconKind CallIconKind => IsMissedCall ? MaterialIconKind.PhoneMissed : MaterialIconKind.Phone;
         public Brush CallAccentBrush => IsMissedCall ? _owner.DangerBrush : _owner.AccentBrush;
         public bool ShowText => _poll is null && _media is null && !Model.IsVoice
-            && !IsCall && !string.IsNullOrWhiteSpace(Model.Text);
+            && !IsCall && !string.IsNullOrWhiteSpace(Model.Text)
+            && !IsEmojiSticker && !IsIncompatibleMessage;
+
+        private const string LegacyAlgorithm = "GOST34.12-2015/KUZNYECHIK/CTR";
+        private const int IgnisVersion = 1;
+
+        /// <summary>Body area is usable for text/placeholder rendering.</summary>
+        private bool HasTextBody => _poll is null && _media is null && !Model.IsVoice && !IsCall;
+
+        /// <summary>Message was encrypted with a newer Ignis version than this client supports.</summary>
+        public bool ShowUpdatePlaceholder
+        {
+            get
+            {
+                if (!HasTextBody) return false;
+                string? algorithm = Model.Algorithm;
+                if (algorithm is null || !algorithm.StartsWith("ignis-v", StringComparison.Ordinal)) return false;
+                return int.TryParse(algorithm["ignis-v".Length..], out int version) && version > IgnisVersion;
+            }
+        }
+
+        /// <summary>Message uses the legacy (pre-Ignis) scheme dropped by this client version.</summary>
+        public bool ShowLegacyPlaceholder => HasTextBody && Model.Algorithm == LegacyAlgorithm;
+
+        public bool IsIncompatibleMessage => ShowUpdatePlaceholder || ShowLegacyPlaceholder;
+
+        private IImage? _emojiStickerImage;
+        private bool _emojiStickerResolved;
+
+        /// <summary>True when the message is a single emoji that exists in the local
+        /// image pack: it is rendered as a large sticker image, not system font.</summary>
+        public bool IsEmojiSticker => EmojiStickerImage is not null;
+
+        public IImage? EmojiStickerImage
+        {
+            get
+            {
+                if (_emojiStickerResolved) return _emojiStickerImage;
+                _emojiStickerResolved = true;
+                string? text = Model.Text?.Trim();
+                if (string.IsNullOrEmpty(text) || text.Length > 8) return null;
+                string? name = UnicodeEmojiCatalog.NameOfChar(text);
+                _emojiStickerImage = name is null ? null : StickerService.ImageForName(name);
+                return _emojiStickerImage;
+            }
+        }
 
 
         public IReadOnlyList<MessageSegment> TextSegments => BuildTextSegments(Model.Text);

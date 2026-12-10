@@ -53,4 +53,18 @@ internal static class UnicodeEmojiCatalog
         new UnicodeEmojiCategory("Flags", Emit(
             "🏳️ white flag|🏴 black flag|🏴‍☠️ pirate flag|🏁 chequered flag|🚩 triangular flag|🎌 crossed flags|🏮 red paper lantern|🏳️‍🌈 rainbow flag|🏳️‍⚧️ transgender flag|🇷🇺 Russia|🇺🇦 Ukraine|🇧🇾 Belarus|🇰🇿 Kazakhstan|🇺🇸 United States|🇬🇧 United Kingdom|🇫🇷 France|🇩🇪 Germany|🇮🇹 Italy|🇪🇸 Spain|🇵🇹 Portugal|🇳🇱 Netherlands|🇸🇪 Sweden|🇳🇴 Norway|🇩🇰 Denmark|🇫🇮 Finland|🇵🇱 Poland|🇨🇿 Czechia|🇸🇰 Slovakia|🇭🇺 Hungary|🇷🇴 Romania|🇧🇬 Bulgaria|🇬🇷 Greece|🇹🇷 Turkey|🇮🇱 Israel|🇦🇪 United Arab Emirates|🇸🇦 Saudi Arabia|🇮🇳 India|🇨🇳 China|🇯🇵 Japan|🇰🇷 South Korea|🇻🇳 Vietnam|🇹🇭 Thailand|🇲🇾 Malaysia|🇸🇬 Singapore|🇮🇩 Indonesia|🇵🇭 Philippines|🇦🇺 Australia|🇳🇿 New Zealand|🇨🇦 Canada|🇲🇽 Mexico|🇧🇷 Brazil|🇦🇷 Argentina|🇨🇱 Chile|🇿🇦 South Africa|🇪🇬 Egypt|🇳🇬 Nigeria|🇰🇪 Kenya|🇲🇦 Morocco"))
     };
+
+    private static Dictionary<string, string>? _namesByChar;
+
+    /// <summary>Reverse map: emoji character → catalog name (used to render sent
+    /// emoji with the local image pack instead of the system font).</summary>
+    public static string? NameOfChar(string? emoji)
+    {
+        if (string.IsNullOrEmpty(emoji)) return null;
+        _namesByChar ??= Categories
+            .SelectMany(c => c.Items)
+            .GroupBy(e => e.Char)
+            .ToDictionary(g => g.Key, g => g.First().Name, StringComparer.Ordinal);
+        return _namesByChar.TryGetValue(emoji, out string? name) ? name : null;
+    }
 }

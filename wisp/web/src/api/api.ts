@@ -12,6 +12,53 @@ import type {
   Session,
   UserDto,
 } from '../types';
+import { aeadDecrypt, aeadEncrypt } from '../content/ignis/crypto';
+
+// ---- Ignis Cloud: прикладное шифрование REST (XChaCha20-Poly1305) ----
+
+const cloudText = new TextEncoder();
+const cloudDecode = new TextDecoder();
+const CLOUD_MARKER = 'ign2:';
+
+function cloudAad(method: string, url: string): Uint8Array {
+  let pathname = url;
+  try {
+    pathname = new URL(url, window.location.origin).pathname;
+  } catch {
+    // оставляем url как есть
+  }
+  return cloudText.encode(method.toUpperCase() + ' ' + pathname);
+}
+
+function cloudToB64(data: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < data.length; i++) binary += String.fromCharCode(data[i]);
+  return btoa(binary);
+}
+
+function cloudFromB64(value: string): Uint8Array {
+  const binary = atob(value);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
+  return out;
+}
+
+function sealCloudText(key: Uint8Array, text: string, method: string, url: string): string {
+  const nonce = new Uint8Array(24);
+  crypto.getRandomValues(nonce);
+  const ciphertext = aeadEncrypt(key, nonce, cloudText.encode(text), cloudAad(method, url));
+  const frame = new Uint8Array(24 + ciphertext.length);
+  frame.set(nonce, 0);
+  frame.set(ciphertext, 24);
+  return CLOUD_MARKER + cloudToB64(frame);
+}
+
+function openCloudText(key: Uint8Array, text: string, method: string, url: string): string {
+  const frame = cloudFromB64(text.slice(CLOUD_MARKER.length).trim());
+  if (frame.length < 40) throw new Error('ignis cloud: short frame');
+  const plain = aeadDecrypt(key, frame.slice(0, 24), frame.slice(24), cloudAad(method, url));
+  return cloudDecode.decode(plain);
+}
 
 const SESSION_KEY = 'wisp.session';
 const SERVERS_KEY = 'wisp.servers';
@@ -96,6 +143,9 @@ export class ApiClient {
   session: Session | null;
   onSessionChange?: (session: Session | null) => void;
   private refreshPromise: Promise<Session> | null = null;
+  // Ignis Cloud: ключ и sid активной WS-сессии (устанавливаются на noise.ready)
+  private cloudKey: Uint8Array | null = null;
+  private cloudSid: string | null = null;
 
   constructor(server: string, session: Session | null = null) {
     this.server = normalizeServer(server);
@@ -112,6 +162,17 @@ export class ApiClient {
 
   setServer(server: string): void {
     this.server = normalizeServer(server);
+  }
+
+  /** Включает шифрование REST (Ignis Cloud) для этой сессии Noise-канала. */
+  setCloudContext(restKey: Uint8Array, sid: string): void {
+    this.cloudKey = restKey;
+    this.cloudSid = sid;
+  }
+
+  clearCloudContext(): void {
+    this.cloudKey = null;
+    this.cloudSid = null;
   }
 
   setSession(session: Session | null): void {
@@ -156,10 +217,17 @@ export class ApiClient {
     }
   }
 
-  private async parse<T>(response: Response): Promise<T> {
+  private async parse<T>(response: Response, method = 'GET', url = ''): Promise<T> {
     if (response.status === 204) return undefined as T;
-    const text = await response.text();
+    let text = await response.text();
     if (!text) return undefined as T;
+    if (text.startsWith(CLOUD_MARKER) && this.cloudKey) {
+      try {
+        text = openCloudText(this.cloudKey, text, method, url);
+      } catch {
+        throw new ApiError(response.status, 'IGNIS_CLOUD', 'Failed to decrypt the server response.');
+      }
+    }
     let body: any;
     try {
       body = JSON.parse(text);
@@ -191,12 +259,23 @@ export class ApiClient {
     if (authenticated) {
       headers.set('Authorization', 'Bearer ' + await this.token());
     }
-    const isForm = typeof FormData !== 'undefined' && init.body instanceof FormData;
-    if (init.body && !isForm && !headers.has('Content-Type')) {
+    let body = init.body;
+    const isForm = typeof FormData !== 'undefined' && body instanceof FormData;
+    if (body && !isForm && !headers.has('Content-Type')) {
       headers.set('Content-Type', 'application/json');
     }
+    // Ignis Cloud: шифруем JSON-тела и помечаем запрос, когда Noise-канал готов
+    const cloud = this.cloudKey !== null && this.cloudSid !== null && !isForm;
+    if (cloud) {
+      headers.set('X-Ignis-Cloud', 'v1');
+      headers.set('X-Ignis-Session', this.cloudSid!);
+      if (typeof body === 'string') {
+        body = sealCloudText(this.cloudKey!, body, init.method || 'GET', url);
+        headers.set('Content-Type', 'application/json');
+      }
+    }
 
-    const response = await fetch(url, { ...init, headers });
+    const response = await fetch(url, { ...init, body, headers });
     if (response.status === 401 && authenticated && allowRefresh && this.session) {
       try {
         await this.refresh();
@@ -205,7 +284,7 @@ export class ApiClient {
 
       }
     }
-    return this.parse<T>(response);
+    return this.parse<T>(response, init.method || 'GET', url);
   }
 
   async adminRequest<T>(path: string, secret: string, init: RequestInit = {}): Promise<T> {
@@ -349,8 +428,8 @@ export class ApiClient {
     return this.request('/chats?limit=' + limit);
   }
 
-  createChat(username: string): Promise<ChatDto> {
-    return this.request('/chats', { method: 'POST', body: JSON.stringify({ username }) });
+  createChat(username: string, secret = false): Promise<ChatDto> {
+    return this.request('/chats', { method: 'POST', body: JSON.stringify({ username, secret }) });
   }
 
   messages(chatId: string, limit = 100): Promise<MessageListResponse> {
@@ -377,11 +456,48 @@ export class ApiClient {
     });
   }
 
-  sendText(chatId: string, text: string, replyToId?: string): Promise<MessageDto> {
+  sendText(chatId: string, text: string, replyToId?: string,
+           forwardedFrom?: string, forwardedPreview?: string): Promise<MessageDto> {
     return this.request(`/chats/${chatId}/messages`, {
       method: 'POST',
-      body: JSON.stringify({ text, ...(replyToId ? { replyToId } : {}) }),
+      body: JSON.stringify({
+        text,
+        ...(replyToId ? { replyToId } : {}),
+        ...(forwardedFrom ? { forwardedFrom } : {}),
+        ...(forwardedPreview ? { forwardedPreview } : {}),
+      }),
     });
+  }
+
+  sendIgnisMessage(
+    chatId: string, text: string, kind: 'text' | 'ignis', replyToId?: string,
+    forwardedFrom?: string, forwardedPreview?: string): Promise<MessageDto> {
+    return this.request(`/chats/${chatId}/messages`, {
+      method: 'POST',
+      body: JSON.stringify({
+        text,
+        algorithm: 'ignis-v1',
+        kind,
+        ...(replyToId ? { replyToId } : {}),
+        ...(forwardedFrom ? { forwardedFrom } : {}),
+        ...(forwardedPreview ? { forwardedPreview } : {}),
+      }),
+    });
+  }
+
+  getIgnisIdentity(userId: string): Promise<{ userId: string; x25519: string; xwing: string }> {
+    return this.request(`/ignis/identity/${encodeURIComponent(userId)}`);
+  }
+
+  putIgnisIdentity(x25519: string, xwing: string): Promise<{ userId: string; x25519: string; xwing: string }> {
+    return this.request('/ignis/identity', {
+      method: 'PUT',
+      body: JSON.stringify({ x25519, xwing }),
+    });
+  }
+
+  noiseServer(): Promise<{ x25519Pub: string; xwingPub: string }> {
+    return this.request('/noise/server');
   }
 
   editMessage(chatId: string, messageId: string, text: string): Promise<MessageDto> {

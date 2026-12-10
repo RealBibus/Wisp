@@ -250,10 +250,13 @@ textarea { min-height: 40px; padding-top: 9px; line-height: 1.35; resize: none; 
 .wpf-global-results button { width: 100%; min-height: 56px; display: flex; align-items: center; gap: 10px; padding: 8px; border-radius: 12px; background: transparent; text-align: left; }
 .wpf-global-results button:hover { background: var(--hover); }
 .global-avatar { width: 40px; height: 40px; flex: none; display: grid; place-items: center; border-radius: 50%; background: var(--surface-hover); color: var(--muted); font-size: 14px; font-weight: 600; }
-.global-copy { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.global-copy { min-width: 0; display: flex; flex-direction: column; gap: 2px; flex: 1; }
 .global-copy > span { font-size: 13px; }
 .global-copy i { color: var(--muted); font-style: normal; }
 .global-copy b { font-weight: 600; }
+.global-secret { flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; color: var(--muted); }
+.global-secret:hover { background: var(--surface-hover); color: #7BC96F; }
+.secret-lock { color: #7BC96F; margin-right: 5px; flex: none; }
 .global-copy small { color: var(--muted); font-size: 12px; }
 .wpf-favorites-row {
   width: 100%;
