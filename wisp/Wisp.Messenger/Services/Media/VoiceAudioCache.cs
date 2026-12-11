@@ -20,9 +20,13 @@ public sealed class VoiceAudioCache
         if (string.IsNullOrWhiteSpace(url)) throw new ArgumentException("Voice URL is required.", nameof(url));
         if (_cache.TryGetValue(url, out byte[]? cached)) return cached;
 
-        using HttpResponseMessage response = await Http.GetAsync(url, ct).ConfigureAwait(false);
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        WireCrypto.Apply(request);
+        using HttpResponseMessage response = await Http.SendAsync(request, ct).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
-        byte[] bytes = await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+        byte[] sealedBytes = await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+        // Ignis Cloud: расшифровываем ign2-конверт до кэша и воспроизведения.
+        byte[] bytes = WireCrypto.OpenIfSealed("GET", url, sealedBytes);
         if (bytes.Length == 0) throw new InvalidOperationException("The voice file is empty.");
 
         _cache[url] = bytes;

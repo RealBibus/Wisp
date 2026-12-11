@@ -28,7 +28,7 @@ import { ProfileCard } from './components/profile/ProfileCard';
 import { VoiceRecorder } from './components/chat/VoiceRecorder';
 import { IgnisService, IGNIS_ALGORITHM } from './content/ignis';
 import { NoiseClientTransport } from './content/ignis/transport';
-import { clearMediaCache, clearSystemCache, useCachedUrl } from './media/mediaCache';
+import { clearMediaCache, clearSystemCache, setMediaCacheApi, useCachedUrl } from './media/mediaCache';
 
 
 function CachedAvatar({ mediaUrl, fallback }: { mediaUrl: string | null; fallback: string }) {
@@ -51,7 +51,10 @@ export default function App() {
   const [api] = useState(() => {
     const fromQuery = new URLSearchParams(window.location.search).get('server');
     const session = loadSession();
-    return new ApiClient(fromQuery || session?.server || DEFAULT_SERVER, session);
+    const client = new ApiClient(fromQuery || session?.server || DEFAULT_SERVER, session);
+    // Ignis Cloud: медиа-загрузчики получают доступ к сессии (заголовки + расшифровка).
+    setMediaCacheApi(client);
+    return client;
   });
   const [session, setSession] = useState<Session | null>(() => loadSession());
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
@@ -657,6 +660,12 @@ export default function App() {
       setRemoteStream,
       (message) => { setStatus(message); appendConsole('call: ' + message); },
       setCallStats,
+      // Ignis E2E: SDP/ICE сигналинг заворачивается в ratchet-сессию с peer'ом.
+      {
+        hasActiveSession: (peerId) => ignisRef.current?.hasActiveSession(peerId) ?? false,
+        encryptForPeer: (peerId, text) => ignisRef.current?.encryptForPeer(peerId, text) ?? null,
+        decryptForPeer: (peerId, envelope) => ignisRef.current?.decryptForPeer(peerId, envelope) ?? null,
+      },
     );
     callManager.current = manager;
 
@@ -666,6 +675,7 @@ export default function App() {
       const socket = new WebSocket(apiRef.current.wsUrl(sessionRef.current.accessToken));
       wsRef.current = socket;
       let noise: NoiseClientTransport | null = null;
+      let noiseReadySid: string | null = null;
       noiseRef.current = null;
       const wsSend = (payload: Record<string, unknown>) => {
         if (wsRef.current?.readyState !== WebSocket.OPEN) return;
@@ -724,6 +734,7 @@ export default function App() {
               // Ignis Cloud: включаем шифрование REST на ключе этой WS-сессии
               const sid = (innerParsed as WsEvent & { type: string; sid?: string }).sid;
               if (typeof sid === 'string' && noise.restKey) {
+                noiseReadySid = sid;
                 apiRef.current.setCloudContext(noise.restKey, sid);
               }
               appendConsole('Realtime: noise channel ready (rest encrypted)');
@@ -740,8 +751,8 @@ export default function App() {
       socket.onerror = () => socket.close();
       socket.onclose = () => {
         if (wsRef.current === socket) wsRef.current = null;
-        // ключ REST-шифрования привязан к WS-сессии — сбрасываем
-        apiRef.current.clearCloudContext();
+        // ключ REST-шифрования привязан к WS-сессии — сбрасываем только свой контекст
+        apiRef.current.clearCloudContext(noiseReadySid ?? undefined);
         if (disposed || failed) return;
         attempts += 1;
         appendConsole(`Realtime: reconnecting (attempt ${attempts} of 5)`);

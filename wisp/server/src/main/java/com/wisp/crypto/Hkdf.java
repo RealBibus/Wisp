@@ -5,12 +5,12 @@ import javax.crypto.spec.SecretKeySpec;
 import java.util.Arrays;
 
 /** HKDF-SHA256 (RFC 5869), совместим с @noble/hashes hkdf на клиентах. */
-final class Hkdf {
+public final class Hkdf {
 
     private Hkdf() {
     }
 
-    static byte[] hkdfSha256(byte[] ikm, byte[] salt, byte[] info, int length) {
+    public static byte[] hkdfSha256(byte[] ikm, byte[] salt, byte[] info, int length) {
         byte[] actualSalt = salt == null ? new byte[0] : salt;
         byte[] actualInfo = info == null ? new byte[0] : info;
         byte[] prk = hmacSha256(actualSalt, ikm);

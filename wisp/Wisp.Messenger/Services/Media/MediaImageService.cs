@@ -67,8 +67,10 @@ public sealed class MediaImageService
         try
         {
             progress?.Report(0);
+            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            WireCrypto.Apply(request);
             using HttpResponseMessage response = await Http
-                .GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+                .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             response.EnsureSuccessStatusCode();
             long? total = response.Content.Headers.ContentLength;
             await using Stream source = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
@@ -82,7 +84,8 @@ public sealed class MediaImageService
                 readTotal += read;
                 if (total is > 0) progress?.Report(Math.Min(100, readTotal * 100.0 / total.Value));
             }
-            byte[] bytes = output.ToArray();
+            // Ignis Cloud: ответ мог прийти в ign2-конверте — расшифровываем до кэша.
+            byte[] bytes = WireCrypto.OpenIfSealed("GET", url, output.ToArray());
             if (bytes.Length == 0) return Array.Empty<byte>();
 
 
@@ -144,11 +147,15 @@ public sealed class MediaImageService
             target = Path.Combine(directory, $"{stem} ({i}){extension}");
 
         progress?.Report(0);
+        using var wireRequest = new HttpRequestMessage(HttpMethod.Get, url);
+        WireCrypto.Apply(wireRequest);
         using HttpResponseMessage response = await Http
-            .GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            .SendAsync(wireRequest, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
         long? total = response.Content.Headers.ContentLength;
-        string temp = target + ".part";
+        // Уникальный temp: две параллельные загрузки одного файла (превью + инлайн)
+        // иначе блокировали друг друга на общем .part («being used by another process»).
+        string temp = target + "." + Guid.NewGuid().ToString("N")[..8] + ".part";
         await using (Stream source = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false))
         await using (var output = new FileStream(temp, FileMode.Create, FileAccess.Write,
                          FileShare.None, 81920, true))
@@ -163,11 +170,34 @@ public sealed class MediaImageService
                 if (total is > 0) progress?.Report(Math.Min(100, readTotal * 100.0 / total.Value));
             }
         }
+        // Ignis Cloud: расшифровываем ign2-конверт, на диск кладём уже открытый файл.
+        byte[] downloaded = await File.ReadAllBytesAsync(temp, ct).ConfigureAwait(false);
+        byte[] plain = WireCrypto.OpenIfSealed("GET", url, downloaded);
+        if (!ReferenceEquals(plain, downloaded)) await File.WriteAllBytesAsync(temp, plain, ct).ConfigureAwait(false);
         File.Move(temp, target, true);
-        File.WriteAllText(target + ".wisp-url", CacheKey(url));
-        HideFile(target + ".wisp-url");
+        WriteSidecar(target, CacheKey(url));
         progress?.Report(100);
         return target;
+    }
+
+    /// <summary>
+    /// Записывает скрытый sidecar-файл. Файл .wisp-url уже скрыт атрибутом Hidden —
+    /// обычная запись в него падает с Access denied, поэтому атрибут сбрасывается.
+    /// </summary>
+    private static void WriteSidecar(string target, string marker)
+    {
+        string sidecar = target + ".wisp-url";
+        try
+        {
+            if (File.Exists(sidecar))
+                File.SetAttributes(sidecar, System.IO.FileAttributes.Normal);
+            File.WriteAllText(sidecar, marker);
+            HideFile(sidecar);
+        }
+        catch
+        {
+            // sidecar нужен только для повторного использования кэша
+        }
     }
 
 

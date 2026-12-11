@@ -20,9 +20,14 @@ public sealed class AvatarImageSourceConverter : IValueConverter
         Bitmap? bitmap = null;
         try
         {
-            using HttpResponseMessage response = Http.GetAsync(url).GetAwaiter().GetResult();
+            using var request = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, url);
+            Wisp.Services.WireCrypto.Apply(request);
+            using HttpResponseMessage response = Http.SendAsync(request).GetAwaiter().GetResult();
             response.EnsureSuccessStatusCode();
-            using Stream stream = response.Content.ReadAsStream();
+            byte[] sealedBytes = response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
+            // Ignis Cloud: аватары приходят в ign2-конверте сессионного ключа.
+            byte[] bytes = Wisp.Services.WireCrypto.OpenIfSealed("GET", url, sealedBytes);
+            using Stream stream = new MemoryStream(bytes);
             bitmap = new Bitmap(stream);
         }
         catch

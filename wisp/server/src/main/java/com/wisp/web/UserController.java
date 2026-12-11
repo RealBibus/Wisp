@@ -32,10 +32,13 @@ public class UserController {
 
     private final UserService users;
     private final DtoMapper mapper;
+    private final com.wisp.web.filter.IgnisCloudParts ignisParts;
 
-    public UserController(UserService users, DtoMapper mapper) {
+    public UserController(UserService users, DtoMapper mapper,
+                          com.wisp.web.filter.IgnisCloudParts ignisParts) {
         this.users = users;
         this.mapper = mapper;
+        this.ignisParts = ignisParts;
     }
 
     @GetMapping("/me")
@@ -86,8 +89,8 @@ public class UserController {
 
     @PostMapping(value = "/me/avatar", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ApiDtos.UserEnvelope uploadAvatar(@RequestPart("avatar") MultipartFile avatar,
-                                             HttpServletRequest request) {
-        User user = users.setAvatar(RequestContext.userId(request), avatar);
+                                             HttpServletRequest request) throws java.io.IOException {
+        User user = users.setAvatar(RequestContext.userId(request), ignisParts.wrap(request, avatar));
         return new ApiDtos.UserEnvelope(mapper.user(user));
     }
 
@@ -99,8 +102,8 @@ public class UserController {
 
     @PostMapping(value = "/me/banner", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ApiDtos.UserEnvelope uploadBanner(@RequestPart("banner") MultipartFile banner,
-                                             HttpServletRequest request) {
-        User user = users.setBanner(RequestContext.userId(request), banner);
+                                             HttpServletRequest request) throws java.io.IOException {
+        User user = users.setBanner(RequestContext.userId(request), ignisParts.wrap(request, banner));
         return new ApiDtos.UserEnvelope(mapper.user(user));
     }
 

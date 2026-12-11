@@ -24,14 +24,18 @@ import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 
 /**
- * Ignis Cloud — прикладное шифрование REST-канала (клиент↔сервер).
+ * Ignis Cloud — прикладное шифрование всего REST-канала (клиент↔сервер).
  *
  * Ключ выдаётся из chain key Noise-хендшейка WS-сессии (HKDF, salt "ignis-rest-v1")
  * и регистрируется по sid = WS session id. Формат: "ign2:" + base64(nonce24 || ct || tag),
- * XChaCha20-Poly1305, AAD = "<METHOD> <uri>". Запросы без заголовков X-Ignis-Cloud /
- * X-Ignis-Session проходят в открытом виде (совместимость со старыми клиентами и
- * с ситуацией «сервер перезапущен, ключ ещё не переустановлен»).
- * Не шифруются: WS-апгрейд /api/v1/ws и multipart-загрузки.
+ * XChaCha20-Poly1305, AAD = "<METHOD> <uri>".
+ *
+ * Покрывается всё: JSON-запросы/ответы, скачивание медиа/аватаров (ответ в ign2-конверте),
+ * JSON-ответы multipart-загрузок. Содержимое multipart-частей шифруют сами клиенты
+ * ("ign2:" внутри части, AAD = "part:<uri>"); расшифровка — IgnisCloudParts в контроллерах.
+ * Запросы без заголовка X-Ignis-Cloud проходят в открытом виде (совместимость со старыми
+ * клиентами и с ситуацией «сервер перезапущен, ключ ещё не переустановлен»).
+ * Не шифруется: WS-апгрейд /api/v1/ws.
  */
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE)
@@ -52,14 +56,15 @@ public class IgnisCloudFilter extends OncePerRequestFilter {
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
         String uri = request.getRequestURI();
-        if (!uri.startsWith("/api/v1/") || uri.equals("/api/v1/ws")) {
+        if (uri.equals("/api/v1/ws")) {
             return true;
         }
-        if (request.getHeader(HEADER_CLOUD) == null) {
-            return true; // канал без Ignis Cloud: pass-through
+        boolean apiOrMedia = uri.startsWith("/api/v1/") || uri.startsWith("/media/");
+        if (!apiOrMedia) {
+            return true;
         }
-        String contentType = request.getContentType();
-        return contentType != null && contentType.toLowerCase().contains("multipart");
+        // Канал без Ignis Cloud: pass-through (старые клиенты, <img> без заголовков).
+        return request.getHeader(HEADER_CLOUD) == null;
     }
 
     @Override
@@ -76,7 +81,12 @@ public class IgnisCloudFilter extends OncePerRequestFilter {
 
         byte[] aad = (request.getMethod() + " " + request.getRequestURI())
                 .getBytes(StandardCharsets.UTF_8);
-        HttpServletRequest actualRequest = unwrapRequest(request, key, aad);
+        String contentType = request.getContentType();
+        boolean multipart = contentType != null && contentType.toLowerCase().contains("multipart");
+        // multipart: тело не трогаем (части расшифровывают контроллеры через IgnisCloudParts),
+        // но JSON-ответ всё равно шифруем ниже. Важно: исходный request передаём как есть —
+        // чтение тела здесь ломало бы Tomcat-парсинг частей (getParts читает исходный поток).
+        HttpServletRequest actualRequest = multipart ? request : unwrapRequest(request, key, aad);
         if (actualRequest == null) {
             response.setStatus(HttpServletResponse.SC_BAD_REQUEST);
             response.setContentType("application/json");
@@ -119,20 +129,26 @@ public class IgnisCloudFilter extends OncePerRequestFilter {
         return new CachedBodyRequest(request, plain);
     }
 
-    /** Шифрует JSON-ответы; всё остальное (файлы, изображения) уходит как есть. */
+    /**
+     * Шифрует ЛЮБОЙ ответ (JSON, медиа, аватары) в ign2-конверт; клиент с активной
+     * сессией расшифровывает. Content-Type сохраняется — клиент определяет тип
+     * уже после расшифровки.
+     */
     private void sealResponse(HttpServletResponse response, ContentCachingResponseWrapper wrapped,
                               byte[] key, byte[] aad) throws IOException {
         byte[] body = wrapped.getContentAsByteArray();
-        String contentType = wrapped.getContentType();
-        if (body.length == 0 || contentType == null || !contentType.contains("application/json")) {
+        if (body.length == 0) {
             wrapped.copyBodyToResponse();
             return;
         }
+        String contentType = wrapped.getContentType();
         byte[] sealed = XChaCha20Poly1305.seal(key, XChaCha20Poly1305.randomNonce24(), aad, body);
         String payload = MARKER + Base64.getEncoder().encodeToString(sealed);
         byte[] out = payload.getBytes(StandardCharsets.UTF_8);
         wrapped.resetBuffer();
-        response.setContentType(contentType);
+        if (contentType != null) {
+            response.setContentType(contentType);
+        }
         response.setContentLength(out.length);
         response.getOutputStream().write(out);
     }

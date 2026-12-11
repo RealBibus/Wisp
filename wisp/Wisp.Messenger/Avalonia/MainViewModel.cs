@@ -56,6 +56,9 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     private CallService? _calls;
     private readonly IgnisService _ignis = new();
 
+    /// <summary>Игнис-движок для сервисов вне ViewModel (например, E2E сигналинга звонков).</summary>
+    public IgnisService Ignis => _ignis;
+
     private IReadOnlyList<ChatSummary> _allChats = Array.Empty<ChatSummary>();
     private IReadOnlyList<ChatMessage> _messages = Array.Empty<ChatMessage>();
     private readonly List<ChatMessage> _pendingMessages = new();
@@ -406,6 +409,10 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         ChangeShareSourceCommand = new RelayCommand(_ => { IsShareSettingsVisible = false; OpenScreenPicker(); });
         ApplyShareSettingsCommand = new RelayCommand(_ => _ = RestartShareWithSettingsAsync());
         CloseVolumePanelCommand = new RelayCommand(_ => IsVolumePanelVisible = false);
+        ToggleCallInfoCommand = new RelayCommand(_ => IsCallInfoOpen = !IsCallInfoOpen);
+        CloseCallInfoCommand = new RelayCommand(_ => IsCallInfoOpen = false);
+        ToggleCallInfoPopoutCommand = new RelayCommand(_ => IsCallInfoPopoutOpen = !IsCallInfoPopoutOpen);
+        SetCallInfoTabCommand = new RelayCommand(p => IsCallKeysTab = string.Equals(p as string, "keys", StringComparison.Ordinal));
         SignOutCommand = new RelayCommand(_ => SignOutAsync());
         ClearCacheCommand = new RelayCommand(_ => ClearCache());
         ToggleChatPinCommand = new RelayCommand(p => _ = ToggleChatPinAsync(p as ChatViewModel));
@@ -416,7 +423,12 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         UploadAvatarCommand = new RelayCommand(_ => UploadAvatarAsync());
         CloseMediaPreviewCommand = new RelayCommand(_ => CloseMediaPreview());
         SaveMediaCommand = new RelayCommand(_ => SaveMediaAsync());
+        ShowSavePanelCommand = new RelayCommand(_ => { IsVirusWarningOpen = false; IsSavePanelOpen = true; });
+        CancelSavePanelCommand = new RelayCommand(_ => IsSavePanelOpen = false);
+        SaveToWispFolderCommand = new RelayCommand(_ => SaveToWispFolderAsync());
         OpenMediaExternallyCommand = new RelayCommand(_ => OpenMediaExternallyAsync());
+        ConfirmOpenFileCommand = new RelayCommand(_ => ConfirmOpenFileAsync());
+        CancelVirusWarningCommand = new RelayCommand(_ => IsVirusWarningOpen = false);
         OpenFolderCommand = new RelayCommand(_ => OpenFolderAsync());
         TogglePlayCommand = new RelayCommand(_ => ToggleVideoPlay());
         SetVideoSpeedCommand = new RelayCommand(p => SetVideoSpeed(p));
@@ -577,6 +589,10 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     public ICommand ChangeShareSourceCommand { get; }
     public ICommand ApplyShareSettingsCommand { get; }
     public ICommand CloseVolumePanelCommand { get; }
+    public ICommand ToggleCallInfoCommand { get; }
+    public ICommand CloseCallInfoCommand { get; }
+    public ICommand ToggleCallInfoPopoutCommand { get; }
+    public ICommand SetCallInfoTabCommand { get; }
     public ICommand SignOutCommand { get; }
     public ICommand ClearCacheCommand { get; }
     public ICommand ToggleChatPinCommand { get; }
@@ -589,7 +605,12 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     public ICommand RemoveBannerCommand { get; }
     public ICommand CloseMediaPreviewCommand { get; }
     public ICommand SaveMediaCommand { get; }
+    public ICommand ShowSavePanelCommand { get; }
+    public ICommand CancelSavePanelCommand { get; }
+    public ICommand SaveToWispFolderCommand { get; }
     public ICommand OpenMediaExternallyCommand { get; }
+    public ICommand ConfirmOpenFileCommand { get; }
+    public ICommand CancelVirusWarningCommand { get; }
     public ICommand OpenFolderCommand { get; }
     public ICommand TogglePlayCommand { get; }
     public ICommand SetVideoSpeedCommand { get; }
@@ -868,6 +889,10 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     }
     public bool IsEmojiTab => !_isStickerTab;
     public bool IsPollComposerOpen { get => _isPollComposerOpen; set => SetProperty(ref _isPollComposerOpen, value); }
+    private bool _isSavePanelOpen;
+    public bool IsSavePanelOpen { get => _isSavePanelOpen; set => SetProperty(ref _isSavePanelOpen, value); }
+    private bool _isVirusWarningOpen;
+    public bool IsVirusWarningOpen { get => _isVirusWarningOpen; set => SetProperty(ref _isVirusWarningOpen, value); }
     public bool IsMediaPreviewOpen
     {
         get => _isMediaPreviewOpen;
@@ -1222,10 +1247,21 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     public bool IsVoicePadOpen { get => _isVoicePadOpen; set => SetProperty(ref _isVoicePadOpen, value); }
     public bool IsCallVideoVisible { get => _isCallVideoVisible; set => SetProperty(ref _isCallVideoVisible, value); }
     public bool IsSelfPreviewVisible { get => _isSelfPreviewVisible; set => SetProperty(ref _isSelfPreviewVisible, value); }
-    public bool IsIncomingCall { get => _isIncomingCall; private set { if (SetProperty(ref _isIncomingCall, value)) OnPropertyChanged(nameof(IsCallActionBarVisible)); } }
-    public bool IsActiveCall { get => _isActiveCall; private set { if (SetProperty(ref _isActiveCall, value)) OnPropertyChanged(nameof(IsCallActionBarVisible)); } }
-    public bool IsOutgoingCall { get => _isOutgoingCall; private set { if (SetProperty(ref _isOutgoingCall, value)) OnPropertyChanged(nameof(IsCallActionBarVisible)); } }
+    public bool IsIncomingCall { get => _isIncomingCall; private set { if (SetProperty(ref _isIncomingCall, value)) { OnPropertyChanged(nameof(IsCallActionBarVisible)); OnPropertyChanged(nameof(IsCallPanelVisible)); } } }
+    public bool IsActiveCall { get => _isActiveCall; private set { if (SetProperty(ref _isActiveCall, value)) { OnPropertyChanged(nameof(IsCallActionBarVisible)); OnPropertyChanged(nameof(IsCallPanelVisible)); } } }
+    public bool IsOutgoingCall { get => _isOutgoingCall; private set { if (SetProperty(ref _isOutgoingCall, value)) { OnPropertyChanged(nameof(IsCallActionBarVisible)); OnPropertyChanged(nameof(IsCallPanelVisible)); } } }
     public bool IsCallActionBarVisible => IsActiveCall || IsOutgoingCall;
+
+    /// <summary>Панель звонка видна только в чате, где идёт звонок (как в Discord).</summary>
+    public bool IsCallPanelVisible
+    {
+        get
+        {
+            CallInfo? call = _calls?.Current;
+            if (call is null || !(IsActiveCall || IsOutgoingCall || IsIncomingCall)) return false;
+            return string.Equals(SelectedChat?.Model.Id, call.ChatId, StringComparison.Ordinal);
+        }
+    }
     public bool IsLocalSpeaking { get => _isLocalSpeaking; set => SetProperty(ref _isLocalSpeaking, value); }
     public bool IsRemoteSpeaking { get => _isRemoteSpeaking; set => SetProperty(ref _isRemoteSpeaking, value); }
     public bool IsMuted { get => _isMuted; set => SetProperty(ref _isMuted, value); }
@@ -1272,6 +1308,144 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         && (ScreenShareFps != _shareFpsAtOpen
             || !string.Equals(ScreenShareQuality, _shareQualityAtOpen, StringComparison.OrdinalIgnoreCase));
     public bool IsVolumePanelVisible { get => _isVolumePanelVisible; set => SetProperty(ref _isVolumePanelVisible, value); }
+
+    // ---- Call info panel (кнопка "i" в панели звонка) ----
+
+    private bool _isCallInfoOpen;
+    public bool IsCallInfoOpen
+    {
+        get => _isCallInfoOpen;
+        set
+        {
+            if (SetProperty(ref _isCallInfoOpen, value) && value)
+            {
+                RefreshCallInfo();
+                BuildCallPingGraph();
+            }
+        }
+    }
+
+    // ---- Попап инфы звонка из панельки в сайдбаре (вкладки "Пинг" и "Ключи") ----
+
+    private bool _isCallInfoPopoutOpen;
+    public bool IsCallInfoPopoutOpen
+    {
+        get => _isCallInfoPopoutOpen;
+        set
+        {
+            if (SetProperty(ref _isCallInfoPopoutOpen, value) && value)
+            {
+                RefreshCallInfo();
+                BuildCallPingGraph();
+            }
+        }
+    }
+
+    private bool _isCallKeysTab;
+    /// <summary>true — вкладка «Ключи» в инфо-карточке звонка, false — «Пинг».</summary>
+    public bool IsCallKeysTab { get => _isCallKeysTab; set => SetProperty(ref _isCallKeysTab, value); }
+
+    private string _callSafetyNumber = string.Empty;
+    /// <summary>
+    /// Safety number звонка: SHA3-256 от пары DTLS-сертификатов участников (sorted),
+    /// оба участника получают одинаковое число. Совпадает — звонок не перехвачен.
+    /// </summary>
+    public string CallSafetyNumber { get => _callSafetyNumber; private set => SetProperty(ref _callSafetyNumber, value); }
+
+    private bool _isCallE2EE;
+    /// <summary>Звонок всегда идёт сквозным шифрованием (WebRTC DTLS-SRTP + Ignis-сигналинг).</summary>
+    public bool IsCallE2EE { get => _isCallE2EE; private set => SetProperty(ref _isCallE2EE, value); }
+
+    public string CallEncryptionStatus => "End-to-end encryption (Ignis)";
+
+    private string _callPingText = "—";
+    public string CallPingText { get => _callPingText; private set => SetProperty(ref _callPingText, value); }
+
+    private string _callJitterText = "—";
+    public string CallJitterText { get => _callJitterText; private set => SetProperty(ref _callJitterText, value); }
+
+    private string _callLostText = "—";
+    public string CallLostText { get => _callLostText; private set => SetProperty(ref _callLostText, value); }
+
+    private string _callCodecText = "—";
+    public string CallCodecText { get => _callCodecText; private set => SetProperty(ref _callCodecText, value); }
+
+    private global::Avalonia.Media.Geometry? _callPingGraph;
+    public global::Avalonia.Media.Geometry? CallPingGraph
+    {
+        get => _callPingGraph;
+        private set { if (SetProperty(ref _callPingGraph, value)) OnPropertyChanged(nameof(HasCallPingGraph)); }
+    }
+    public bool HasCallPingGraph => _callPingGraph is not null;
+
+    private readonly List<double> _callPingSamples = new();
+    private const int CallPingSampleLimit = 60;
+
+    public void RefreshCallInfo()
+    {
+        // Звонок всегда сквозной: показываем отпечаток реальных ключей звонка
+        // (пара DTLS-сертификатов из WebRTC). Обновляется, когда статистика приносит их.
+    }
+
+    private string? _callLocalCert;
+    private string? _callRemoteCert;
+
+    private static string? NormalizeCertFingerprint(string? fingerprint)
+        => string.IsNullOrWhiteSpace(fingerprint) ? null : fingerprint.Replace(":", "").ToLowerInvariant();
+
+    private static string? ComputeCallSafetyNumber(string? localCert, string? remoteCert)
+    {
+        string? mine = NormalizeCertFingerprint(localCert);
+        string? theirs = NormalizeCertFingerprint(remoteCert);
+        if (mine is null || theirs is null) return null;
+        try
+        {
+            byte[] first = string.CompareOrdinal(mine, theirs) <= 0
+                ? Convert.FromHexString(mine) : Convert.FromHexString(theirs);
+            byte[] second = string.CompareOrdinal(mine, theirs) <= 0
+                ? Convert.FromHexString(theirs) : Convert.FromHexString(mine);
+            using MemoryStream ms = new();
+            ms.Write(BitConverter.GetBytes(first.Length));
+            ms.Write(first);
+            ms.Write(BitConverter.GetBytes(second.Length));
+            ms.Write(second);
+            byte[] hash = Wisp.Ignis.Sha3_256.Hash(ms.ToArray());
+            var sb = new System.Text.StringBuilder();
+            for (int i = 0; i < 6; i++)
+            {
+                if (i > 0) sb.Append(' ');
+                int group = (hash[2 * i] << 8) | hash[2 * i + 1];
+                sb.Append((group % 100000).ToString(System.Globalization.CultureInfo.InvariantCulture).PadLeft(5, '0'));
+            }
+            return sb.ToString();
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private void BuildCallPingGraph()
+    {
+        if (_callPingSamples.Count < 2)
+        {
+            CallPingGraph = null;
+            return;
+        }
+        const double width = 220, height = 56;
+        double max = Math.Max(40, _callPingSamples.Max()) * 1.15;
+        var geometry = new global::Avalonia.Media.StreamGeometry();
+        using (global::Avalonia.Media.StreamGeometryContext ctx = geometry.Open())
+        {
+            double stepX = width / (_callPingSamples.Count - 1);
+            ctx.BeginFigure(new global::Avalonia.Point(0, height - _callPingSamples[0] / max * height), false);
+            for (int i = 1; i < _callPingSamples.Count; i++)
+            {
+                ctx.LineTo(new global::Avalonia.Point(i * stepX, height - _callPingSamples[i] / max * height));
+            }
+        }
+        CallPingGraph = geometry;
+    }
 
 
     public void OpenPeerVolumePanel() => IsVolumePanelVisible = true;
@@ -1870,6 +2044,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
                 ShowEmptyState = value is null;
                 UpdateThreadInfo();
                 OnPropertyChanged(nameof(CanSend));
+                OnPropertyChanged(nameof(IsCallPanelVisible));
                 if (value is not null)
                 {
                     _ = LoadMessagesAsync(value.Model.Id);
@@ -2213,7 +2388,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         }
         catch (Exception ex)
         {
-            AppLog.Error("Refresh failed: " + ex.Message);
+            AppLog.Error("Refresh failed: " + ex);
         }
         finally
         {
@@ -2425,10 +2600,6 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         if (selectedId is not null)
         {
             ChatViewModel? restored = Chats.FirstOrDefault(c => c.Model.Id == selectedId);
-            AppLog.Debug("ApplyChatFilter restore: selectedId=" + selectedId +
-                         " restored=" + (restored?.Model.Id ?? "null") +
-                         " selectedRefSame=" + ReferenceEquals(SelectedChat, restored) +
-                         " selectedBeforeSame=" + ReferenceEquals(selectedBefore, restored));
             if (restored is not null)
             {
                 if (ReferenceEquals(SelectedChat, restored))
@@ -2675,7 +2846,11 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
 
     private void RenderMessages()
     {
-        List<ChatMessage> ordered = _messages.Concat(_pendingMessages)
+        string pendingChatId = SelectedChat?.Model.Id ?? string.Empty;
+        // Pending-сообщения принадлежат конкретному чату — иначе «застрявший» pending
+        // будет призраком появляться во всех чатах.
+        List<ChatMessage> ordered = _messages
+            .Concat(_pendingMessages.Where(p => p.ChatId == pendingChatId))
             .OrderBy(m => m.CreatedAt).ToList();
         string signature = (SelectedChat?.Model.Id ?? string.Empty) + "|" + BuildMessageSignature(ordered);
         if (signature == _renderedMessageSignature && Messages.Count == ordered.Count) return;
@@ -2847,7 +3022,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     private void ApplyMessageDelta(IReadOnlyList<ChatMessage> fresh)
     {
         string chatId = SelectedChat?.Model.Id ?? string.Empty;
-        List<ChatMessage> ordered = fresh.Concat(_pendingMessages)
+        List<ChatMessage> ordered = fresh
+            .Concat(_pendingMessages.Where(p => p.ChatId == chatId))
             .OrderBy(m => m.CreatedAt).ToList();
         string signature = chatId + "|" + BuildMessageSignature(ordered);
 
@@ -3146,9 +3322,18 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
             for (int i = _pendingMessages.Count - 1; i >= 0; i--)
             {
                 ChatMessage pending = _pendingMessages[i];
-                if (pending.Sender.Id == _user.Id
-                    && pending.Text == message.Text
-                    && Math.Abs((pending.CreatedAt - message.CreatedAt).TotalMinutes) < 5)
+                if (!pending.Sender.Id.Equals(message.Sender.Id, StringComparison.Ordinal)
+                    || Math.Abs((pending.CreatedAt - message.CreatedAt).TotalMinutes) >= 5)
+                {
+                    continue;
+                }
+                // Опросы: сервер кладёт в Text JSON-конверт, а у локального pending
+                // PollJson содержит "pollId":"local" — сравниваем вопрос и kind.
+                bool matches = string.Equals(pending.Kind ?? "text", message.Kind ?? "text", StringComparison.OrdinalIgnoreCase)
+                    && (string.Equals(pending.Text, message.Text, StringComparison.Ordinal)
+                        || (string.Equals(message.Kind, "poll", StringComparison.OrdinalIgnoreCase)
+                            && string.Equals(PollQuestionOf(pending), PollQuestionOf(message), StringComparison.Ordinal)));
+                if (matches)
                 {
                     _pendingMessages.RemoveAt(i);
                     break;
@@ -3156,6 +3341,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
             }
         }
     }
+
+    private static string? PollQuestionOf(ChatMessage message) => message.ParsePoll()?.Question;
 
     private static string BuildMessageSignature(IReadOnlyList<ChatMessage> messages)
         => string.Join("|", messages.Select(m =>
@@ -3300,13 +3487,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
                 _ignis.RememberSent(chatId, sent.Id, text);
             _pendingMessages.Remove(pending);
 
-
-
-            if (_messages.All(m => m.Id != sent.Id))
-                _messages = _messages.Append(sent).ToList();
-            ApplyMessageDelta(_messages);
-
-
+            UpsertMessage(sent);
 
             _window.ScrollToMessagesEnd();
             SoundService.Play(AppSound.Send);
@@ -3401,6 +3582,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
 
     private async Task CreatePollAsync()
     {
+        if (_sendingMessage) return; // защита от двойного клика/Enter — иначе опрос уйдёт дважды
         string question = PollQuestion.Trim();
         List<string> options = PollOptionInputs
             .Select(o => o.Text.Trim()).Where(o => o.Length > 0).Take(10).ToList();
@@ -3437,6 +3619,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         CancelPoll();
         ApplyMessageDelta(_messages);
 
+        _sendingMessage = true;
+        UpdateCanSend();
         try
         {
             await _api.CreatePollAsync(chatId, question, options);
@@ -3448,6 +3632,11 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
             _pendingMessages.Remove(pending);
             ApplyMessageDelta(_messages);
             StatusText = "Poll was not created: " + ex.Message;
+        }
+        finally
+        {
+            _sendingMessage = false;
+            UpdateCanSend();
         }
     }
 
@@ -3489,16 +3678,17 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
 
     private void UpsertMessage(ChatMessage updated)
     {
-        for (int i = 0; i < _messages.Count; i++)
+        bool found = false;
+        var updatedList = new List<ChatMessage>(_messages.Count + 1);
+        foreach (ChatMessage m in _messages)
         {
-            if (_messages[i].Id == updated.Id)
-            {
-                _messages = _messages.Select(m => m.Id == updated.Id ? updated : m).ToList();
-                RenderMessages();
-                return;
-            }
+            if (m.Id == updated.Id) { updatedList.Add(updated); found = true; }
+            else updatedList.Add(m);
         }
-        _messages = _messages.Append(updated).ToList();
+        if (!found) updatedList.Add(updated);
+        _messages = updatedList;
+        // Кэш нужен, чтобы LoadMessagesAsync не откатывал список на версию без свежих сообщений.
+        CacheMessages(updated.ChatId, _messages);
         RenderMessages();
     }
 
@@ -4091,9 +4281,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
                 chatId, path, kind, _settings.MaxFileBytes, progress);
             _pendingMessages.Remove(pending);
 
-            if (_messages.All(m => m.Id != sent.Id))
-                _messages = _messages.Append(sent).ToList();
-            ApplyMessageDelta(_messages);
+            UpsertMessage(sent);
             ClearComposer();
             StatusText = "File sent.";
         }
@@ -4455,6 +4643,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
 
     private void CloseMediaPreview()
     {
+        IsSavePanelOpen = false;
+        IsVirusWarningOpen = false;
         if (PreviewIsVideo)
         {
             _videoPlayer?.Stop();
@@ -4471,6 +4661,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
 
     private async Task SaveMediaAsync()
     {
+        IsSavePanelOpen = false;
         if (_activeMedia is null || _activeMediaUrl is null) return;
         string? destination = await _window.PickSavePathAsync(_activeMedia.FileName);
         if (destination is null) return;
@@ -4487,8 +4678,42 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         }
     }
 
+    private async Task SaveToWispFolderAsync()
+    {
+        IsSavePanelOpen = false;
+        if (_activeMedia is null || _activeMediaUrl is null) return;
+        try
+        {
+            string source = await EnsureActiveMediaFileAsync();
+            string directory = MediaImageService.DownloadsDirectory;
+            Directory.CreateDirectory(directory);
+            string destination = Path.Combine(directory, _activeMedia.FileName);
+            string stem = Path.GetFileNameWithoutExtension(_activeMedia.FileName);
+            string extension = Path.GetExtension(_activeMedia.FileName);
+            for (int i = 1; File.Exists(destination); i++)
+                destination = Path.Combine(directory, $"{stem} ({i}){extension}");
+            File.Copy(source, destination, false);
+            StatusText = "Saved to " + destination;
+            CloseMediaPreview();
+        }
+        catch (Exception ex)
+        {
+            StatusText = "Save failed: " + ex.Message;
+        }
+    }
+
     private async Task OpenMediaExternallyAsync()
     {
+        if (_activeMedia is null || _activeMediaUrl is null) return;
+        // Файл может быть вредоносным: сначала предупреждение, открытие — по подтверждению.
+        IsSavePanelOpen = false;
+        IsVirusWarningOpen = true;
+        await Task.CompletedTask;
+    }
+
+    private async Task ConfirmOpenFileAsync()
+    {
+        IsVirusWarningOpen = false;
         if (_activeMedia is null || _activeMediaUrl is null) return;
         try
         {
@@ -4962,6 +5187,10 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
                         {
                             ChatMessage display = IgnisDecrypt(eventChatId, created);
                             PrunePendingDuplicates(new[] { display });
+                            // Инкрементально вставляем сообщение сразу из WS-события:
+                            // полная перезагрузка из кэша откатывала список и сообщение "моргало".
+                            if (eventChatId == SelectedChat?.Model.Id)
+                                UpsertMessage(display);
                             if (created.Sender.Id != _user.Id
                                 && !created.IsCall)
                             {
@@ -4991,7 +5220,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
                             }
                         }
                     }
-                    QueueRealtimeRefresh(chats: true, messages: eventChatId == SelectedChat?.Model.Id);
+                    QueueRealtimeRefresh(chats: true, messages: false);
                     break;
                 case "poll.updated":
                     if (root.TryGetProperty("poll", out JsonElement pollNode)
@@ -5302,6 +5531,12 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
             c.Id == call.ChatId || (!string.IsNullOrWhiteSpace(call.PeerUserId) && c.PeerUserId == call.PeerUserId));
         string? avatar = peerChat is null ? null : DisplayAvatar(peerChat.AvatarDisplayUrl, peerChat.AvatarUrl);
         if (!string.IsNullOrWhiteSpace(avatar)) _ = LoadCallAvatarAsync(null, avatar);
+        // Как в Discord: входящий звонок открывает чат звонка, панель видна в нём.
+        if (peerChat is not null)
+        {
+            ChatViewModel? vm = FindChatViewModel(peerChat.Id);
+            if (vm is not null && SelectedChat?.Model.Id != peerChat.Id) SelectedChat = vm;
+        }
         CallStatus = "Incoming voice call";
         IsIncomingCall = true;
         IsActiveCall = false;
@@ -5349,6 +5584,16 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
                 SoundService.StopRingtone();
                 _callConnectedAt ??= DateTime.UtcNow;
                 _callDurationTimer.Start();
+                _callPingSamples.Clear();
+                CallPingText = "—";
+                CallJitterText = "—";
+                CallLostText = "—";
+                CallCodecText = "—";
+                CallPingGraph = null;
+                _callLocalCert = null;
+                _callRemoteCert = null;
+                CallSafetyNumber = string.Empty;
+                IsCallE2EE = false;
                 break;
             case global::Wisp.Services.CallStatus.Idle:
             case global::Wisp.Services.CallStatus.Ended:
@@ -5364,6 +5609,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
                 IsLocalSpeaking = false;
                 IsRemoteSpeaking = false;
                 IsCallOverlayVisible = false;
+                IsCallInfoPopoutOpen = false;
+                IsCallInfoOpen = false;
                 IsShareSettingsVisible = false;
                 IsVolumePanelVisible = false;
                 CallPeerAvatar = null;
@@ -5385,6 +5632,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
                 }
                 break;
         }
+        // Current мог появиться/исчезнуть без изменения флагов состояния — панель надо пересчитать всегда.
+        OnPropertyChanged(nameof(IsCallPanelVisible));
         UpdateSelfPreview();
         UpdateCallButtonState();
     }
@@ -5433,6 +5682,30 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         string jitter = stats.JitterMs is double j ? j.ToString("F1", CultureInfo.InvariantCulture) + " ms" : "—";
         string lost = stats.PacketsLost is int lostPackets ? lostPackets.ToString(CultureInfo.InvariantCulture) : "—";
         CallStats = $"RTT {rtt} · Jitter {jitter} · Lost {lost}";
+        // Данные для панели звонка (кнопка "i"): пинг, джиттер, потери, кодек, график.
+        if (stats.RttMs is int ping)
+        {
+            CallPingText = ping + " ms";
+            _callPingSamples.Add(ping);
+            while (_callPingSamples.Count > CallPingSampleLimit) _callPingSamples.RemoveAt(0);
+        }
+        CallJitterText = stats.JitterMs is double jitterMs ? jitterMs.ToString("F1", CultureInfo.InvariantCulture) + " ms" : "—";
+        CallLostText = lost;
+        CallCodecText = string.IsNullOrWhiteSpace(stats.Codec) ? "—" : stats.Codec;
+        if (IsCallInfoOpen || IsCallInfoPopoutOpen) BuildCallPingGraph();
+
+        // Реальный safety number звонка: пара DTLS-сертификатов обеих сторон.
+        if (!string.IsNullOrWhiteSpace(stats.LocalCertFingerprint)) _callLocalCert = stats.LocalCertFingerprint;
+        if (!string.IsNullOrWhiteSpace(stats.RemoteCertFingerprint)) _callRemoteCert = stats.RemoteCertFingerprint;
+        if (_callLocalCert is not null && _callRemoteCert is not null)
+        {
+            string? safety = ComputeCallSafetyNumber(_callLocalCert, _callRemoteCert);
+            if (safety is not null && safety != CallSafetyNumber)
+            {
+                CallSafetyNumber = safety;
+                IsCallE2EE = true;
+            }
+        }
     }
 
     private void OnCallScreenShareStateChanged(bool active, string? source)
@@ -5508,6 +5781,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
             else _ = LoadCallAvatarAsync(chat.Id, avatar);
             CallStatus = "Calling…";
             await _calls.StartOutgoingAsync(chat.Id, chat.PeerUserId, chat.Title);
+            // Current уже присвоен: пересчитываем видимость панели звонка.
+            OnPropertyChanged(nameof(IsCallPanelVisible));
             UpdateCallButtonState();
         }
         catch (Exception ex)

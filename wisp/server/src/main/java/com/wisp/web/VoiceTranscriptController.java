@@ -34,17 +34,20 @@ public class VoiceTranscriptController {
     private final VoiceTranscriptRepository transcripts;
     private final VoiceTranscriptionService engine;
     private final RealtimeEvents realtime;
+    private final com.wisp.web.filter.IgnisCloudParts ignisParts;
 
     public VoiceTranscriptController(MessageRepository messages,
                                      ChatRepository chats,
                                      VoiceTranscriptRepository transcripts,
                                      VoiceTranscriptionService engine,
-                                     RealtimeEvents realtime) {
+                                     RealtimeEvents realtime,
+                                     com.wisp.web.filter.IgnisCloudParts ignisParts) {
         this.messages = messages;
         this.chats = chats;
         this.transcripts = transcripts;
         this.engine = engine;
         this.realtime = realtime;
+        this.ignisParts = ignisParts;
     }
 
 
@@ -75,7 +78,7 @@ public class VoiceTranscriptController {
             return Map.of("text", "", "confidence", 0.0, "source", "none", "engine", false);
         }
 
-        byte[] wav = audio.getBytes();
+        byte[] wav = ignisParts.read(request, audio);
         if (wav.length == 0) {
             throw new ValidationException(Map.of("audio", "Пустое аудио"));
         }

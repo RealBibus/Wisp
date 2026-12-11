@@ -24,9 +24,11 @@ public sealed class ApiClient : IDisposable
     private string? _accessToken;
     private string? _refreshToken;
     private DateTimeOffset? _expiresAt;
-    // Ignis Cloud: ключ и sid активной WS-сессии (устанавливаются на noise.ready)
-    private byte[]? _cloudKey;
-    private string? _cloudSid;
+    // Ignis Cloud: ключ и sid активной WS-сессии (устанавливаются на noise.ready).
+    // Хранятся парой в одной неизменяемой ссылке: ключ и sid всегда согласованы,
+    // даже при параллельных Set/Clear из разных WS-соединений.
+    private sealed record CloudContext(byte[] Key, string Sid);
+    private CloudContext? _cloud;
 
     public string BaseUrl { get; private set; }
     public string? RefreshToken => _refreshToken;
@@ -34,15 +36,22 @@ public sealed class ApiClient : IDisposable
     /// <summary>Включает шифрование REST (Ignis Cloud) для этой сессии Noise-канала.</summary>
     public void SetCloudContext(byte[] restKey, string sessionId)
     {
-        _cloudKey = (byte[])restKey.Clone();
-        _cloudSid = sessionId;
+        Volatile.Write(ref _cloud, new CloudContext((byte[])restKey.Clone(), sessionId));
+        WireCrypto.Set(restKey, sessionId);
     }
 
-    public void ClearCloudContext()
+    /// <summary>Сбрасывает контекст; с привязкой к sid, чтобы чужое отключение не стёрло активный канал.</summary>
+    public void ClearCloudContext(string? sessionId = null)
     {
-        _cloudKey = null;
-        _cloudSid = null;
+        CloudContext? current = Volatile.Read(ref _cloud);
+        if (sessionId is null || current is null || current.Sid == sessionId)
+        {
+            Volatile.Write(ref _cloud, null);
+        }
+        WireCrypto.Clear(sessionId);
     }
+
+    private CloudContext? Cloud => Volatile.Read(ref _cloud);
 
 
     public async Task<string> GetAccessTokenAsync(CancellationToken ct = default)
@@ -233,8 +242,9 @@ public sealed class ApiClient : IDisposable
     public async Task<UserProfile> UploadAvatarAsync(string filePath, CancellationToken ct = default)
     {
         byte[] bytes = await File.ReadAllBytesAsync(filePath, ct);
+        byte[]? sealedBytes = SealPartOrNull("api/v1/users/me/avatar", bytes);
         using var form = new MultipartFormDataContent();
-        var file = new ByteArrayContent(bytes);
+        var file = new ByteArrayContent(sealedBytes ?? bytes);
         file.Headers.ContentType = new MediaTypeHeaderValue(MediaTypeFor(filePath));
         form.Add(file, "avatar", Path.GetFileName(filePath));
 
@@ -253,8 +263,9 @@ public sealed class ApiClient : IDisposable
     public async Task<UserProfile> UploadBannerAsync(string filePath, CancellationToken ct = default)
     {
         byte[] bytes = await File.ReadAllBytesAsync(filePath, ct);
+        byte[]? sealedBytes = SealPartOrNull("api/v1/users/me/banner", bytes);
         using var form = new MultipartFormDataContent();
-        var file = new ByteArrayContent(bytes);
+        var file = new ByteArrayContent(sealedBytes ?? bytes);
         file.Headers.ContentType = new MediaTypeHeaderValue(MediaTypeFor(filePath));
         form.Add(file, "banner", Path.GetFileName(filePath));
 
@@ -426,8 +437,10 @@ public sealed class ApiClient : IDisposable
     public async Task<ChatMessage> SendVoiceAsync(
         string chatId, byte[] audioBytes, string fileName, string contentType, int durationSec, string? replyToId = null, CancellationToken ct = default)
     {
+        string voicePath = "api/v1/chats/" + Uri.EscapeDataString(chatId) + "/messages/voice";
+        byte[]? sealedAudio = SealPartOrNull(voicePath, audioBytes);
         using var form = new MultipartFormDataContent();
-        var file = new ByteArrayContent(audioBytes);
+        var file = new ByteArrayContent(sealedAudio ?? audioBytes);
 
 
         string mime = string.IsNullOrWhiteSpace(contentType) ? "audio/webm" : contentType;
@@ -441,7 +454,7 @@ public sealed class ApiClient : IDisposable
 
         return await SendAuthenticatedAsync<ChatMessage>(
             HttpMethod.Post,
-            "api/v1/chats/" + Uri.EscapeDataString(chatId) + "/messages/voice",
+            voicePath,
             form, ct);
     }
 
@@ -489,14 +502,14 @@ public sealed class ApiClient : IDisposable
 
     public async Task<VoiceTranscriptResult> RecognizeVoiceAsync(string messageId, byte[] wav, CancellationToken ct = default)
     {
+        string path = "api/v1/messages/" + Uri.EscapeDataString(messageId) + "/transcript/recognize";
+        byte[]? sealedWav = SealPartOrNull(path, wav);
         using var form = new MultipartFormDataContent();
-        var file = new ByteArrayContent(wav);
+        var file = new ByteArrayContent(sealedWav ?? wav);
         file.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("audio/wav");
         form.Add(file, "audio", "voice.wav");
         var doc = await SendAuthenticatedAsync<System.Text.Json.JsonElement>(
-            HttpMethod.Post,
-            "api/v1/messages/" + Uri.EscapeDataString(messageId) + "/transcript/recognize",
-            form, ct);
+            HttpMethod.Post, path, form, ct);
         return FromTranscriptJson(doc);
     }
 
@@ -629,8 +642,17 @@ public sealed class ApiClient : IDisposable
     {
         if (data is null) throw new ArgumentNullException(nameof(data));
 
+        string uploadPath = "api/v1/chats/" + Uri.EscapeDataString(chatId) + "/messages/media";
+        // Читаем блоб целиком и шифруем часть (лимит размера уже проверен вызывающим кодом).
+        using var plainBuffer = new MemoryStream();
+        await data.CopyToAsync(plainBuffer, ct);
+        byte[]? sealedBytes = SealPartOrNull(uploadPath, plainBuffer.ToArray());
+        Stream uploadStream = sealedBytes is not null
+            ? new MemoryStream(sealedBytes, writable: false)
+            : plainBuffer;
+
         using var form = new MultipartFormDataContent();
-        var progressStream = new ProgressReportingStream(data, progress);
+        var progressStream = new ProgressReportingStream(uploadStream, progress);
         using var file = new StreamContent(progressStream);
         string requestedMime = string.IsNullOrWhiteSpace(mime) ? "application/octet-stream" : mime;
         file.Headers.ContentType = MediaTypeHeaderValue.TryParse(requestedMime, out MediaTypeHeaderValue? parsed)
@@ -640,19 +662,29 @@ public sealed class ApiClient : IDisposable
         form.Add(new StringContent(string.IsNullOrWhiteSpace(kind) ? "file" : kind), "kind");
 
         await EnsureFreshTokenAsync(ct);
-        using var request = new HttpRequestMessage(HttpMethod.Post,
-            "api/v1/chats/" + Uri.EscapeDataString(chatId) + "/messages/media") { Content = form };
+        ApiClient.CloudContext? cloud = Cloud;
+        using var request = new HttpRequestMessage(HttpMethod.Post, uploadPath) { Content = form };
         if (_accessToken is not null)
         {
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _accessToken);
         }
+        // Ignis Cloud: части зашифрованы SealPartOrNull — серверу нужны заголовки сессии,
+        // а ответ (JSON) приходит в ign2-конверте и требует расшифровки.
+        if (cloud is not null)
+        {
+            request.Headers.TryAddWithoutValidation("X-Ignis-Cloud", "v1");
+            request.Headers.TryAddWithoutValidation("X-Ignis-Session", cloud.Sid);
+        }
         using HttpResponseMessage response = await SendAsync(request, ct);
-        await EnsureSuccessAsync(response, ct);
+        string responseText = await response.Content.ReadAsStringAsync(ct);
+        if (cloud is not null && responseText.StartsWith(IgnisCloudMarker, StringComparison.Ordinal))
+        {
+            responseText = OpenCloudText(cloud.Key, responseText, HttpMethod.Post, uploadPath);
+        }
+        EnsureSuccessAsync(response.StatusCode, responseText);
         progress?.Report(100);
 
-
-
-        ChatMessage? created = await response.Content.ReadFromJsonAsync<ChatMessage>(JsonOptions, ct);
+        ChatMessage? created = JsonSerializer.Deserialize<ChatMessage>(responseText, JsonOptions);
         return created ?? throw new ApiException("EMPTY_RESPONSE", "The server returned no message.");
     }
 
@@ -751,28 +783,32 @@ public sealed class ApiClient : IDisposable
         HttpMethod method, string path, HttpContent? content, CancellationToken ct)
     {
         await EnsureFreshTokenAsync(ct);
-        bool cloud = _cloudKey is not null && IsCloudableContent(content);
+        ApiClient.CloudContext? cloud = Cloud;
+        // Multipart: тело не конвертируем (части уже зашифрованы SealPart),
+        // но заголовки сессии ставим — сервер шифрует JSON-ответ.
+        bool multipart = content is MultipartFormDataContent;
+        bool cloudActive = cloud is not null && (IsCloudableContent(content) || multipart);
         using var request = new HttpRequestMessage(method, path) { Content = content };
         if (_accessToken is not null)
         {
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _accessToken);
         }
-        if (cloud && content is not null)
+        if (cloudActive && content is not null && !multipart)
         {
             string plain = await content.ReadAsStringAsync(ct);
             request.Content = new StringContent(
-                SealCloudText(plain, method, path), System.Text.Encoding.UTF8, "application/json");
+                SealCloudText(cloud!.Key, plain, method, path), System.Text.Encoding.UTF8, "application/json");
         }
-        if (cloud)
+        if (cloudActive)
         {
             request.Headers.TryAddWithoutValidation("X-Ignis-Cloud", "v1");
-            request.Headers.TryAddWithoutValidation("X-Ignis-Session", _cloudSid);
+            request.Headers.TryAddWithoutValidation("X-Ignis-Session", cloud!.Sid);
         }
         using HttpResponseMessage response = await SendAsync(request, ct);
         string text = await response.Content.ReadAsStringAsync(ct);
-        if (cloud && text.StartsWith(IgnisCloudMarker, StringComparison.Ordinal))
+        if (cloudActive && text.StartsWith(IgnisCloudMarker, StringComparison.Ordinal))
         {
-            text = OpenCloudText(text, method, path);
+            text = OpenCloudText(cloud!.Key, text, method, path);
         }
         EnsureSuccessAsync(response.StatusCode, text);
         T? result = JsonSerializer.Deserialize<T>(text, JsonOptions);
@@ -783,28 +819,30 @@ public sealed class ApiClient : IDisposable
         HttpMethod method, string path, HttpContent? content, CancellationToken ct)
     {
         await EnsureFreshTokenAsync(ct);
-        bool cloud = _cloudKey is not null && IsCloudableContent(content);
+        ApiClient.CloudContext? cloud = Cloud;
+        bool multipart = content is MultipartFormDataContent;
+        bool cloudActive = cloud is not null && (IsCloudableContent(content) || multipart);
         using var request = new HttpRequestMessage(method, path) { Content = content };
         if (_accessToken is not null)
         {
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _accessToken);
         }
-        if (cloud && content is not null)
+        if (cloudActive && content is not null && !multipart)
         {
             string plain = await content.ReadAsStringAsync(ct);
             request.Content = new StringContent(
-                SealCloudText(plain, method, path), System.Text.Encoding.UTF8, "application/json");
+                SealCloudText(cloud!.Key, plain, method, path), System.Text.Encoding.UTF8, "application/json");
         }
-        if (cloud)
+        if (cloudActive)
         {
             request.Headers.TryAddWithoutValidation("X-Ignis-Cloud", "v1");
-            request.Headers.TryAddWithoutValidation("X-Ignis-Session", _cloudSid);
+            request.Headers.TryAddWithoutValidation("X-Ignis-Session", cloud!.Sid);
         }
         using HttpResponseMessage response = await SendAsync(request, ct);
         string text = await response.Content.ReadAsStringAsync(ct);
-        if (cloud && text.StartsWith(IgnisCloudMarker, StringComparison.Ordinal))
+        if (cloudActive && text.StartsWith(IgnisCloudMarker, StringComparison.Ordinal))
         {
-            text = OpenCloudText(text, method, path);
+            text = OpenCloudText(cloud!.Key, text, method, path);
         }
         EnsureSuccessAsync(response.StatusCode, text);
     }
@@ -875,44 +913,38 @@ public sealed class ApiClient : IDisposable
     /// <summary>Шифруем JSON-тела и пустые запросы; multipart-загрузки идут как есть.</summary>
     private static bool IsCloudableContent(HttpContent? content)
         => content is null || content is JsonContent;
+    private static string SealCloudText(byte[] key, string text, HttpMethod method, string path)
+        => IgnisCloudCipher.SealText(key, text, IgnisCloudCipher.RestAad(method.Method, path));
 
-    /// <summary>AAD = "&lt;METHOD&gt; &lt;path&gt;" (без query) — как uri на сервере.</summary>
-    private static byte[] CloudAad(HttpMethod method, string path)
+    /// <summary>Шифрует содержимое multipart-части; null — канал без Ignis Cloud (шлём открыто).</summary>
+    private byte[]? SealPartOrNull(string path, byte[] plain)
     {
-        string p = path.StartsWith('/') ? path : "/" + path;
-        int query = p.IndexOf('?');
-        if (query >= 0) p = p[..query];
-        return Encoding.UTF8.GetBytes(method.Method.ToUpperInvariant() + " " + p);
+        ApiClient.CloudContext? cloud = Cloud;
+        return cloud is null
+            ? null
+            : System.Text.Encoding.UTF8.GetBytes(IgnisCloudCipher.SealPart(cloud.Key, path, plain));
     }
 
-    private string SealCloudText(string text, HttpMethod method, string path)
+    private string OpenCloudText(byte[] key, string text, HttpMethod method, string path)
     {
-        byte[] nonce = new byte[24];
-        System.Security.Cryptography.RandomNumberGenerator.Fill(nonce);
-        byte[] ciphertext = XChaCha20Poly1305.Encrypt(
-            _cloudKey!, nonce, Encoding.UTF8.GetBytes(text), CloudAad(method, path));
-        byte[] frame = new byte[24 + ciphertext.Length];
-        Buffer.BlockCopy(nonce, 0, frame, 0, 24);
-        Buffer.BlockCopy(ciphertext, 0, frame, 24, ciphertext.Length);
-        return IgnisCloudMarker + Convert.ToBase64String(frame);
-    }
-
-    private string OpenCloudText(string text, HttpMethod method, string path)
-    {
-        byte[] frame = Convert.FromBase64String(text[IgnisCloudMarker.Length..].Trim());
-        if (frame.Length < 40) throw new ApiException("IGNIS_CLOUD", "Malformed encrypted response.");
-        byte[] nonce = new byte[24];
         try
         {
-            byte[] plain = XChaCha20Poly1305.Decrypt(
-                _cloudKey!, nonce, frame.AsSpan(24), CloudAad(method, path));
-            return Encoding.UTF8.GetString(plain);
+            byte[] frame = Convert.FromBase64String(text[IgnisCloudMarker.Length..].Trim());
+            return Encoding.UTF8.GetString(
+                IgnisCloudCipher.Open(key, frame, IgnisCloudCipher.RestAad(method.Method, path)));
         }
-        catch (Exception)
+        catch (Exception ex)
         {
-            throw new ApiException("IGNIS_CLOUD", "Failed to decrypt the server response.");
+            string head = text.Length > 24 ? text[..24] : text;
+            ApiClient.CloudContext? ctx = Cloud;
+            string sidInfo = ctx is null ? "no-context" : ctx.Sid[..8];
+            throw new ApiException("IGNIS_CLOUD",
+                $"Failed to decrypt the server response ({method.Method.ToUpperInvariant()} {path}, len={text.Length}, head='{head}', sid={sidInfo}, keyFp={Fingerprint(key)}, ctxKeyFp={(ctx is null ? "-" : Fingerprint(ctx.Key))}, ex={ex.Message}).");
         }
     }
+
+    internal static string Fingerprint(byte[] key)
+        => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(key))[..8];
 
     private static async Task EnsureSuccessAsync(HttpResponseMessage response, CancellationToken ct)
     {

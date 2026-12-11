@@ -239,6 +239,8 @@ public partial class MainWindow : Window
             callId => _realtime.DropPendingSignals(callId));
 
         ViewModel.Attach(_realtime, _calls);
+        // E2E сигналинга звонков: CallService получает доступ к Ignis-сессиям.
+        _calls.SetIgnis(ViewModel.Ignis);
         AppLog.Info("Main window: services attached.");
 
         _refreshTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(15) };

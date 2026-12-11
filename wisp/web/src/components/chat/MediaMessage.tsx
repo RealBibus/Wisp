@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { ApiClient } from '../../api/api';
 import type { MessageDto } from '../../types';
 import { parseMedia } from '../../utils/utils';
-import { useCachedUrl } from '../../media/mediaCache';
+import { useCachedUrl, cachedMediaUrl } from '../../media/mediaCache';
 import { FileBadge } from './FileBadge';
 import { Icon } from '../ui/Icon';
 
@@ -101,7 +101,9 @@ export function MediaMessage({ api, message, autoDownload, insetTop, onOpen }: P
       return;
     }
     let cancelled = false;
-    fetch(api.mediaUrl(media.url || ''))
+    // Ignis Cloud: через cachedMediaUrl — заголовки сессии + расшифровка ign2.
+    cachedMediaUrl(api.mediaUrl(media.url || ''))
+      .then((cached) => fetch(cached))
       .then((res) => res.text())
       .then((text) => { if (!cancelled) setTextPreview(text.slice(0, 2000)); })
       .catch(() => { if (!cancelled) setTextPreview(null); });

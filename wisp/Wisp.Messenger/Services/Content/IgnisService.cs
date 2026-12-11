@@ -43,6 +43,50 @@ public sealed class IgnisService
         public DoubleRatchet? Ratchet;
         public List<string> PendingOutgoing = new();
         public bool InsistInitiator; // победил в гонке двух одновременных хендшейков
+        public byte[]? PeerIdentityPublic; // X25519 identity peer'а — для safety number
+    }
+
+    /// <summary>
+    /// Safety number сессии с peer'ом: SHA3-256 от identity-ключей обоих участников
+    /// (отсортированы, порядок одинаков у обоих). Совпадает у обоих — канал не перехвачен.
+    /// </summary>
+    public string? GetSafetyNumber(string peerId)
+    {
+        if (string.IsNullOrEmpty(peerId) || _staticPrivate is null) return null;
+        PeerSession session = GetSession(peerId);
+        if (session.State != "active" || session.Ratchet is null || session.PeerIdentityPublic is null)
+            return null;
+        try
+        {
+            byte[] mine = X25519.PublicKeyFromPrivate(_staticPrivate);
+            byte[] theirs = (byte[])session.PeerIdentityPublic.Clone();
+            int cmp = 0;
+            for (int i = 0; i < Math.Min(mine.Length, theirs.Length) && cmp == 0; i++)
+                cmp = mine[i].CompareTo(theirs[i]);
+            if (cmp == 0) cmp = mine.Length.CompareTo(theirs.Length);
+            byte[] first = cmp <= 0 ? mine : theirs;
+            byte[] second = cmp <= 0 ? theirs : mine;
+
+            using MemoryStream ms = new();
+            ms.Write(BitConverter.GetBytes(first.Length));
+            ms.Write(first);
+            ms.Write(BitConverter.GetBytes(second.Length));
+            ms.Write(second);
+            byte[] hash = Sha3_256.Hash(ms.ToArray());
+
+            var sb = new System.Text.StringBuilder();
+            for (int i = 0; i < 6; i++)
+            {
+                if (i > 0) sb.Append(' ');
+                int group = (hash[2 * i] << 8) | hash[2 * i + 1];
+                sb.Append((group % 100000).ToString(System.Globalization.CultureInfo.InvariantCulture).PadLeft(5, '0'));
+            }
+            return sb.ToString();
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     public bool IsEnabled(ChatSummary chat)
@@ -186,6 +230,7 @@ public sealed class IgnisService
             session.Handshake = hs;
             session.State = "initiator";
             session.InsistInitiator = string.CompareOrdinal(_selfId, peerId) < 0;
+            session.PeerIdentityPublic = peerX25519;
             session.PendingOutgoing.Add(plaintext);
             SaveSessions();
             await _api!.SendMessageAsync(chat.Id, Convert.ToBase64String(Pack(StageHandshake1, m1)), null, Algorithm, "ignis", ct: ct);
@@ -298,6 +343,35 @@ public sealed class IgnisService
         return Convert.ToBase64String(envelope);
     }
 
+    // ---- E2E сигналинг звонков (любой direct-чат, где есть активная сессия с peer'ом) ----
+
+    public bool HasActiveSession(string? peerId)
+        => !string.IsNullOrEmpty(peerId) && GetSession(peerId).State == "active";
+
+    /// <summary>Шифрует произвольный текст (сигналинг звонка) ratchet-сессией с peer'ом; null — сессии нет.</summary>
+    public string? EncryptForPeer(string peerId, string plaintext)
+    {
+        PeerSession session = GetSession(peerId);
+        if (session.State != "active" || session.Ratchet is null) return null;
+        byte[] envelope = session.Ratchet.Encrypt(Encoding.UTF8.GetBytes(plaintext));
+        SaveSessions();
+        return Convert.ToBase64String(envelope);
+    }
+
+    /// <summary>Расшифровывает ratchet-конверт от peer'а; null — нет сессии или повреждено.</summary>
+    public string? DecryptForPeer(string peerId, string envelopeBase64)
+    {
+        PeerSession session = GetSession(peerId);
+        if (session.State != "active" || session.Ratchet is null) return null;
+        byte[] raw;
+        try { raw = Convert.FromBase64String(envelopeBase64); }
+        catch { return null; }
+        byte[] plain;
+        try { plain = session.Ratchet.Decrypt(raw); }
+        catch { return null; }
+        return Encoding.UTF8.GetString(plain);
+    }
+
     private static ChatMessage Incompatible(ChatMessage message)
         => message with { Text = "\u0001IGNIS-UNREADABLE" };
 
@@ -328,6 +402,7 @@ public sealed class IgnisService
                     session.Handshake = hs;
                     session.State = "responder";
                     session.InsistInitiator = string.CompareOrdinal(_selfId, peerId) < 0;
+                    try { session.PeerIdentityPublic = hs.RemoteStaticKey; } catch { }
                     SaveSessions();
                     await _api!.SendMessageAsync(chatId, Convert.ToBase64String(Pack(StageHandshake2, m2)), null, Algorithm, "ignis", ct: default);
                     break;

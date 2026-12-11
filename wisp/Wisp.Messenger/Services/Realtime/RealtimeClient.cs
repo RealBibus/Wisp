@@ -284,8 +284,10 @@ public sealed class RealtimeClient : IDisposable
             {
                 if (ReferenceEquals(_socket, socket)) _socket = null;
                 socket?.Dispose();
-                // REST-ключ Ignis Cloud привязан к WS-сессии — сбрасываем
-                _api.ClearCloudContext();
+                // REST-ключ Ignis Cloud привязан к WS-сессии — сбрасываем только свой контекст
+                string? sid = Volatile.Read(ref _cloudSid);
+                _cloudSid = null;
+                _api.ClearCloudContext(sid);
             }
 
             if (token.IsCancellationRequested) break;
@@ -439,6 +441,8 @@ public sealed class RealtimeClient : IDisposable
     }
 
     /// <summary>Ignis Cloud: привязывает REST-ключ Noise-канала к sid WS-сессии.</summary>
+    private string? _cloudSid;
+
     private void TrySetCloudContext(string json, NoiseClientTransport noise)
     {
         try
@@ -448,8 +452,10 @@ public sealed class RealtimeClient : IDisposable
                 && sidEl.GetString() is { Length: > 0 } sid
                 && noise.RestKey is { } restKey)
             {
+                _cloudSid = sid;
                 _api.SetCloudContext(restKey, sid);
-                DebugLog("ignis cloud: rest encryption enabled, sid=" + sid[..8]);
+                DebugLog("ignis cloud: rest encryption enabled, sid=" + sid[..8]
+                         + " keyFp=" + Wisp.Services.ApiClient.Fingerprint(restKey));
             }
         }
         catch

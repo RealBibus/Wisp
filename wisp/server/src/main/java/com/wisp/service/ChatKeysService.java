@@ -131,6 +131,29 @@ public class ChatKeysService {
         return new String(plain, StandardCharsets.UTF_8);
     }
 
+    /**
+     * Шифрует бинарный блоб (медиа, голосовые) ChatKey'ом чата.
+     * AAD = "media:<chatId>", чтобы блоб нельзя было переместить между чатами.
+     */
+    public byte[] sealBytes(UUID chatId, byte[] plaintext) {
+        byte[] key = ensureChatKey(chatId);
+        byte[] sealed = XChaCha20Poly1305.seal(key, XChaCha20Poly1305.randomNonce24(),
+                mediaAad(chatId), plaintext);
+        if (sealed == null) {
+            throw new IllegalStateException("failed to seal media for chat " + chatId);
+        }
+        return sealed;
+    }
+
+    /** Расшифровывает бинарный блоб; null при отсутствии ключа или повреждённых данных. */
+    public byte[] openBytes(UUID chatId, byte[] sealed) {
+        byte[] key = findChatKey(chatId);
+        if (key == null) {
+            return null;
+        }
+        return XChaCha20Poly1305.open(key, sealed, mediaAad(chatId));
+    }
+
     private byte[] findUserKek(UUID userId) {
         List<String> rows = jdbc.queryForList(
                 "SELECT wrapped_kek FROM user_keks WHERE user_id = ?",
@@ -173,6 +196,10 @@ public class ChatKeysService {
 
     private static byte[] aad(UUID chatId) {
         return chatId.toString().getBytes(StandardCharsets.US_ASCII);
+    }
+
+    private static byte[] mediaAad(UUID chatId) {
+        return ("media:" + chatId).getBytes(StandardCharsets.US_ASCII);
     }
 
     private static byte[] kekId(UUID id, String role) {

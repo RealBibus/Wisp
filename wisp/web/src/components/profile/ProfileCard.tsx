@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { ApiClient } from '../../api/api';
 import type { UserDto } from '../../types';
+import { useCachedUrl } from '../../media/mediaCache';
 
 interface Props {
   api: ApiClient;
@@ -60,8 +61,12 @@ export function ProfileCard({ api, user, onUser, onEditProfile, onCopyId, onLogo
   })();
   const statusColor = STATUS_COLORS[myStatus] || STATUS_COLORS.online;
   const statusLabel = STATUS_LABELS[myStatus] || 'Online';
-  const bannerUrl = user.bannerUrl ? api.mediaUrl(user.bannerUrl) : '';
-  const bannerIsVideo = bannerUrl.length > 0 && isVideoUrl(bannerUrl);
+  const bannerRawUrl = user.bannerUrl ? api.mediaUrl(user.bannerUrl) : '';
+  const bannerUrl = useCachedUrl(bannerRawUrl);
+  const bannerIsVideo = bannerUrl.length > 0 && isVideoUrl(bannerRawUrl);
+  const avatarCachedUrl = useCachedUrl(user.avatarDisplayUrl || user.avatarUrl
+    ? api.mediaUrl(user.avatarDisplayUrl || user.avatarUrl!)
+    : '');
 
 
   useEffect(() => {
@@ -97,7 +102,7 @@ export function ProfileCard({ api, user, onUser, onEditProfile, onCopyId, onLogo
         <div className="wpc-avatar-row">
           <span className="wpc-avatar">
             {user.avatarDisplayUrl || user.avatarUrl
-              ? <img src={api.mediaUrl(user.avatarDisplayUrl || user.avatarUrl!)} alt="" />
+              ? <img src={avatarCachedUrl} alt="" />
               : <span className="wpc-avatar-initial">{((user.nickname || user.username || '?')[0] || '?').toUpperCase()}</span>}
             <i className="wpc-status-dot" style={{ background: statusColor }} title={statusLabel} />
           </span>

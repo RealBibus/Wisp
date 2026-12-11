@@ -31,7 +31,9 @@ public sealed record CallStatsSnapshot(
     int? PacketsLost,
     int? PacketsReceived,
     string? Codec,
-    IReadOnlyList<CallJitterPoint> History);
+    IReadOnlyList<CallJitterPoint> History,
+    string? LocalCertFingerprint = null,
+    string? RemoteCertFingerprint = null);
 
 public sealed record CallJitterPoint(long T, double Jitter, int? Rtt);
 
@@ -84,6 +86,13 @@ public sealed class CallService : IDisposable
         _sendAsync = sendAsync;
         _dropPending = dropPending ?? (_ => { });
     }
+
+    /// <summary>
+    /// Игнис E2E: сигналинг звонков (SDP/ICE) заворачивается в ratchet-сессию с peer'ом,
+    /// когда она активна. Устанавливается из MainViewModel после создания сервисов.
+    /// </summary>
+    public void SetIgnis(IgnisService? ignis) => _ignis = ignis;
+    private IgnisService? _ignis;
 
     public CallInfo? Current => _current;
     public bool IsMuted => _muted;
@@ -538,6 +547,11 @@ public sealed class CallService : IDisposable
             return;
         }
 
+        // E2E: разворачиваем ignis-конверт полезной нагрузки (SDP/ICE зашифрованы ratchet'ом).
+        JsonElement? unwrapped = await UnwrapSignalAsync(call, data);
+        if (unwrapped is null) return;
+        data = unwrapped.Value;
+
         if (kind.StartsWith("ss-", StringComparison.Ordinal))
         {
 
@@ -953,7 +967,46 @@ public sealed class CallService : IDisposable
         CallInfo? call;
         lock (_lock) call = _current;
         if (call is null) throw new InvalidOperationException("No active call.");
-        await SendAsync(new { type = "call.signal", callId = call.CallId, kind, data });
+        await SendAsync(new { type = "call.signal", callId = call.CallId, kind, data = WrapSignal(call, data) });
+    }
+
+    /// <summary>E2E: заворачивает полезную нагрузку сигнала в Ignis ratchet с peer'ом (если сессия активна).</summary>
+    private object WrapSignal(CallInfo call, object data)
+    {
+        IgnisService? ignis = _ignis;
+        if (ignis is null || !ignis.HasActiveSession(call.PeerUserId)) return data;
+        try
+        {
+            string json = JsonSerializer.Serialize(data, _jsonOptions);
+            string? envelope = ignis.EncryptForPeer(call.PeerUserId, json);
+            if (envelope is null) return data;
+            return new Dictionary<string, object?> { ["ignis"] = envelope };
+        }
+        catch
+        {
+            return data;
+        }
+    }
+
+    /// <summary>E2E: разворачивает ignis-конверт сигнала; null — конверт не расшифровался.</summary>
+    private async Task<JsonElement?> UnwrapSignalAsync(CallInfo call, JsonElement data)
+    {
+        if (data.ValueKind != JsonValueKind.Object
+            || !data.TryGetProperty("ignis", out JsonElement envelope)
+            || envelope.ValueKind != JsonValueKind.String)
+        {
+            return data;
+        }
+        IgnisService? ignis = _ignis;
+        string? plain = ignis?.DecryptForPeer(call.PeerUserId, envelope.GetString() ?? string.Empty);
+        if (plain is null)
+        {
+            CallLogger.Info("signal ignis envelope not decrypted (no session or bad envelope)");
+            return null;
+        }
+        await Task.CompletedTask;
+        using JsonDocument doc = JsonDocument.Parse(plain);
+        return doc.RootElement.Clone();
     }
 
     public Task SendSoundboardAsync(string sound)
@@ -1123,7 +1176,12 @@ public sealed class CallService : IDisposable
                     history.Add(new CallJitterPoint(t, j, hr));
                 }
             }
-            var snap = new CallStatsSnapshot(rtt, jitter, lost, recv, codec, history);
+            // DTLS-сертификаты обеих сторон звонка — реальная основа safety number.
+            string? localCert = root.TryGetProperty("localCert", out var lcEl) && lcEl.ValueKind == JsonValueKind.String
+                ? lcEl.GetString() : null;
+            string? remoteCert = root.TryGetProperty("remoteCert", out var rcEl) && rcEl.ValueKind == JsonValueKind.String
+                ? rcEl.GetString() : null;
+            var snap = new CallStatsSnapshot(rtt, jitter, lost, recv, codec, history, localCert, remoteCert);
             RunOnUi(() => StatsUpdated?.Invoke(snap));
         }
         catch (Exception ex)

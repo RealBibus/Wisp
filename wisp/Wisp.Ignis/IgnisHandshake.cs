@@ -171,7 +171,7 @@ public sealed class IgnisHandshake
     /// ck не мутируется Split(), поэтому доступен и после хендшейка.
     /// </summary>
     public byte[] ExportRestKey()
-        => Hkdf.DeriveKey(_ck, 32, System.Text.Encoding.UTF8.GetBytes("ignis-rest-v1"), []);
+        => IgnisCloudCipher.DeriveRestKey(_ck);
 
     public byte[] HandshakeHash => (byte[])_h.Clone();
 

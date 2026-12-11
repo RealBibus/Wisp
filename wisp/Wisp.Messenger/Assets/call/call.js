@@ -107,6 +107,10 @@
   let statsTimer = null;
   let lastStats = { bytesReceived: 0, timestamp: 0, packetsLost: 0, packetsReceived: 0 };
   let jitterHistory = [];
+  let transportLocalCertId = null;
+  let transportRemoteCertId = null;
+  let lastLocalCert = null;
+  let lastRemoteCert = null;
   let lastStatusText = '';
 
   function status(text) {
@@ -358,10 +362,20 @@
       let bytesSent = null;
       let codec = null;
       let timestamp = Date.now();
+      let localCert = null;
+      let remoteCert = null;
+      const certFps = {};
 
       stats.forEach(report => {
         if (report.type === 'candidate-pair' && report.state === 'succeeded' && report.nominated !== false) {
           if (typeof report.currentRoundTripTime === 'number') rttMs = report.currentRoundTripTime * 1000;
+        }
+        if (report.type === 'transport') {
+          if (report.localCertificateId) transportLocalCertId = report.localCertificateId;
+          if (report.remoteCertificateId) transportRemoteCertId = report.remoteCertificateId;
+        }
+        if (report.type === 'certificate' && report.fingerprint) {
+          certFps[report.id] = report.fingerprint;
         }
         if (report.type === 'inbound-rtp' && report.kind === 'audio' && !report.isRemote) {
           if (typeof report.jitter === 'number') jitterMs = report.jitter * 1000;
@@ -392,6 +406,12 @@
         if (jitterHistory.length > 60) jitterHistory.shift();
       }
 
+      // DTLS-сертификаты звонка: отпечатки обеих сторон — основа safety number.
+      localCert = transportLocalCertId ? (certFps[transportLocalCertId] || null) : null;
+      remoteCert = transportRemoteCertId ? (certFps[transportRemoteCertId] || null) : null;
+      if (localCert) lastLocalCert = localCert;
+      if (remoteCert) lastRemoteCert = remoteCert;
+
       if (lastStatusText === 'Reconnecting…' && pc && (pc.connectionState === 'connected' || pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed')) {
         markConnected();
       }
@@ -405,6 +425,8 @@
         bytesReceived,
         bytesSent,
         codec,
+        localCert: lastLocalCert,
+        remoteCert: lastRemoteCert,
         history: jitterHistory.slice(-30)
       };
       fire('stats', JSON.stringify(payload));
@@ -414,6 +436,10 @@
   function startStatsMonitor() {
     stopStatsMonitor();
     jitterHistory = [];
+    transportLocalCertId = null;
+    transportRemoteCertId = null;
+    lastLocalCert = null;
+    lastRemoteCert = null;
     lastStats = { bytesReceived: 0, timestamp: 0, packetsLost: 0, packetsReceived: 0 };
     statsTimer = setInterval(() => { collectStats(); }, 1000);
     collectStats();

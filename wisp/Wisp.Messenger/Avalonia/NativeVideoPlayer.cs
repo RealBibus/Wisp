@@ -220,25 +220,18 @@ public sealed class NativeVideoPlayer : IDisposable
         byte[] chromaBytes = { (byte)'R', (byte)'V', (byte)'3', (byte)'2', (byte)0 };
         Marshal.Copy(chromaBytes, 0, chroma, chromaBytes.Length);
 
-        uint targetWidth = Math.Min(width, _maxDecodeWidth);
-        if (targetWidth == 0) targetWidth = 320;
-        uint targetHeight = Math.Max(1u, height * targetWidth / Math.Max(1u, width));
+        // Размеры НЕ меняем: попытка даунскейла здесь ломала создание video-конвертера
+        // у VLC ("Failed to create video converter"), кадры не приходили и превью было
+        // чёрным. Масштабирование делает VideoSurface/Image на рендере.
+        pitches = width * 4;
+        lines = height;
 
-        width = targetWidth;
-        height = targetHeight;
-        pitches = targetWidth * 4;
-        lines = targetHeight;
-
-        _bufferWidth = targetWidth;
-        _bufferHeight = targetHeight;
+        _bufferWidth = width;
+        _bufferHeight = height;
         _bufferStride = pitches;
-        _buffer = new byte[pitches * lines];
+        _buffer = new byte[checked(pitches * lines)];
         if (_bufferPin.IsAllocated) _bufferPin.Free();
         _bufferPin = GCHandle.Alloc(_buffer, GCHandleType.Pinned);
-
-
-
-
 
         _bitmapSizeDirty = true;
         return 1;

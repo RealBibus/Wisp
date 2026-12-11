@@ -37,17 +37,20 @@ public class ChatController {
     private final DtoMapper mapper;
     private final RealtimeEvents realtime;
     private final MediaStore media;
+    private final com.wisp.web.filter.IgnisCloudParts ignisParts;
 
     public ChatController(ChatService chats,
                           MessageService messages,
                           DtoMapper mapper,
                           RealtimeEvents realtime,
-                          MediaStore media) {
+                          MediaStore media,
+                          com.wisp.web.filter.IgnisCloudParts ignisParts) {
         this.chats = chats;
         this.messages = messages;
         this.mapper = mapper;
         this.realtime = realtime;
         this.media = media;
+        this.ignisParts = ignisParts;
     }
 
     @GetMapping
@@ -185,7 +188,7 @@ public class ChatController {
             @RequestParam(value = "replyToId", required = false) String replyToId,
             HttpServletRequest request) throws java.io.IOException {
         UUID id = parseChatId(chatId);
-        String voicePath = media.saveVoice(audio);
+        String voicePath = media.saveVoice(ignisParts.wrap(request, audio), id);
         try {
             Message message = messages.sendVoice(
                     RequestContext.userId(request), id, voicePath, durationSec, replyToId);
@@ -205,7 +208,7 @@ public class ChatController {
             @RequestParam(value = "kind", required = false) String kind,
             HttpServletRequest request) throws java.io.IOException {
         UUID id = parseChatId(chatId);
-        MediaStore.StoredMedia stored = media.saveMedia(file);
+        MediaStore.StoredMedia stored = media.saveMedia(ignisParts.wrap(request, file), id);
         try {
             Message message = messages.sendMedia(RequestContext.userId(request), id, kind, stored);
             ApiDtos.MessageDto dto = mapper.message(message);

@@ -60,6 +60,34 @@ function openCloudText(key: Uint8Array, text: string, method: string, url: strin
   return cloudDecode.decode(plain);
 }
 
+/** AAD multipart-части: "part:<pathname>" — как на сервере (IgnisCloudParts). */
+function partAad(url: string): Uint8Array {
+  const pathname = new URL(url, location.origin).pathname;
+  return cloudText.encode('part:' + pathname);
+}
+
+/** Шифрует файловые части FormData в ign2-конверты; текстовые поля остаются открытыми. */
+async function sealFormParts(key: Uint8Array, url: string, form: FormData): Promise<FormData> {
+  const sealed = new FormData();
+  const aad = partAad(url);
+  for (const [name, value] of form.entries()) {
+    if (typeof value === 'object' && value instanceof Blob) {
+      const plain = new Uint8Array(await value.arrayBuffer());
+      const nonce = crypto.getRandomValues(new Uint8Array(24));
+      const ciphertext = aeadEncrypt(key, nonce, plain, aad);
+      const frame = new Uint8Array(24 + ciphertext.length);
+      frame.set(nonce, 0);
+      frame.set(ciphertext, 24);
+      const envelope = CLOUD_MARKER + cloudToB64(frame);
+      sealed.append(name, new Blob([envelope], { type: 'application/octet-stream' }),
+        (value as File).name || 'upload.bin');
+    } else {
+      sealed.append(name, value);
+    }
+  }
+  return sealed;
+}
+
 const SESSION_KEY = 'wisp.session';
 const SERVERS_KEY = 'wisp.servers';
 const SERVED_ORIGIN = /^https?:$/.test(window.location.protocol) && window.location.host
@@ -143,9 +171,10 @@ export class ApiClient {
   session: Session | null;
   onSessionChange?: (session: Session | null) => void;
   private refreshPromise: Promise<Session> | null = null;
-  // Ignis Cloud: ключ и sid активной WS-сессии (устанавливаются на noise.ready)
-  private cloudKey: Uint8Array | null = null;
-  private cloudSid: string | null = null;
+  // Ignis Cloud: ключ и sid активной WS-сессии (устанавливаются на noise.ready).
+  // Хранятся парой в одной ссылке: ключ и sid всегда согласованы,
+  // даже при гонке реконнекта (старый сокет закрывается после нового).
+  private cloud: { key: Uint8Array; sid: string } | null = null;
 
   constructor(server: string, session: Session | null = null) {
     this.server = normalizeServer(server);
@@ -166,13 +195,14 @@ export class ApiClient {
 
   /** Включает шифрование REST (Ignis Cloud) для этой сессии Noise-канала. */
   setCloudContext(restKey: Uint8Array, sid: string): void {
-    this.cloudKey = restKey;
-    this.cloudSid = sid;
+    this.cloud = { key: restKey, sid };
   }
 
-  clearCloudContext(): void {
-    this.cloudKey = null;
-    this.cloudSid = null;
+  /** Сбрасывает контекст; с привязкой к sid, чтобы чужое закрытие не стёрло активный канал. */
+  clearCloudContext(sid?: string): void {
+    if (sid === undefined || this.cloud === null || this.cloud.sid === sid) {
+      this.cloud = null;
+    }
   }
 
   setSession(session: Session | null): void {
@@ -221,9 +251,9 @@ export class ApiClient {
     if (response.status === 204) return undefined as T;
     let text = await response.text();
     if (!text) return undefined as T;
-    if (text.startsWith(CLOUD_MARKER) && this.cloudKey) {
+    if (text.startsWith(CLOUD_MARKER) && this.cloud) {
       try {
-        text = openCloudText(this.cloudKey, text, method, url);
+        text = openCloudText(this.cloud.key, text, method, url);
       } catch {
         throw new ApiError(response.status, 'IGNIS_CLOUD', 'Failed to decrypt the server response.');
       }
@@ -264,14 +294,17 @@ export class ApiClient {
     if (body && !isForm && !headers.has('Content-Type')) {
       headers.set('Content-Type', 'application/json');
     }
-    // Ignis Cloud: шифруем JSON-тела и помечаем запрос, когда Noise-канал готов
-    const cloud = this.cloudKey !== null && this.cloudSid !== null && !isForm;
+    // Ignis Cloud: шифруем JSON-тела; multipart-формы помечаем, а содержимое
+    // файловых частей шифруем по частям (сервер разворачивает IgnisCloudParts).
+    const cloud = this.cloud !== null;
     if (cloud) {
       headers.set('X-Ignis-Cloud', 'v1');
-      headers.set('X-Ignis-Session', this.cloudSid!);
+      headers.set('X-Ignis-Session', this.cloud!.sid);
       if (typeof body === 'string') {
-        body = sealCloudText(this.cloudKey!, body, init.method || 'GET', url);
+        body = sealCloudText(this.cloud!.key, body, init.method || 'GET', url);
         headers.set('Content-Type', 'application/json');
+      } else if (isForm) {
+        body = await sealFormParts(this.cloud!.key, url, body as FormData);
       }
     }
 
@@ -355,8 +388,19 @@ export class ApiClient {
   }
 
 
-  mediaUrl(value?: string | null): string {
-    if (!value) return '';
+  /** Заголовки Ignis Cloud для прямых fetch-запросов за медиа (mediaCache). */
+  cloudMediaHeaders(): Record<string, string> {
+    if (!this.cloud) return {};
+    return { 'X-Ignis-Cloud': 'v1', 'X-Ignis-Session': this.cloud.sid };
+  }
+
+  /** Расшифровывает ign2-ответ за медиа; не-конверт возвращается как есть. */
+  openCloudMedia(method: string, url: string, text: string): string {
+    if (!text.startsWith(CLOUD_MARKER) || !this.cloud) return text;
+    return openCloudText(this.cloud.key, text, method, url);
+  }
+
+  mediaUrl(value?: string | null): string {    if (!value) return '';
     let url = value.trim();
 
     if (/^(blob|data):/i.test(url)) return url;

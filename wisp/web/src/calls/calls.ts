@@ -30,6 +30,12 @@ export interface CallState {
 
 type SendFn = (payload: Record<string, unknown>) => void;
 type RtcConfigFn = () => Promise<RTCIceServer[]>;
+/** Ignis E2E: заворачивает SDP/ICE сигналинг в ratchet-сессию с peer'ом. */
+export interface CallE2E {
+  hasActiveSession(peerId: string | null | undefined): boolean;
+  encryptForPeer(peerId: string, plaintext: string): string | null;
+  decryptForPeer(peerId: string, envelope: string): string | null;
+}
 
 
 function newCallId(): string {
@@ -68,6 +74,7 @@ export function playVoicePadSound(sound: string): void {
 export class CallManager {
   private send: SendFn;
   private rtcConfig: RtcConfigFn;
+  private e2e: CallE2E | null;
   private onChange: (state: CallState) => void;
   private onLocal: (stream: MediaStream | null) => void;
   private onRemote: (stream: MediaStream | null) => void;
@@ -104,6 +111,7 @@ export class CallManager {
     onRemote: (stream: MediaStream | null) => void,
     log: (message: string) => void = () => {},
     onStats?: (stats: CallStats) => void,
+    e2e?: CallE2E,
   ) {
     this.send = send;
     this.rtcConfig = rtcConfig;
@@ -112,6 +120,7 @@ export class CallManager {
     this.onRemote = onRemote;
     this.log = log;
     this.onStats = onStats;
+    this.e2e = e2e ?? null;
   }
 
   snapshot(): CallState {
@@ -243,8 +252,42 @@ export class CallManager {
       callId: this.state.callId,
       chatId: this.state.chatId,
       kind,
-      data,
+      data: this.wrapSignalData(data),
     });
+  }
+
+  /** E2E: заворачивает полезную нагрузку сигнала в Ignis ratchet с peer'ом (если сессия активна). */
+  private wrapSignalData(data: unknown): unknown {
+    const e2e = this.e2e;
+    if (!e2e || !e2e.hasActiveSession(this.state.peerId)) return data;
+    try {
+      const envelope = e2e.encryptForPeer(this.state.peerId!, JSON.stringify(data));
+      if (envelope === null) return data;
+      return { ignis: envelope };
+    } catch {
+      return data;
+    }
+  }
+
+  /** E2E: разворачивает ignis-конверт сигнала; null — не расшифровалось. */
+  private unwrapSignalData(data: unknown): unknown {
+    if (!data || typeof data !== 'object' || !('ignis' in (data as Record<string, unknown>))) return data;
+    const envelope = (data as Record<string, unknown>).ignis;
+    const e2e = this.e2e;
+    if (typeof envelope !== 'string' || !e2e || !this.state.peerId) {
+      this.log('signal ignis envelope not decrypted (no session or bad envelope)');
+      return null;
+    }
+    try {
+      const plain = e2e.decryptForPeer(this.state.peerId, envelope);
+      if (plain === null) {
+        this.log('signal ignis envelope not decrypted (no session or bad envelope)');
+        return null;
+      }
+      return JSON.parse(plain);
+    } catch {
+      return null;
+    }
   }
 
   private async applyOffer(kind: 'offer' | 'renegotiate', data: RTCSessionDescriptionInit): Promise<void> {
@@ -461,18 +504,21 @@ export class CallManager {
       case 'call.signal': {
         if (!callId || callId !== this.state.callId) return;
         const kind = typeof event.kind === 'string' ? event.kind : '';
+        // E2E: разворачиваем ignis-конверт полезной нагрузки (SDP/ICE зашифрованы ratchet'ом).
+        const unwrapped = this.unwrapSignalData(event.data);
+        if (unwrapped === null) return;
         if (kind === 'media-state') {
-          const data = asData(event.data) as { muted?: boolean; deafened?: boolean } | null;
+          const data = asData(unwrapped) as { muted?: boolean; deafened?: boolean } | null;
           this.log(`peer media muted=${data?.muted === true} deafened=${data?.deafened === true}`);
           return;
         }
         if (kind === 'soundboard') {
-          const data = asData(event.data) as { sound?: string } | null;
+          const data = asData(unwrapped) as { sound?: string } | null;
           if (typeof data?.sound === 'string') playVoicePadSound(data.sound);
           return;
         }
         if (kind === 'screen-stop') return;
-        const data = asData(event.data);
+        const data = asData(unwrapped);
         try {
           if (kind === 'offer' || kind === 'renegotiate') {
             if (this.state.phase === 'incoming' && !this.acceptSent) {

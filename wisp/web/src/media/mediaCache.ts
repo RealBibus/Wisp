@@ -5,6 +5,17 @@
 const MEDIA_CACHE = 'wisp-media-v1';
 const blobUrls = new Map<string, string>();
 
+// Экземпляр ApiClient (заголовки и расшифровка Ignis Cloud). Регистрируется из App.
+type CloudApi = {
+  cloudMediaHeaders(): Record<string, string>;
+  openCloudMedia(method: string, url: string, text: string): string;
+};
+let cloudApi: CloudApi | null = null;
+
+export function setMediaCacheApi(client: CloudApi | null): void {
+  cloudApi = client;
+}
+
 async function openCache(): Promise<Cache | null> {
   try { return 'caches' in window ? await caches.open(MEDIA_CACHE) : null; }
   catch { return null; }
@@ -20,8 +31,19 @@ export async function cachedMediaUrl(url: string): Promise<string> {
   try {
     let response = await cache.match(url);
     if (!response) {
-      response = await fetch(url);
+      // Ignis Cloud: сессионные заголовки, чтобы сервер упаковал ответ в ign2.
+      const headers = cloudApi?.cloudMediaHeaders() || {};
+      response = await fetch(url, Object.keys(headers).length ? { headers } : undefined);
       if (!response.ok) return url;
+      // Расшифровываем до записи в кэш: на диске и в blob — уже открытые данные.
+      let body = await response.text();
+      if (body.startsWith('ign2:') && cloudApi) {
+        body = cloudApi.openCloudMedia('GET', url, body);
+        response = new Response(body, {
+          status: response.status,
+          headers: { 'Content-Type': response.headers.get('content-type') || 'application/octet-stream' },
+        });
+      }
       await cache.put(url, response.clone());
     }
     const blob = await response.blob();

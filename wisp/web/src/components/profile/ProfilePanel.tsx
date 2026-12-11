@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { ApiClient } from '../../api/api';
 import type { UserDto } from '../../types';
+import { useCachedUrl } from '../../media/mediaCache';
 
 interface Props {
   api: ApiClient;
@@ -30,11 +31,12 @@ export function ProfilePanel({ api, user, onUser, onLogout, onClose }: Props) {
   const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
 
-  const avatarUrl = user.avatarDisplayUrl || user.avatarUrl
+  const avatarUrl = useCachedUrl(user.avatarDisplayUrl || user.avatarUrl
     ? api.mediaUrl(user.avatarDisplayUrl || user.avatarUrl!)
-    : '';
-  const bannerUrl = user.bannerUrl ? api.mediaUrl(user.bannerUrl) : '';
-  const bannerIsVideo = bannerUrl.length > 0 && isVideoUrl(bannerUrl);
+    : '');
+  const bannerRawUrl = user.bannerUrl ? api.mediaUrl(user.bannerUrl) : '';
+  const bannerUrl = useCachedUrl(bannerRawUrl);
+  const bannerIsVideo = bannerUrl.length > 0 && isVideoUrl(bannerRawUrl);
 
   const save = async () => {
     setBusy(true);

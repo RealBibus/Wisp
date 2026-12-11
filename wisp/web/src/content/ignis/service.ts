@@ -183,6 +183,36 @@ export class IgnisService {
     return toBase64(envelope);
   }
 
+  // ---- E2E сигналинг звонков (по peerId, любой direct-чат) ----
+
+  hasActiveSession(peerId: string | null | undefined): boolean {
+    if (!peerId) return false;
+    const session = this.sessions.get(peerId);
+    return session?.state === 'active' && !!session.ratchet;
+  }
+
+  /** Шифрует текст (сигналинг звонка) ratchet-сессией с peer'ом; null — сессии нет. */
+  encryptForPeer(peerId: string, plaintext: string): string | null {
+    const session = this.sessions.get(peerId);
+    if (session?.state !== 'active' || !session.ratchet) return null;
+    const envelope = session.ratchet.encrypt(textEncoder.encode(plaintext));
+    this.saveState();
+    return toBase64(envelope);
+  }
+
+  /** Расшифровывает ratchet-конверт от peer'а; null — нет сессии или повреждено. */
+  decryptForPeer(peerId: string, envelopeBase64: string): string | null {
+    const session = this.sessions.get(peerId);
+    if (session?.state !== 'active' || !session.ratchet) return null;
+    let envelope: Uint8Array;
+    try { envelope = fromBase64(envelopeBase64); } catch { return null; }
+    try {
+      return textDecoder.decode(session.ratchet.decrypt(envelope));
+    } catch {
+      return null;
+    }
+  }
+
   // ---- приём ----
 
   async processIncoming(chatId: string, peerId: string | null | undefined, items: IgnisMessageLike[], allowHandshake = true): Promise<IgnisMessageLike[]> {

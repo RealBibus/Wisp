@@ -9,6 +9,7 @@ import { MediaMessage } from './MediaMessage';
 import { PollMessage } from './PollMessage';
 import { RichText } from './RichText';
 import { VoiceMessage } from './VoiceMessage';
+import { useCachedUrl } from '../../media/mediaCache';
 
 const IGNIS_VERSION = 1;
 const LEGACY_GOST_ALGORITHM = 'GOST34.12-2015/KUZNYECHIK/CTR';
@@ -112,7 +113,7 @@ export function MessageView(props: Props) {
             onClick={() => props.onOpenPeer?.()}
           >
             {message.sender?.avatarDisplayUrl || message.sender?.avatarUrl
-              ? <img src={api.mediaUrl(message.sender.avatarDisplayUrl || message.sender.avatarUrl!)} alt="" />
+              ? <MessageAvatar api={props.api} url={message.sender.avatarDisplayUrl || message.sender.avatarUrl!} />
               : (senderName[0] || '?').toUpperCase()}
           </button>
         )}
@@ -267,4 +268,10 @@ function CallLog({ message }: { message: MessageDto }) {
       <span className="call-log-copy"><b>{title}</b><small>{subtitle}</small></span>
     </div>
   );
+}
+
+/** Аватар пользователя в сообщении: через Ignis Cloud (useCachedUrl расшифровывает ign2). */
+function MessageAvatar({ api, url }: { api: ApiClient; url: string }) {
+  const cached = useCachedUrl(api.mediaUrl(url));
+  return <img src={cached} alt="" />;
 }

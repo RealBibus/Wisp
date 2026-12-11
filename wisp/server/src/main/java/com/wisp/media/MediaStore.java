@@ -34,6 +34,12 @@ public class MediaStore {
     public static final String VOICE_PREFIX = "/media/voice/";
     public static final String CHAT_MEDIA_PREFIX = "/media/media/";
 
+    /**
+     * Конверт шифрованного блоба: MAGIC + nonce24 + ct||tag (XChaCha20-Poly1305, ChatKey чата).
+     */
+    public static final byte[] SEALED_MAGIC = new byte[]{'I', 'G', 'C', '1'};
+    private static final int NONCE_LEN = 24;
+
     private static final Map<String, String> MEDIA_TYPES = mediaTypes();
 
     private final Path uploadRoot;
@@ -45,11 +51,16 @@ public class MediaStore {
     private final long maxBytes;
     private final long maxBannerBytes;
     private final LiveLimits limits;
+    private final com.wisp.service.ChatKeysService chatKeys;
+    /** Ключ шифрования аватаров/баннеров на диске: HKDF(MasterKey, "ignis-static-v1"). */
+    private final byte[] staticKey;
 
     public record StoredMedia(String path, String fileName, long sizeBytes, String mime, Path absolutePath) {
     }
 
-    public MediaStore(AppProperties properties, LiveLimits limits) throws IOException {
+    public MediaStore(AppProperties properties, LiveLimits limits,
+                      com.wisp.service.ChatKeysService chatKeys,
+                      com.wisp.crypto.MasterKeyProvider masterKeyProvider) throws IOException {
         this.uploadRoot = Paths.get(properties.uploadDir()).toAbsolutePath().normalize();
         this.avatarsDir = uploadRoot.resolve("avatars");
         this.bannersDir = uploadRoot.resolve("banners");
@@ -59,6 +70,11 @@ public class MediaStore {
         this.maxBytes = properties.maxAvatarBytes();
         this.maxBannerBytes = properties.maxBannerBytes();
         this.limits = limits;
+        this.chatKeys = chatKeys;
+        this.staticKey = com.wisp.crypto.Hkdf.hkdfSha256(
+                masterKeyProvider.masterKey(),
+                "ignis-static-v1".getBytes(java.nio.charset.StandardCharsets.US_ASCII),
+                new byte[0], 32);
         Files.createDirectories(avatarsDir);
         Files.createDirectories(bannersDir);
         Files.createDirectories(voiceDir);
@@ -66,8 +82,23 @@ public class MediaStore {
     }
 
 
-    public String resourceLocation() {
-        return uploadRoot.toUri().toString();
+    public Path chatMediaDir() {
+        return chatMediaDir;
+    }
+
+    public Path voiceDir() {
+        return voiceDir;
+    }
+
+    public Path avatarsDir() {
+        return avatarsDir;
+    }
+
+    public Path bannersDir() {
+        return bannersDir;
+    }
+
+    public String resourceLocation() {        return uploadRoot.toUri().toString();
     }
 
 
@@ -91,7 +122,7 @@ public class MediaStore {
 
         String extension = inspectImage(bytes);
         String fileName = UUID.randomUUID() + extension;
-        Files.write(avatarsDir.resolve(fileName), bytes);
+        writeStatic(avatarsDir, fileName, bytes);
         return MEDIA_PREFIX + fileName;
     }
 
@@ -108,7 +139,7 @@ public class MediaStore {
             throw unsupported();
         }
         String fileName = UUID.randomUUID() + extension;
-        Files.write(avatarsDir.resolve(fileName), bytes);
+        writeStatic(avatarsDir, fileName, bytes);
         return MEDIA_PREFIX + fileName;
     }
 
@@ -130,12 +161,12 @@ public class MediaStore {
 
         String extension = inspectBanner(bytes, file.getOriginalFilename(), file.getContentType());
         String fileName = UUID.randomUUID() + extension;
-        Files.write(bannersDir.resolve(fileName), bytes);
+        writeStatic(bannersDir, fileName, bytes);
         return BANNER_PREFIX + fileName;
     }
 
 
-    public String saveVoice(MultipartFile file) throws IOException {
+    public String saveVoice(MultipartFile file, java.util.UUID chatId) throws IOException {
         if (file == null || file.isEmpty()) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_VOICE", "Голосовое сообщение пустое");
         }
@@ -156,14 +187,12 @@ public class MediaStore {
         }
 
         String fileName = UUID.randomUUID() + ext;
-        try (java.io.InputStream in = file.getInputStream()) {
-            Files.copy(in, voiceDir.resolve(fileName), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-        }
+        writeSealed(voiceDir.resolve(fileName), file.getBytes(), chatId);
         return VOICE_PREFIX + fileName;
     }
 
 
-    public StoredMedia saveMedia(MultipartFile file) throws IOException {
+    public StoredMedia saveMedia(MultipartFile file, java.util.UUID chatId) throws IOException {
         if (file == null || file.isEmpty()) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_MEDIA", "Файл пустой");
         }
@@ -183,10 +212,7 @@ public class MediaStore {
         String fileName = UUID.randomUUID() + "." + extension;
         Path target = targetDir.resolve(fileName);
 
-
-        try (java.io.InputStream in = file.getInputStream()) {
-            Files.copy(in, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-        }
+        writeSealed(target, file.getBytes(), chatId);
         long sizeBytes = Files.size(target);
         return new StoredMedia(CHAT_MEDIA_PREFIX + folder + "/" + fileName,
                 safeFileName(originalName), sizeBytes, mime, target);
@@ -196,9 +222,113 @@ public class MediaStore {
         if (media == null) return;
         try {
             Files.deleteIfExists(media.absolutePath());
+            Files.deleteIfExists(sidecarPath(media.absolutePath()));
         } catch (IOException ignored) {
 
         }
+    }
+
+    /**
+     * Шифрует блоб ChatKey'ом чата и пишет его с sidecar-файлом, в котором
+     * хранится chatId (нужен при отдаче, чтобы выбрать ключ расшифровки).
+     */
+    private void writeSealed(Path target, byte[] plaintext, java.util.UUID chatId) throws IOException {
+        byte[] sealed = chatKeys.sealBytes(chatId, plaintext);
+        byte[] nonce = com.wisp.crypto.XChaCha20Poly1305.randomNonce24();
+        byte[] blob = new byte[SEALED_MAGIC.length + NONCE_LEN + sealed.length];
+        System.arraycopy(SEALED_MAGIC, 0, blob, 0, SEALED_MAGIC.length);
+        System.arraycopy(nonce, 0, blob, SEALED_MAGIC.length, NONCE_LEN);
+        System.arraycopy(sealed, 0, blob, SEALED_MAGIC.length + NONCE_LEN, sealed.length);
+        Files.write(target, blob);
+        Files.writeString(sidecarPath(target), chatId.toString());
+    }
+
+    /** Шифрует публичный статический блоб (аватар/баннер) ключом из MasterKey. */
+    private void writeStatic(Path dir, String fileName, byte[] plaintext) throws IOException {
+        byte[] sealed = com.wisp.crypto.XChaCha20Poly1305.seal(
+                staticKey, com.wisp.crypto.XChaCha20Poly1305.randomNonce24(),
+                ("static:" + dir.getFileName()).getBytes(java.nio.charset.StandardCharsets.US_ASCII),
+                plaintext);
+        byte[] nonce = com.wisp.crypto.XChaCha20Poly1305.randomNonce24();
+        byte[] blob = new byte[SEALED_MAGIC.length + NONCE_LEN + sealed.length];
+        System.arraycopy(SEALED_MAGIC, 0, blob, 0, SEALED_MAGIC.length);
+        System.arraycopy(nonce, 0, blob, SEALED_MAGIC.length, NONCE_LEN);
+        System.arraycopy(sealed, 0, blob, SEALED_MAGIC.length + NONCE_LEN, sealed.length);
+        Files.write(dir.resolve(fileName), blob);
+    }
+
+    /**
+     * Читает блоб и расшифровывает, если он в конверте IGC1.
+     * Старые файлы (до шифрования медиа) и повреждённые возвращаются как есть/null.
+     */
+    public byte[] readUnsealed(Path file) {
+        try {
+            byte[] blob = Files.readAllBytes(file);
+            if (!startsWith(blob, SEALED_MAGIC)) {
+                return blob;
+            }
+            if (blob.length < SEALED_MAGIC.length + NONCE_LEN + 16) {
+                return null;
+            }
+            String chatId = null;
+            Path sidecar = sidecarPath(file);
+            if (Files.exists(sidecar)) {
+                chatId = Files.readString(sidecar).strip();
+            }
+            if (chatId == null || chatId.isBlank()) {
+                return null;
+            }
+            byte[] nonce = new byte[NONCE_LEN];
+            System.arraycopy(blob, SEALED_MAGIC.length, nonce, 0, NONCE_LEN);
+            byte[] sealed = new byte[blob.length - SEALED_MAGIC.length - NONCE_LEN];
+            System.arraycopy(blob, SEALED_MAGIC.length + NONCE_LEN, sealed, 0, sealed.length);
+            return chatKeys.openBytes(java.util.UUID.fromString(chatId), sealed);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** Расшифровывает статический блоб (аватар/баннер); старые открытые файлы — как есть. */
+    public byte[] readUnsealedStatic(Path file) {
+        try {
+            byte[] blob = Files.readAllBytes(file);
+            if (!startsWith(blob, SEALED_MAGIC)) {
+                return blob;
+            }
+            if (blob.length < SEALED_MAGIC.length + NONCE_LEN + 16) {
+                return null;
+            }
+            byte[] nonce = new byte[NONCE_LEN];
+            System.arraycopy(blob, SEALED_MAGIC.length, nonce, 0, NONCE_LEN);
+            byte[] sealed = new byte[blob.length - SEALED_MAGIC.length - NONCE_LEN];
+            System.arraycopy(blob, SEALED_MAGIC.length + NONCE_LEN, sealed, 0, sealed.length);
+            String dirName = file.getParent() == null ? "" : file.getParent().getFileName().toString();
+            byte[] aad = ("static:" + dirName).getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+            // seal() возвращает nonce||ct||tag, поэтому раскрываем через open (не openWithNonce).
+            return com.wisp.crypto.XChaCha20Poly1305.open(staticKey, sealed, aad);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    public static boolean startsWith(byte[] data, byte[] prefix) {
+        if (data == null || data.length < prefix.length) return false;
+        for (int i = 0; i < prefix.length; i++) {
+            if (data[i] != prefix[i]) return false;
+        }
+        return true;
+    }
+
+    private static Path sidecarPath(Path file) {
+        return file.resolveSibling(file.getFileName().toString() + ".chat");
+    }
+
+    /** Mime по расширению имени файла (для отдачи медиа). */
+    public static String mimeForFileName(String name) {
+        String lower = name == null ? "" : name.toLowerCase(Locale.ROOT);
+        int dot = lower.lastIndexOf('.');
+        String extension = dot >= 0 ? lower.substring(dot + 1) : "";
+        return MEDIA_TYPES.getOrDefault(extension, "application/octet-stream");
     }
 
     public String url(String avatarPath, String remoteAvatarUrl) {
@@ -220,7 +350,9 @@ public class MediaStore {
     public void deleteVoice(String voicePath) {
         if (voicePath == null || !voicePath.startsWith(VOICE_PREFIX)) return;
         try {
-            Files.deleteIfExists(voiceDir.resolve(Paths.get(voicePath).getFileName().toString()));
+            Path file = voiceDir.resolve(Paths.get(voicePath).getFileName().toString());
+            Files.deleteIfExists(file);
+            Files.deleteIfExists(sidecarPath(file));
         } catch (IOException ignored) {
         }
     }
