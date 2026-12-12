@@ -8,6 +8,12 @@ Wisp is a small messenger for you and your friends. The Windows client talks to 
 
 ![Call](docs/screenshots/call.png)
 
+Call info card in the sidebar — ping stats and encryption keys:
+
+![Call info](docs/screenshots/callinfo.png)
+
+![Call keys](docs/screenshots/callkeys.png)
+
 ## Features
 
 - 1:1 audio and video calls over P2P WebRTC. The server only relays signaling.
