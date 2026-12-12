@@ -2,6 +2,12 @@
 
 Wisp is a small messenger for you and your friends. The Windows client talks to a server you run yourself. Messages are stored encrypted on that server. Sign in with GitHub or with a token issued by the server admin.
 
+## Screenshots
+
+![Chat](docs/screenshots/chat.png)
+
+![Call](docs/screenshots/call.png)
+
 ## Features
 
 - 1:1 audio and video calls over P2P WebRTC. The server only relays signaling.
