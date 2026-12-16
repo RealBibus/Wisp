@@ -120,6 +120,10 @@ public partial class MainWindow : Window
     private bool _resizingSidebar;
     private double _sidebarStartWidth;
     private double _sidebarResizeStartX;
+    private bool _voiceBarPressed;
+    private bool _draggingVoiceBar;
+    private double _voiceBarDragStartY;
+    private double _voiceBarStartOffsetY;
 
     public MainWindow(ApiClient api, UserProfile user)
     {
@@ -170,6 +174,13 @@ public partial class MainWindow : Window
         ChatScrollBarStrip.PointerPressed += SidebarSplitter_PointerPressed;
         ChatScrollBarStrip.PointerMoved += SidebarSplitter_PointerMoved;
         ChatScrollBarStrip.PointerReleased += SidebarSplitter_PointerReleased;
+
+        // Панель звонка в сайдбаре: перетаскивание вверх-вниз, отпускание без сдвига — открыть инфо
+        VoiceSidebarPanel.PointerPressed += VoiceSidebarPanel_PointerPressed;
+        VoiceSidebarPanel.PointerMoved += VoiceSidebarPanel_PointerMoved;
+        VoiceSidebarPanel.PointerReleased += VoiceSidebarPanel_PointerReleased;
+        VoiceSidebarPanel.PointerEntered += (_, _) => VoiceSidebarPanel.Background = new SolidColorBrush(Color.Parse("#2A2B31"));
+        VoiceSidebarPanel.PointerExited += (_, _) => VoiceSidebarPanel.Background = new SolidColorBrush(Color.Parse("#1E1F22"));
 
         AppLog.Info($"Main window: creating view model… (tid={Environment.CurrentManagedThreadId})");
         DataContext = new MainViewModel(this, _api, user);
@@ -1473,9 +1484,54 @@ public partial class MainWindow : Window
         RequestAnimationFrame(OnParallaxFrame);
     }
 
-    private void SidebarSplitter_PointerPressed(object? sender, PointerPressedEventArgs e)
+    // Перетаскивание панели звонка вверх-вниз по сайдбару; отпускание без сдвига — открыть инфо
+    private void VoiceSidebarPanel_PointerPressed(object? sender, PointerPressedEventArgs e)
     {
-        if (sender is not Control control) return;
+        // кнопки микрофона/сброса внутри работают как обычно
+        if (IsInsideChildButton(e.Source as AvaloniaObject)) return;
+        if (!e.GetCurrentPoint(VoiceSidebarPanel).Properties.IsLeftButtonPressed) return;
+        _voiceBarPressed = true;
+        _draggingVoiceBar = false;
+        _voiceBarDragStartY = e.GetPosition(this).Y;
+        _voiceBarStartOffsetY = ((TranslateTransform)VoiceSidebarPanel.RenderTransform!).Y;
+        e.Pointer.Capture(VoiceSidebarPanel);
+        e.Handled = true;
+    }
+
+    private void VoiceSidebarPanel_PointerMoved(object? sender, PointerEventArgs e)
+    {
+        if (!_voiceBarPressed) return;
+        if (!e.GetCurrentPoint(VoiceSidebarPanel).Properties.IsLeftButtonPressed) return;
+        double delta = e.GetPosition(this).Y - _voiceBarDragStartY;
+        if (!_draggingVoiceBar && Math.Abs(delta) < 4) return;
+        _draggingVoiceBar = true;
+        ((TranslateTransform)VoiceSidebarPanel.RenderTransform!).Y =
+            Math.Clamp(_voiceBarStartOffsetY + delta, -520, 0);
+    }
+
+    private void VoiceSidebarPanel_PointerReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (!_voiceBarPressed) return;
+        _voiceBarPressed = false;
+        e.Pointer.Capture(null);
+        if (_draggingVoiceBar) return;
+        if (DataContext is MainViewModel vm && vm.ToggleCallInfoPopoutCommand.CanExecute(null))
+            vm.ToggleCallInfoPopoutCommand.Execute(null);
+    }
+
+    private bool IsInsideChildButton(AvaloniaObject? source)
+    {
+        while (source is Visual visual)
+        {
+            if (ReferenceEquals(visual, VoiceSidebarPanel)) return false;
+            if (visual is Button) return true;
+            source = visual.GetVisualParent() as AvaloniaObject;
+        }
+        return false;
+    }
+
+    private void SidebarSplitter_PointerPressed(object? sender, PointerPressedEventArgs e)
+    {        if (sender is not Control control) return;
         if (!e.GetCurrentPoint(control).Properties.IsLeftButtonPressed) return;
         _resizingSidebar = true;
 

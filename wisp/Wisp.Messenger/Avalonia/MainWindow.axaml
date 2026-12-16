@@ -1260,9 +1260,9 @@
                         <Style Selector="Button.callTab">
                             <Setter Property="Background" Value="Transparent" />
                             <Setter Property="Foreground" Value="#949BA4" />
-                            <Setter Property="CornerRadius" Value="7" />
-                            <Setter Property="Padding" Value="0,5" />
-                            <Setter Property="FontSize" Value="11" />
+                            <Setter Property="CornerRadius" Value="5" />
+                            <Setter Property="Padding" Value="0,2.5" />
+                            <Setter Property="FontSize" Value="10" />
                             <Setter Property="BorderThickness" Value="0" />
                         </Style>
                         <Style Selector="Button.callTab.tabActive">
@@ -1276,42 +1276,45 @@
                         </Style>
                     </StackPanel.Styles>
 
-                    <Border CornerRadius="10" Background="#1E1F22" BorderBrush="#3A3C42"
-                            BorderThickness="1" Padding="9,7"
+                    <Border x:Name="CallInfoPopout" CornerRadius="8" Background="#1E1F22"
+                            BorderBrush="#3A3C42" BorderThickness="1" Padding="8,5"
                             IsVisible="{Binding IsCallInfoPopoutOpen}">
-                        <StackPanel Spacing="6">
+                        <Border.RenderTransform>
+                            <TranslateTransform Y="0" />
+                        </Border.RenderTransform>
+                        <StackPanel Spacing="4">
                             <Grid ColumnDefinitions="*,*">
-                                <Button Grid.Column="0" Classes="callTab" Margin="0,0,3,0"
+                                <Button Grid.Column="0" Classes="callTab" Margin="0,0,2,0"
                                         Classes.tabActive="{Binding !IsCallKeysTab}"
                                         Content="Пинг"
                                         Command="{Binding SetCallInfoTabCommand}" CommandParameter="ping" />
-                                <Button Grid.Column="1" Classes="callTab" Margin="3,0,0,0"
+                                <Button Grid.Column="1" Classes="callTab" Margin="2,0,0,0"
                                         Classes.tabActive="{Binding IsCallKeysTab}"
                                         Content="Ключи"
                                         Command="{Binding SetCallInfoTabCommand}" CommandParameter="keys" />
                             </Grid>
 
-                            <ScrollViewer MaxHeight="230" VerticalScrollBarVisibility="Auto">
-                            <StackPanel Spacing="7">
-                            <StackPanel Spacing="7" IsVisible="{Binding !IsCallKeysTab}">
+                            <ScrollViewer MaxHeight="200" VerticalScrollBarVisibility="Auto">
+                            <StackPanel Spacing="5">
+                            <StackPanel Spacing="5" IsVisible="{Binding !IsCallKeysTab}">
                                 <Grid ColumnDefinitions="*,*,*">
-                                    <StackPanel Grid.Column="0" Spacing="1">
-                                        <TextBlock Text="{Binding CallPingText}" FontSize="12"
+                                    <StackPanel Grid.Column="0" Spacing="0">
+                                        <TextBlock Text="{Binding CallPingText}" FontSize="11"
                                                    FontWeight="SemiBold" Foreground="#F2F3F5" />
-                                        <TextBlock Text="ping" FontSize="9" Foreground="#7F848E" />
+                                        <TextBlock Text="ping" FontSize="8" Foreground="#7F848E" />
                                     </StackPanel>
-                                    <StackPanel Grid.Column="1" Spacing="1">
-                                        <TextBlock Text="{Binding CallJitterText}" FontSize="12"
+                                    <StackPanel Grid.Column="1" Spacing="0">
+                                        <TextBlock Text="{Binding CallJitterText}" FontSize="11"
                                                    FontWeight="SemiBold" Foreground="#F2F3F5" />
-                                        <TextBlock Text="jitter" FontSize="9" Foreground="#7F848E" />
+                                        <TextBlock Text="jitter" FontSize="8" Foreground="#7F848E" />
                                     </StackPanel>
-                                    <StackPanel Grid.Column="2" Spacing="1">
-                                        <TextBlock Text="{Binding CallLostText}" FontSize="12"
+                                    <StackPanel Grid.Column="2" Spacing="0">
+                                        <TextBlock Text="{Binding CallLostText}" FontSize="11"
                                                    FontWeight="SemiBold" Foreground="#F2F3F5" />
-                                        <TextBlock Text="lost" FontSize="9" Foreground="#7F848E" />
+                                        <TextBlock Text="lost" FontSize="8" Foreground="#7F848E" />
                                     </StackPanel>
                                 </Grid>
-                                <Border Height="42" CornerRadius="6" Background="#0DFFFFFF"
+                                <Border Height="34" CornerRadius="5" Background="#0DFFFFFF"
                                         Padding="3" ClipToBounds="True">
                                     <Panel>
                                         <Path Data="{Binding CallPingGraph}" Stroke="#23A55A"
@@ -1323,19 +1326,19 @@
                                                    IsVisible="{Binding !HasCallPingGraph}" />
                                     </Panel>
                                 </Border>
-                                <StackPanel Orientation="Horizontal" Spacing="5">
-                                    <TextBlock Text="Codec:" FontSize="10" Foreground="#949BA4" />
-                                    <TextBlock Text="{Binding CallCodecText}" FontSize="10"
+                                <StackPanel Orientation="Horizontal" Spacing="4">
+                                    <TextBlock Text="Codec:" FontSize="9.5" Foreground="#949BA4" />
+                                    <TextBlock Text="{Binding CallCodecText}" FontSize="9.5"
                                                Foreground="#B5BAC1" TextTrimming="CharacterEllipsis" />
                                 </StackPanel>
                             </StackPanel>
 
-                            <StackPanel Spacing="6" IsVisible="{Binding IsCallKeysTab}">
-                                <StackPanel Orientation="Horizontal" Spacing="6">
-                                    <materialIcons:MaterialIcon Kind="ShieldKey" Width="13" Height="13"
+                            <StackPanel Spacing="5" IsVisible="{Binding IsCallKeysTab}">
+                                <StackPanel Orientation="Horizontal" Spacing="5">
+                                    <materialIcons:MaterialIcon Kind="ShieldKey" Width="12" Height="12"
                                                                 Foreground="#23A55A"
                                                                 VerticalAlignment="Center" />
-                                    <TextBlock Text="{Binding CallEncryptionStatus}" FontSize="10.5"
+                                    <TextBlock Text="{Binding CallEncryptionStatus}" FontSize="10"
                                                Foreground="#B5BAC1" TextWrapping="Wrap"
                                                VerticalAlignment="Center" />
                                 </StackPanel>
@@ -1356,37 +1359,38 @@
                         </StackPanel>
                     </Border>
 
-                    <Button x:Name="VoiceSidebarPanel" Padding="8,5"
-                            CornerRadius="8" Background="#1E1F22" BorderBrush="#3A3C42" BorderThickness="1"
-                            HorizontalContentAlignment="Stretch"
-                            Command="{Binding ToggleCallInfoPopoutCommand}"
-                            ToolTip.Tip="Call info"
+                    <Border x:Name="VoiceSidebarPanel" CornerRadius="8" Background="#1E1F22"
+                            BorderBrush="#3A3C42" BorderThickness="1" Padding="10,8"
+                            Cursor="Hand" ToolTip.Tip="Call info — drag to move"
                             IsVisible="{Binding IsCallActionBarVisible}">
+                        <Border.RenderTransform>
+                            <TranslateTransform Y="0" />
+                        </Border.RenderTransform>
                         <Grid ColumnDefinitions="*,Auto">
-                            <StackPanel VerticalAlignment="Center" Spacing="1">
-                                <TextBlock Text="{Binding CallPeerName}" FontSize="11" FontWeight="SemiBold"
+                            <StackPanel VerticalAlignment="Center" Spacing="1.5">
+                                <TextBlock Text="{Binding CallPeerName}" FontSize="11.5" FontWeight="SemiBold"
                                            Foreground="#F2F3F5" TextTrimming="CharacterEllipsis" />
-                                <TextBlock Text="Голосовой звонок" FontSize="9" Foreground="#949BA4"
+                                <TextBlock Text="Голосовой звонок" FontSize="9.5" Foreground="#949BA4"
                                            TextTrimming="CharacterEllipsis" />
                             </StackPanel>
                             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
-                                <Button Width="24" Height="24" CornerRadius="6" Background="Transparent"
+                                <Button Width="26" Height="26" CornerRadius="6" Background="Transparent"
                                         BorderThickness="0" ToolTip.Tip="Mute" Command="{Binding ToggleMuteCommand}">
                                     <Panel>
-                                        <materialIcons:MaterialIcon Kind="Microphone" Width="13" Height="13"
+                                        <materialIcons:MaterialIcon Kind="Microphone" Width="14" Height="14"
                                                                     Foreground="#DBDEE1" IsVisible="{Binding !IsMuted}" />
-                                        <materialIcons:MaterialIcon Kind="MicrophoneOff" Width="13" Height="13"
+                                        <materialIcons:MaterialIcon Kind="MicrophoneOff" Width="14" Height="14"
                                                                     Foreground="#F23F43" IsVisible="{Binding IsMuted}" />
                                     </Panel>
                                 </Button>
-                                <Button Width="24" Height="24" CornerRadius="6" Background="Transparent"
+                                <Button Width="26" Height="26" CornerRadius="6" Background="Transparent"
                                         BorderThickness="0" ToolTip.Tip="End call" Command="{Binding EndCallCommand}">
-                                    <materialIcons:MaterialIcon Kind="PhoneHangup" Width="13" Height="13"
+                                    <materialIcons:MaterialIcon Kind="PhoneHangup" Width="14" Height="14"
                                                                 Foreground="#F23F43" />
                                 </Button>
                             </StackPanel>
                         </Grid>
-                    </Button>
+                    </Border>
                 </StackPanel>
 
                 <Grid Grid.Row="2" RowDefinitions="Auto,Auto,*" Margin="0,12,0,0">
