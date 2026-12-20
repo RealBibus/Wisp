@@ -1,5 +1,9 @@
 # Wisp
 
+[![GitHub](https://img.shields.io/badge/GitHub-RealBibus%2FWisp-181717?logo=github)](https://github.com/RealBibus/Wisp)
+[![Maintained](https://img.shields.io/badge/Maintained-bug%20fixes%20%26%20critical%20patches-yellow)](https://github.com/RealBibus/Wisp)
+[![Java 21 / .NET 10](https://img.shields.io/badge/Java%2021%20%2F%20.NET%2010-f89820)](https://github.com/RealBibus/Wisp)
+
 Wisp is a small messenger for you and your friends. The Windows client talks to a server you run yourself. Messages are stored encrypted on that server. Sign in with GitHub or with a token issued by the server admin.
 
 ## Screenshots
@@ -123,3 +127,7 @@ cd ..
 dotnet build wisp/Wisp.Messenger/Wisp.Messenger.csproj
 powershell -ExecutionPolicy Bypass -File wisp\installer\build-installer.ps1
 ```
+
+---
+
+Maintained - bug fixes and critical patches only.
