@@ -47,7 +47,7 @@ wisp/
   Wisp.Messenger/    cross-platform Avalonia client (.NET 10)
   installer/           Inno Setup installer and release scripts
 docs/API.md            API reference
-LICENSE                MIT license
+LICENSE                RealBibus Source-Available License 1.0
 ```
 
 ## Quick start
@@ -127,6 +127,12 @@ cd ..
 dotnet build wisp/Wisp.Messenger/Wisp.Messenger.csproj
 powershell -ExecutionPolicy Bypass -File wisp\installer\build-installer.ps1
 ```
+
+---
+
+## License
+
+Licensed under the [RealBibus Source-Available License 1.0](LICENSE). Non-commercial use requires attribution to RealBibus. Commercial use requires prior written agreement and a revenue share of 2–5%.
 
 ---
 
