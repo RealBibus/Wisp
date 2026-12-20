@@ -14,6 +14,15 @@ public record Session(
         Instant createdAt,
         Instant revokedAt,
         String userAgent,
-        String ip
+        String ip,
+        String device,
+        String platform,
+        String city,
+        Instant lastSeenAt
 ) {
+    public Session(UUID id, UUID userId, String tokenHash, Instant expiresAt,
+                   Instant createdAt, Instant revokedAt, String userAgent, String ip) {
+        this(id, userId, tokenHash, expiresAt, createdAt, revokedAt, userAgent, ip,
+                "", "", null, createdAt);
+    }
 }

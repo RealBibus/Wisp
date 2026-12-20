@@ -1,0 +1,2 @@
+ALTER TABLE user_bots ADD COLUMN greeting TEXT NOT NULL DEFAULT '';
+ALTER TABLE user_bots ADD COLUMN capabilities TEXT NOT NULL DEFAULT 'echo';

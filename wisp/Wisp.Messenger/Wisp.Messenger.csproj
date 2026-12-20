@@ -13,12 +13,12 @@
     <AssemblyName>Wisp</AssemblyName>
     <RootNamespace>Wisp</RootNamespace>
     <Product>Wisp</Product>
-    <Version>1.2.0</Version>
-    <FileVersion>1.2.0.0</FileVersion>
-    <AssemblyVersion>1.2.0.0</AssemblyVersion>
+    <Version>1.2.1-beta.1</Version>
+    <FileVersion>1.2.1.0</FileVersion>
+    <AssemblyVersion>1.2.1.0</AssemblyVersion>
     <Company>Wisp</Company>
     <Authors>Wisp</Authors>
-    <Description>Wisp - a local messenger for you and your friends, with login via GitHub or a server token!</Description>
+    <Description>Wisp 1.2 Beta - a local messenger for you and your friends, with login via GitHub or a server token!</Description>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\app-icon.ico</ApplicationIcon>
   </PropertyGroup>
@@ -75,6 +75,9 @@
     <Content Include="Assets\media\**\*">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
+    <Content Include="Assets\wallgen\**\*">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
     <Content Include="emojiP\**\*">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
@@ -91,6 +94,7 @@
     <AvaloniaResource Include="Assets\hero\**\*" />
     <AvaloniaResource Include="Assets\app-icon.ico" />
     <AvaloniaResource Include="Assets\wisp-logo.png" />
+    <AvaloniaResource Include="Assets\CHANGELOG.md" />
   </ItemGroup>
 
   <!-- Bundled FFmpeg shared libraries (LGPL, from FFmpeg-Builds n8.0.1 win64

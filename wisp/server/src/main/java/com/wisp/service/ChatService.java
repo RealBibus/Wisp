@@ -8,6 +8,8 @@ import com.wisp.error.ValidationException;
 import com.wisp.realtime.RealtimeEvents;
 import com.wisp.repository.ChatRepository;
 import com.wisp.repository.UserRepository;
+import com.wisp.service.builtin.BuiltinBotService;
+import com.wisp.util.TextUtils;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -34,17 +36,20 @@ public class ChatService {
     private final UserRepository users;
     private final MessageService messages;
     private final PresenceService presence;
+    private final BuiltinBotService builtinBots;
     private final RealtimeEvents realtime;
 
     public ChatService(ChatRepository chats,
                        UserRepository users,
                        MessageService messages,
                        PresenceService presence,
+                       BuiltinBotService builtinBots,
                        @org.springframework.context.annotation.Lazy RealtimeEvents realtime) {
         this.chats = chats;
         this.users = users;
         this.messages = messages;
         this.presence = presence;
+        this.builtinBots = builtinBots;
         this.realtime = realtime;
     }
 
@@ -91,12 +96,14 @@ public class ChatService {
         String kind = secret ? KIND_SECRET : KIND_DIRECT;
         Chat existing = chats.findDirectBetween(userId, peer.id(), kind).orElse(null);
         if (existing != null) {
+            builtinBots.maybeGreetOnLaunch(userId, existing);
             return enrich(existing, userId);
         }
 
         UUID chatId = UUID.randomUUID();
         chats.createDirect(chatId, kind, userId, peer.id(), Instant.now());
         Chat created = chats.findForUser(chatId, userId).orElseThrow(ApiException::notFound);
+        builtinBots.maybeGreetOnLaunch(userId, created);
         return enrich(created, userId);
     }
 
@@ -195,6 +202,16 @@ public class ChatService {
         if ("file".equals(message.kind())) {
             return "File";
         }
+        if ("bot".equals(message.kind())) {
+            // Bot payloads are JSON: preview the decoded text, never the raw payload.
+            return BotMessagePayloadCodec.tryDecode(message.text())
+                    .map(p -> previewText(BotMessagePayloadCodec.botText(p)))
+                    .orElse(BotMessagePayloadCodec.GENERIC_BOT_TEXT);
+        }
+        if ("bot_callback".equals(message.kind())) {
+            return previewText(BotMessagePayloadCodec.callbackLabel(
+                    BotMessagePayloadCodec.decodeCallback(message.text())));
+        }
         return previewText(message.text());
     }
 
@@ -231,10 +248,7 @@ public class ChatService {
             return null;
         }
         String flat = text.replace('\n', ' ').replace('\r', ' ').trim();
-        if (flat.length() <= PREVIEW_MAX) {
-            return flat;
-        }
-        return flat.substring(0, PREVIEW_MAX - 1) + "…";
+        return TextUtils.truncate(flat, PREVIEW_MAX);
     }
 
     public record EnrichedChat(

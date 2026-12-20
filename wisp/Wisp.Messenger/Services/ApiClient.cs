@@ -1,4 +1,5 @@
 using System.IO;
+using System.Globalization;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
@@ -92,7 +93,18 @@ public sealed class ApiClient : IDisposable
 
             Timeout = TimeSpan.FromMinutes(10)
         };
-        _http.DefaultRequestHeaders.UserAgent.ParseAdd("Wisp-Client/1.0");
+        Version version = UpdateService.CurrentVersion;
+        string versionText = version.Build >= 0 ? version.ToString(3) : version.ToString(2);
+        string platform = OperatingSystem.IsWindows() ? "windows"
+            : OperatingSystem.IsMacOS() ? "macos"
+            : OperatingSystem.IsLinux() ? "linux" : "unknown";
+        string osName = OperatingSystem.IsWindows() ? "Windows"
+            : OperatingSystem.IsMacOS() ? "macOS"
+            : OperatingSystem.IsLinux() ? "Linux" : "Unknown";
+        _http.DefaultRequestHeaders.UserAgent.ParseAdd($"Wisp-Client/{versionText} ({osName})");
+        _http.DefaultRequestHeaders.TryAddWithoutValidation("X-Platform", platform);
+        _http.DefaultRequestHeaders.TryAddWithoutValidation("X-Device", "desktop");
+        _http.DefaultRequestHeaders.TryAddWithoutValidation("X-Client-API", $"wisp-desktop/{versionText}");
     }
 
 
@@ -236,6 +248,84 @@ public sealed class ApiClient : IDisposable
 
         UserEnvelope envelope = await SendAuthenticatedAsync<UserEnvelope>(
             HttpMethod.Patch, "api/v1/users/me", JsonContent.Create(body, options: JsonOptions), ct);
+        return envelope.User;
+    }
+
+    public async Task<IReadOnlyList<SessionItem>> GetSessionsAsync(CancellationToken ct = default)
+    {
+        SessionListResponse response = await SendAuthenticatedAsync<SessionListResponse>(
+            HttpMethod.Get, "api/v1/sessions", null, ct);
+        return response.Items ?? Array.Empty<SessionItem>();
+    }
+
+    public Task RevokeSessionAsync(string id, CancellationToken ct = default)
+        => SendAuthenticatedEmptyAsync(
+            HttpMethod.Delete, "api/v1/sessions/" + Uri.EscapeDataString(id), null, ct);
+
+    public Task RevokeOtherSessionsAsync(CancellationToken ct = default)
+        => SendAuthenticatedEmptyAsync(HttpMethod.Delete, "api/v1/sessions/others", null, ct);
+
+    public async Task<IReadOnlyList<BotItem>> GetBotsAsync(CancellationToken ct = default)
+    {
+        BotListResponse response = await SendAuthenticatedAsync<BotListResponse>(
+            HttpMethod.Get, "api/v1/bots", null, ct);
+        return response.Items ?? Array.Empty<BotItem>();
+    }
+
+    public async Task<BotCreatedResponse> CreateBotAsync(
+        string? name, string? description, CancellationToken ct = default,
+        string? greeting = null, string? capabilities = null)
+    {
+        var body = new Dictionary<string, object?>();
+        if (!string.IsNullOrWhiteSpace(name)) body["name"] = name;
+        if (!string.IsNullOrWhiteSpace(description)) body["description"] = description;
+        if (greeting is not null) body["greeting"] = greeting;
+        if (capabilities is not null) body["capabilities"] = capabilities;
+        return await SendAuthenticatedAsync<BotCreatedResponse>(
+            HttpMethod.Post, "api/v1/bots", JsonContent.Create(body, options: JsonOptions), ct);
+    }
+
+    public async Task<BotItem> UpdateBotAsync(
+        string id, string? name, string? description, string? greeting, string? capabilities,
+        CancellationToken ct = default)
+    {
+        var body = new Dictionary<string, object?>();
+        if (name is not null) body["name"] = name;
+        if (description is not null) body["description"] = description;
+        if (greeting is not null) body["greeting"] = greeting;
+        if (capabilities is not null) body["capabilities"] = capabilities;
+        return await SendAuthenticatedAsync<BotItem>(
+            HttpMethod.Patch, "api/v1/bots/" + Uri.EscapeDataString(id),
+            JsonContent.Create(body, options: JsonOptions), ct);
+    }
+
+    public Task DeleteBotAsync(string id, CancellationToken ct = default)
+        => SendAuthenticatedEmptyAsync(
+            HttpMethod.Delete, "api/v1/bots/" + Uri.EscapeDataString(id), null, ct);
+
+    public Task<ChatMessage> SendBotMessageAsync(
+        string botId, string apiKey, string userId, string text,
+        IReadOnlyList<BotButton> buttons, CancellationToken ct = default)
+        => SendBotAsync<ChatMessage>(botId, apiKey, "send", new {
+            userId, text, buttons
+        }, ct);
+
+    public Task<ChatMessage> SendBotCallbackAsync(
+        string botUserId, string messageId, string callbackData, CancellationToken ct = default)
+        => SendAuthenticatedAsync<ChatMessage>(HttpMethod.Post,
+            "api/v1/bots/callback/" + Uri.EscapeDataString(botUserId),
+            JsonContent.Create(new { messageId, callbackData }, options: JsonOptions), ct);
+
+    public async Task<UserProfile> UpdateProfileSettingsAsync(
+        DateOnly? birthDate, bool? showBirthDate, CancellationToken ct = default)
+    {
+        var body = new Dictionary<string, object?>();
+        body["birthDate"] = birthDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        if (showBirthDate is { } show)
+            body["showBirthDate"] = show;
+
+        UserEnvelope envelope = await SendAuthenticatedAsync<UserEnvelope>(
+            HttpMethod.Patch, "api/v1/profile", JsonContent.Create(body), ct);
         return envelope.User;
     }
 
@@ -763,6 +853,19 @@ public sealed class ApiClient : IDisposable
             return;
         }
         await RefreshAsync(ct);
+    }
+
+    private async Task<T> SendBotAsync<T>(string botId, string apiKey, string action,
+        object body, CancellationToken ct)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post,
+            "api/v1/bot-api/" + Uri.EscapeDataString(botId) + "/" + action);
+        request.Headers.TryAddWithoutValidation("X-Bot-Api-Key", apiKey);
+        request.Content = JsonContent.Create(body, options: JsonOptions);
+        using HttpResponseMessage response = await SendAsync(request, ct);
+        await EnsureSuccessAsync(response, ct);
+        T? result = await response.Content.ReadFromJsonAsync<T>(JsonOptions, ct);
+        return result ?? throw new ApiException("EMPTY_RESPONSE", "The server returned an empty response.");
     }
 
     private async Task<T> SendPublicAsync<T>(

@@ -37,7 +37,8 @@ public record AppProperties(
         int maxVoiceSeconds,
         int maxCallMinutes,
         long maxFileBytes,
-        int logLines
+        int logLines,
+        String telegramBotUsername
 ) {
 
 
@@ -52,7 +53,41 @@ public record AppProperties(
                 publicBaseUrl, maxAvatarBytes, 25L * 1024 * 1024, authRateLimit, availabilityRateLimit,
                 corsOrigins, autoMigrate, allowDeleteOthersMessages, adminSecret, messageKey, githubClientId,
                 githubClientSecret, githubCallbackUrl, githubScope, "",
-                "", 4000, 300, 0, 524288000L, 400);
+                "", 4000, 300, 0, 524288000L, 400, "");
+    }
+
+    /** Compatibility with clients created before maxBannerBytes was added. */
+    public AppProperties(String databasePath, String jwtSecret, String jwtIssuer,
+                         Duration accessTokenTtl, Duration refreshTokenTtl, String uploadDir,
+                         String publicBaseUrl, long maxAvatarBytes, int authRateLimit,
+                         int availabilityRateLimit, List<String> corsOrigins, boolean autoMigrate,
+                         Boolean allowDeleteOthersMessages, String adminSecret, String messageKey,
+                         String githubClientId, String githubClientSecret, String githubCallbackUrl,
+                         String githubScope, String telegramBotToken, String telegramProxy,
+                         int maxTextLength, int maxVoiceSeconds, int maxCallMinutes,
+                         long maxFileBytes, int logLines) {
+        this(databasePath, jwtSecret, jwtIssuer, accessTokenTtl, refreshTokenTtl, uploadDir,
+                publicBaseUrl, maxAvatarBytes, 25L * 1024 * 1024, authRateLimit, availabilityRateLimit,
+                corsOrigins, autoMigrate, allowDeleteOthersMessages, adminSecret, messageKey,
+                githubClientId, githubClientSecret, githubCallbackUrl, githubScope, telegramBotToken,
+                telegramProxy, maxTextLength, maxVoiceSeconds, maxCallMinutes, maxFileBytes, logLines, "");
+    }
+
+    public AppProperties(String databasePath, String jwtSecret, String jwtIssuer,
+                         Duration accessTokenTtl, Duration refreshTokenTtl, String uploadDir,
+                         String publicBaseUrl, long maxAvatarBytes, long maxBannerBytes,
+                         int authRateLimit, int availabilityRateLimit, List<String> corsOrigins,
+                         boolean autoMigrate, Boolean allowDeleteOthersMessages, String adminSecret,
+                         String messageKey, String githubClientId, String githubClientSecret,
+                         String githubCallbackUrl, String githubScope, String telegramBotToken,
+                         String telegramProxy, int maxTextLength, int maxVoiceSeconds,
+                         int maxCallMinutes, long maxFileBytes, int logLines) {
+        this(databasePath, jwtSecret, jwtIssuer, accessTokenTtl, refreshTokenTtl, uploadDir,
+                publicBaseUrl, maxAvatarBytes, maxBannerBytes, authRateLimit, availabilityRateLimit,
+                corsOrigins, autoMigrate, allowDeleteOthersMessages, adminSecret, messageKey,
+                githubClientId, githubClientSecret, githubCallbackUrl, githubScope, telegramBotToken,
+                telegramProxy, maxTextLength, maxVoiceSeconds, maxCallMinutes, maxFileBytes, logLines,
+                "");
     }
 
     @ConstructorBinding
@@ -128,6 +163,7 @@ public record AppProperties(
             githubScope = "read:user";
         }
         telegramBotToken = telegramBotToken == null ? "" : telegramBotToken.trim();
+        telegramBotUsername = telegramBotUsername == null ? "" : telegramBotUsername.trim();
         telegramProxy = telegramProxy == null ? "" : telegramProxy.trim();
     }
 

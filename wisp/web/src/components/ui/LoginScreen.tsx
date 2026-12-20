@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ApiClient, ApiError, DEFAULT_SERVER } from '../../api/api';
 import type { Session } from '../../types';
+import { TelegramLogin } from './TelegramLogin';
 
 interface Props {
   api: ApiClient;
@@ -106,6 +107,8 @@ export function LoginScreen({ api, servers: _servers, onServersChange: _onServer
               </svg>
               <span>Continue with GitHub</span>
             </button>
+
+            <TelegramLogin api={api} onLoggedIn={finish} onError={setError} />
 
             <div className="login-divider"><span>or use a server token</span></div>
 

@@ -19,6 +19,11 @@ export interface ChatDto {
   pinned?: boolean;
   muted?: boolean;
   mutedUntil?: string | null;
+  peerBirthDate?: string | null;
+  peerShowBirthDate?: boolean;
+  peerBio?: string | null;
+  isBot?: boolean;
+  systemBot?: boolean;
 }
 
 export interface MessageSender {
@@ -33,6 +38,13 @@ export interface ReplyToDto {
   id: string;
   text?: string;
   senderNickname?: string;
+}
+
+export interface BotButtonDto {
+  text: string;
+  callbackData?: string | null;
+  url?: string | null;
+  style?: 'primary' | 'secondary' | 'danger' | string | null;
 }
 
 export interface MessageDto {
@@ -51,6 +63,8 @@ export interface MessageDto {
   pending?: boolean;
   forwardedFromSenderNickname?: string | null;
   forwardedFromText?: string | null;
+  buttons?: BotButtonDto[];
+  callbackData?: string | null;
 
   transcript?: { text: string; source: string } | null;
 }

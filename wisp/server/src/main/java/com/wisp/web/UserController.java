@@ -33,12 +33,15 @@ public class UserController {
     private final UserService users;
     private final DtoMapper mapper;
     private final com.wisp.web.filter.IgnisCloudParts ignisParts;
+    private final com.wisp.service.ServiceToggleService serviceToggles;
 
     public UserController(UserService users, DtoMapper mapper,
-                          com.wisp.web.filter.IgnisCloudParts ignisParts) {
+                          com.wisp.web.filter.IgnisCloudParts ignisParts,
+                          com.wisp.service.ServiceToggleService serviceToggles) {
         this.users = users;
         this.mapper = mapper;
         this.ignisParts = ignisParts;
+        this.serviceToggles = serviceToggles;
     }
 
     @GetMapping("/me")
@@ -54,9 +57,11 @@ public class UserController {
     @PatchMapping("/me")
     public ApiDtos.UserEnvelope updateMe(@RequestBody ApiDtos.UpdateProfileRequest body,
                                          HttpServletRequest request) {
+        serviceToggles.require(com.wisp.service.ServiceToggleService.EDIT_PROFILE);
         User user = users.updateProfile(
                 RequestContext.userId(request),
-                new UserService.UpdateProfileInput(body.nickname(), body.username(), body.bio())
+                new UserService.UpdateProfileInput(body.nickname(), body.username(), body.bio(),
+                        body.birthDateSet(), body.birthDate(), body.showBirthDateSet(), body.showBirthDate())
         );
         return new ApiDtos.UserEnvelope(mapper.user(user));
     }
@@ -90,12 +95,14 @@ public class UserController {
     @PostMapping(value = "/me/avatar", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ApiDtos.UserEnvelope uploadAvatar(@RequestPart("avatar") MultipartFile avatar,
                                              HttpServletRequest request) throws java.io.IOException {
+        serviceToggles.require(com.wisp.service.ServiceToggleService.EDIT_PROFILE);
         User user = users.setAvatar(RequestContext.userId(request), ignisParts.wrap(request, avatar));
         return new ApiDtos.UserEnvelope(mapper.user(user));
     }
 
     @DeleteMapping("/me/avatar")
     public ApiDtos.UserEnvelope deleteAvatar(HttpServletRequest request) {
+        serviceToggles.require(com.wisp.service.ServiceToggleService.EDIT_PROFILE);
         User user = users.deleteAvatar(RequestContext.userId(request));
         return new ApiDtos.UserEnvelope(mapper.user(user));
     }
@@ -103,12 +110,14 @@ public class UserController {
     @PostMapping(value = "/me/banner", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ApiDtos.UserEnvelope uploadBanner(@RequestPart("banner") MultipartFile banner,
                                              HttpServletRequest request) throws java.io.IOException {
+        serviceToggles.require(com.wisp.service.ServiceToggleService.EDIT_PROFILE);
         User user = users.setBanner(RequestContext.userId(request), ignisParts.wrap(request, banner));
         return new ApiDtos.UserEnvelope(mapper.user(user));
     }
 
     @DeleteMapping("/me/banner")
     public ApiDtos.UserEnvelope deleteBanner(HttpServletRequest request) {
+        serviceToggles.require(com.wisp.service.ServiceToggleService.EDIT_PROFILE);
         User user = users.deleteBanner(RequestContext.userId(request));
         return new ApiDtos.UserEnvelope(mapper.user(user));
     }

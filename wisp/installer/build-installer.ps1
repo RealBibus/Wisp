@@ -1,28 +1,16 @@
 <#
 .SYNOPSIS
-Publishes Wisp Messenger and compiles the branded native Inno Setup installer.
+Publishes Wisp, builds OTA ZIP bundles and the custom Windows installer.
 
 .DESCRIPTION
-1. Runs dotnet publish for the cross-platform Avalonia Wisp.Messenger (self-contained).
-2. Compiles installer/Wisp.iss with ISCC.exe into installer\output:
-   Wisp-Setup-v{version}-win-x64.exe
-
-The result is a native Windows installer with custom branded wizard images,
-per-user install, desktop/Start menu shortcuts and a normal uninstall entry.
-The published files are LZMA2-compressed by Inno Setup instead of being
-embedded twice (zip inside a self-contained .NET host).
-
-Prerequisites:
-- .NET SDK 10 (net10.0 target)
-- Inno Setup 6: https://jrsoftware.org/isdl.php (Windows installer only;
-  use -SkipInstaller for macOS/Linux RIDs)
+1. Publishes the Avalonia client (self-contained by default).
+2. Adds GoPing compatibility files to the win-x64 payload.
+3. Creates Wisp-win-x64.zip and GoPing-win-x64.zip with SHA-256 files.
+4. Builds Wisp-Setup-v{version}-win-x64.exe with the ZIP embedded; no Inno Setup.
 
 Usage:
   powershell -ExecutionPolicy Bypass -File .\installer\build-installer.ps1
-  powershell -ExecutionPolicy Bypass -File .\installer\build-installer.ps1 -Configuration Debug
-  powershell -ExecutionPolicy Bypass -File .\installer\build-installer.ps1 -SkipInstaller  # publish only
-  powershell -ExecutionPolicy Bypass -File .\installer\build-installer.ps1 -Runtime osx-arm64 -SkipInstaller
-  powershell -ExecutionPolicy Bypass -File .\installer\build-installer.ps1 -Runtime linux-x64 -SkipInstaller
+  powershell -ExecutionPolicy Bypass -File .\installer\build-installer.ps1 -SkipInstaller
 #>
 
 [CmdletBinding()]
@@ -38,37 +26,26 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $repoRoot = Resolve-Path (Join-Path $scriptDir '..')
 $project = Join-Path $repoRoot 'Wisp.Messenger\Wisp.Messenger.csproj'
-$issFile = Join-Path $scriptDir 'Wisp.iss'
 $publishDir = Join-Path $scriptDir "publish\$Runtime"
 $outputDir = Join-Path $scriptDir 'output'
 
-if (-not (Test-Path $project)) {
-    throw "Project not found: $project"
-}
+if (-not (Test-Path $project)) { throw "Project not found: $project" }
 
 [xml]$csprojXml = Get-Content $project
 $version = $csprojXml.Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1
-if (-not $version) { $version = '1.0.3' }
+if (-not $version) { $version = '1.2.1-beta.1' }
 
-Write-Host "==> Publishing Wisp Messenger v$version" -ForegroundColor Cyan
-Write-Host "    Project: $project"
-Write-Host "    Config:  $Configuration"
-Write-Host "    Runtime: $Runtime"
-Write-Host "    Self-contained: $SelfContained"
-Write-Host "    Output:  $publishDir"
+Write-Host "==> Publishing Wisp $version" -ForegroundColor Cyan
+Write-Host "    Config: $Configuration | Runtime: $Runtime | Self-contained: $SelfContained"
 
-if (Test-Path $publishDir) {
-    Remove-Item -Recurse -Force $publishDir
-}
+if (Test-Path $publishDir) { Remove-Item -Recurse -Force $publishDir }
 New-Item -ItemType Directory -Force -Path $publishDir | Out-Null
 New-Item -ItemType Directory -Force -Path $outputDir | Out-Null
 
 $sc = if ($SelfContained) { 'true' } else { 'false' }
-
 dotnet publish $project `
     -c $Configuration `
     -r $Runtime `
@@ -77,60 +54,42 @@ dotnet publish $project `
     /p:PublishSingleFile=false `
     /p:IncludeNativeLibrariesForSelfExtract=false
 
-if ($LASTEXITCODE -ne 0) {
-    throw "dotnet publish failed with exit code $LASTEXITCODE"
+if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE" }
+if ($SkipInstaller) { Write-Host "==> Publish only (-SkipInstaller)." -ForegroundColor Yellow; exit 0 }
+if ($Runtime -ne 'win-x64') { Write-Host "==> Custom installer is only built for win-x64."; exit 0 }
+
+# The old GoPing updater looks for GoPing.exe and restarts that file.
+# These compatibility copies let it apply the Wisp payload and hand off to Wisp.exe.
+foreach ($name in @('Wisp.exe', 'Wisp.dll', 'Wisp.deps.json', 'Wisp.runtimeconfig.json')) {
+    $source = Join-Path $publishDir $name
+    if (-not (Test-Path $source)) { throw "Publish output is missing $name" }
+    $targetName = $name -replace '^Wisp', 'GoPing'
+    Copy-Item -Force $source (Join-Path $publishDir $targetName)
 }
 
-$publishMb = [math]::Round(((Get-ChildItem $publishDir -Recurse -File | Measure-Object Length -Sum).Sum / 1MB), 1)
-Write-Host "==> App publish complete: $publishDir ($publishMb MB)" -ForegroundColor Green
-
-if ($SkipInstaller) {
-    Write-Host "==> Skipping installer build (-SkipInstaller)." -ForegroundColor Yellow
-    exit 0
+$zipPath = Join-Path $outputDir "Wisp-$Runtime.zip"
+$goPingZipPath = Join-Path $outputDir 'GoPing-win-x64.zip'
+foreach ($path in @($zipPath, $goPingZipPath, "$zipPath.sha256", "$goPingZipPath.sha256")) {
+    if (Test-Path $path) { Remove-Item -Force $path }
 }
 
-if (-not (Test-Path $issFile)) {
-    throw "Inno Setup script not found: $issFile"
+Write-Host "==> Packing OTA payload..." -ForegroundColor Cyan
+Compress-Archive -Path (Join-Path $publishDir '*') -DestinationPath $zipPath -CompressionLevel Optimal
+Copy-Item -Force $zipPath $goPingZipPath
+
+foreach ($path in @($zipPath, $goPingZipPath)) {
+    $name = Split-Path -Leaf $path
+    $hash = (Get-FileHash $path -Algorithm SHA256).Hash.ToLowerInvariant()
+    Set-Content -Path "$path.sha256" -Value "$hash  $name" -Encoding ascii
+    $sizeMb = [math]::Round((Get-Item $path).Length / 1MB, 1)
+    Write-Host "    $path ($sizeMb MB)" -ForegroundColor Green
+    Write-Host "    sha256: $hash" -ForegroundColor Green
 }
 
-# Inno Setup is installed per-user by winget on this machine; check common
-# locations before giving up.
-$isccCandidates = @(
-    (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe'),
-    'C:\Program Files (x86)\Inno Setup 6\ISCC.exe',
-    'C:\Program Files\Inno Setup 6\ISCC.exe'
-)
-$iscc = $isccCandidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
-if (-not $iscc) {
-    $found = Get-Command ISCC.exe -ErrorAction SilentlyContinue
-    if ($found) { $iscc = $found.Source }
-}
-if (-not $iscc) {
-    throw "Inno Setup 6 compiler (ISCC.exe) not found. Install it from https://jrsoftware.org/isdl.php"
-}
+& (Join-Path $scriptDir 'build-custom-installer.ps1') `
+    -Version $version `
+    -Runtime $Runtime `
+    -ZipPath $zipPath `
+    -OutputDir $outputDir
 
-$finalName = "Wisp-Setup-v$version-$Runtime.exe"
-$finalPath = Join-Path $outputDir $finalName
-if (Test-Path $finalPath) {
-    Remove-Item -Force $finalPath
-}
-
-Write-Host "==> Compiling branded installer with Inno Setup 6" -ForegroundColor Cyan
-Write-Host "    Compiler: $iscc"
-Write-Host "    Script:   $issFile"
-& $iscc "/dAppVersion=$version" $issFile
-
-if ($LASTEXITCODE -ne 0) {
-    throw "ISCC.exe failed with exit code $LASTEXITCODE"
-}
-
-if (-not (Test-Path $finalPath)) {
-    throw "Installer was not produced: $finalPath"
-}
-
-$sizeMb = [math]::Round((Get-Item $finalPath).Length / 1MB, 1)
-Write-Host ""
-Write-Host "==> Installer ready:" -ForegroundColor Green
-Write-Host "    $finalPath ($sizeMb MB)"
-Write-Host "    Native Inno Setup wizard with custom Wisp branding."
-Write-Host "    Per-user install, no admin rights required."
+Write-Host "==> Release artifacts are ready in $outputDir" -ForegroundColor Green

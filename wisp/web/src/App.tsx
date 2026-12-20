@@ -20,6 +20,7 @@ import { ScrambleText } from './components/ui/ScrambleText';
 import { Glyph, MdiIcon } from './components/ui/Icon';
 import { PollComposer } from './components/chat/PollComposer';
 import { SettingsPanel } from './components/ui/SettingsPanel';
+import { ServicesPanel } from './components/ui/ServicesPanel';
 import { LoginScreen } from './components/ui/LoginScreen';
 import { MediaPreview } from './components/chat/MediaPreview';
 import { MessageView } from './components/chat/MessageView';
@@ -141,6 +142,7 @@ export default function App() {
   const [showAdmin, setShowAdmin] = useState(false);
   const [showProfile, setShowProfile] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [showServices, setShowServices] = useState(false);
   const [showPeer, setShowPeer] = useState(false);
   const [peerMounted, setPeerMounted] = useState(false);
   const [showConsole, setShowConsole] = useState(false);
@@ -328,6 +330,7 @@ export default function App() {
       if (showProfileCard) { setShowProfileCard(false); return; }
       if (chatMenu) { setChatMenu(null); return; }
       if (showAdmin) { setShowAdmin(false); return; }
+      if (showServices) { setShowServices(false); return; }
       if (showSettings) { setShowSettings(false); return; }
       if (showProfile) { setShowProfile(false); return; }
       if (showPeer) { setShowPeer(false); return; }
@@ -343,7 +346,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [permission, preview, forwarding, chatMenu, showProfileCard, showAdmin, showSettings, showProfile, showPeer, showConsole, showConnectionFailure]);
+  }, [permission, preview, forwarding, chatMenu, showProfileCard, showAdmin, showServices, showSettings, showProfile, showPeer, showConsole, showConnectionFailure]);
 
   const upsertMessage = (message: MessageDto) => {
     setMessages((previous) => {
@@ -691,6 +694,7 @@ export default function App() {
       socket.onopen = () => {
         attempts = 0;
         setSocketState('online');
+        void loadChats();
         setShowConnectionFailure(false);
         appendConsole(`Realtime: connected (attempt ${attempts + 1})`);
         // Noise-канал клиент↔сервер: XX-хендшейк после подключения
@@ -1114,6 +1118,10 @@ export default function App() {
 
   const startChatCall = async (chat: ChatDto) => {
     setChatMenu(null);
+    if (chat.isBot) {
+      setStatus('Bots cannot receive calls.');
+      return;
+    }
     if (!chat.peerUserId) return;
     const allowed = await requestPermission(
       'Microphone access',
@@ -1165,6 +1173,15 @@ export default function App() {
 
 
 
+  const autoBotOpened = useRef(false);
+  useEffect(() => {
+    if (!session || autoBotOpened.current) return;
+    const username = new URLSearchParams(window.location.search).get('bot');
+    if (!username) return;
+    autoBotOpened.current = true;
+    void createChat(username);
+  }, [session]);
+
   const typingSendAt = useRef(0);
   const typingStopTimer = useRef<number | null>(null);
   const notifyTyping = (stopped = false) => {
@@ -1202,6 +1219,10 @@ export default function App() {
   };
 
   const startCall = async (withVideo: boolean) => {
+    if (activeChat?.isBot) {
+      setStatus('Bots cannot receive calls.');
+      return;
+    }
     if (!activeChat?.peerUserId) {
       setStatus('Calls are only available in direct chats.');
       return;
@@ -1372,15 +1393,19 @@ export default function App() {
             </span>
           </div>
           <div className="wpf-title-actions">
+            <button className="wpf-title-button wpf-title-services" title="Services"
+                    onClick={() => { setShowServices(true); setShowProfile(false); setShowSettings(false); setShowProfileCard(false); setShowPeer(false); }}>
+              <Glyph code={'\uE7C1'} size={14} /><span>Services</span>
+            </button>
             <button className="wpf-title-button" title="Settings"
-                    onClick={() => { setShowSettings(true); setShowProfile(false); setShowProfileCard(false); if (showPeer) setShowPeer(false); }}>
+                    onClick={() => { setShowSettings(true); setShowServices(false); setShowProfile(false); setShowProfileCard(false); if (showPeer) setShowPeer(false); }}>
               <Glyph code={"\uE713"} size={14} />
             </button>
             <button className="wpf-title-button wpf-title-console" title="Console" onClick={() => setShowConsole((value) => !value)}>
               <Glyph code={"\uE9D9"} size={14} />
             </button>
             <button className={`wpf-title-avatar ${showProfileCard ? 'open' : ''}`} title="My profile"
-                    onClick={() => { setShowProfileCard((value) => !value); setShowProfile(false); setShowSettings(false); setShowPeer(false); }}>
+                    onClick={() => { setShowProfileCard((value) => !value); setShowProfile(false); setShowSettings(false); setShowServices(false); setShowPeer(false); }}>
               {avatarNode(session.user.avatarDisplayUrl, session.user.avatarUrl, session.user.nickname || session.user.username || '')}
               {(() => {
                 const status = session.user.status || 'online';
@@ -1409,7 +1434,9 @@ export default function App() {
         <div className="desktop-body">
           <div className={`wpf-main-grid ${showPeer ? 'peer-open' : ''}`}>
             <div className="wpf-chat-panel">
-              {showProfile ? (
+              {showServices ? (
+                <ServicesPanel api={api} onClose={() => setShowServices(false)} />
+              ) : showProfile ? (
                 <ProfilePanel
                   api={api}
                   user={session.user}
@@ -1423,6 +1450,7 @@ export default function App() {
                   limits={limits}
                   adminSecret={adminSecret}
                   onLimits={setLimits}
+                  onOpenAdmin={() => { setShowAdmin(true); setShowSettings(false); }}
                   autoDownload={autoDownload}
                   onAutoDownload={changeAutoDownload}
                   chatBg={chatBg}
@@ -1480,19 +1508,40 @@ export default function App() {
                             <button key={user.id} onClick={() => void createChat(user.username)}>
                               <span className="global-avatar">{avatarNode(user.avatarDisplayUrl, user.avatarUrl, user.nickname || user.username)}</span>
                               <span className="global-copy">
-                                <span><i>@</i><b>{user.username}</b></span>
+                                <span><i>@</i><b>{user.username}</b>
+                                  {user.isBot && <span className="wpf-bot-badge">Bot</span>}
+                                </span>
                                 <small>{user.nickname}</small>
+                                {user.isBot && <small className="global-bot-hint">Bot — tap to start a chat</small>}
+                                {user.showBirthDate && user.birthDate && (
+                                  <small className="global-birthdate">
+                                    🎂 {new Date(user.birthDate + 'T00:00:00').toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })}
+                                  </small>
+                                )}
                               </span>
-                              <span
-                                className="global-secret"
-                                title="Start secret chat (end-to-end encrypted)"
-                                onClick={(event) => {
-                                  event.stopPropagation();
-                                  void createChat(user.username, true);
-                                }}
-                              >
-                                <Glyph code="\uE72E" size={13} />
-                              </span>
+                              {user.isBot ? (
+                                <span
+                                  className="global-bot-start"
+                                  title="Start chat with bot"
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    void createChat(user.username);
+                                  }}
+                                >
+                                  Start
+                                </span>
+                              ) : (
+                                <span
+                                  className="global-secret"
+                                  title="Start secret chat (end-to-end encrypted)"
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    void createChat(user.username, true);
+                                  }}
+                                >
+                                  <Glyph code="\uE72E" size={13} />
+                                </span>
+                              )}
                             </button>
                           ))}
                         </div>
@@ -1539,6 +1588,7 @@ export default function App() {
                                       <Glyph code="\uE72E" size={11} className="secret-lock" />
                                     )}
                                     {chat.title || chat.username || 'Chat'}
+                                    {chat.isBot && <span className="wpf-bot-badge">Bot</span>}
                                   </b>
                                   {typing[chat.peerUserId || ''] ? <small className="typing"><TypingIndicator /></small> : (
                                     <small className={(chat.unreadCount || 0) > 0 && previewKind ? 'preview-unread' : undefined}>
@@ -1639,7 +1689,7 @@ export default function App() {
                         <header className="wpf-thread-header">
                           <button
                             className="wpf-thread-avatar-button"
-                            title="View profile"
+                            aria-label="View profile"
                             onClick={() => setShowPeer(true)}
                           >
                             <span className="wpf-thread-avatar">
@@ -1661,7 +1711,7 @@ export default function App() {
                               {status && ` · ${status}`}
                             </div>
                           </div>
-                          {activeChat.peerUserId && (
+                          {activeChat.peerUserId && !activeChat.isBot && activeChat.kind !== 'favorites' && (
                             <button className="wpf-title-button wpf-call-button" title="Voice call" onClick={() => startCall(false)}>
                               <Glyph code="\uE717" size={17} />
                             </button>
@@ -1903,6 +1953,12 @@ export default function App() {
                   </span>
                   <div className="wpf-peer-nickname">{peerName}</div>
                   <div className="wpf-peer-username">@{activeChat.username || 'user'}</div>
+                  {activeChat.isBot && <div className="wpf-peer-bot-badge">BOT</div>}
+                  {activeChat.kind !== 'favorites' && activeChat.peerShowBirthDate && activeChat.peerBirthDate && (
+                    <div className="wpf-peer-birthdate">
+                      🎂 {new Date(activeChat.peerBirthDate + 'T00:00:00').toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })}
+                    </div>
+                  )}
                   {activeChat.kind !== 'favorites' && (() => {
                     const peerId = activeChat.peerUserId || '';
                     const live = presence[peerId];
@@ -1920,9 +1976,11 @@ export default function App() {
                   <div className="wpf-peer-bio">
                     {activeChat.kind === 'favorites'
                       ? 'This is your Favorites. Save messages, links and photos here so you can find them later. Only you can see this chat.'
-                      : 'No bio yet.'}
+                      : activeChat.peerBio || (activeChat.isBot ? 'Wisp bot' : 'No bio yet.')}
                   </div>
-                  {activeChat.kind !== 'favorites' && activeChat.peerUserId && (
+                  {activeChat.isBot ? (
+                    <div className="wpf-peer-bot-note">Bots cannot receive calls.</div>
+                  ) : activeChat.kind !== 'favorites' && activeChat.peerUserId && (
                     <button className="wpf-primary wpf-peer-call" onClick={() => void startChatCall(activeChat)}>
                       <Glyph code={"\uE717"} size={14} /> Call
                     </button>
@@ -2152,7 +2210,7 @@ export default function App() {
                   </div>
                 </div>
                 <div className="wpf-ctx-sep" />
-                {chat.kind !== 'favorites' && (
+                {chat.kind !== 'favorites' && !chat.isBot && (
                   <button className="wpf-ctx-item" onClick={() => void startChatCall(chat)}>
                     <Glyph code={''} size={15} />
                     Start call

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { CSSProperties } from 'react';
 import type { ApiClient } from '../../api/api';
-import type { ChatDto, MessageDto, PollDto } from '../../types';
+import type { BotButtonDto, ChatDto, MessageDto, PollDto } from '../../types';
 import { formatClock, formatDuration, parseCallLog } from '../../utils/utils';
 import { Glyph } from '../ui/Icon';
 import { LinkPreview } from './LinkPreview';
@@ -12,12 +12,11 @@ import { VoiceMessage } from './VoiceMessage';
 import { useCachedUrl } from '../../media/mediaCache';
 
 const IGNIS_VERSION = 1;
-const LEGACY_GOST_ALGORITHM = 'GOST34.12-2015/KUZNYECHIK/CTR';
 const placeholderStyle: CSSProperties = { opacity: 0.55, fontStyle: 'italic' };
 
 /**
- * Плейсхолдеры совместимости версий Ignis: слишком новое сообщение просит обновление,
- * легаси-GOST больше не читается, обычный текст рендерится как раньше.
+ * Плейсхолдер только для будущих версий Ignis. GOST — текущий at-rest
+ * алгоритм сервера, поэтому его сообщения рендерятся обычным текстом.
  */
 function IgnisBody({ message }: { message: MessageDto }) {
   const algorithm = message.algorithm || '';
@@ -26,9 +25,6 @@ function IgnisBody({ message }: { message: MessageDto }) {
     if (Number.isFinite(version) && version > IGNIS_VERSION) {
       return <div style={placeholderStyle}>Update Wisp to see this message.</div>;
     }
-  }
-  if (algorithm === LEGACY_GOST_ALGORITHM) {
-    return <div style={placeholderStyle}>This message can't be displayed on this newer version of Wisp.</div>;
   }
   return <RichText text={message.text || ''} />;
 }
@@ -76,6 +72,23 @@ export function MessageView(props: Props) {
   const own = message.sender?.id === meId;
   const special = ['voice', 'photo', 'video', 'file', 'poll', 'call'].includes(message.kind);
   const [menu, setMenu] = useState<{ x: number; y: number; view: MenuView } | null>(null);
+  const [callbackPending, setCallbackPending] = useState(false);
+
+  const handleBotButton = async (button: BotButtonDto) => {
+    if (button.url) {
+      window.open(button.url, '_blank', 'noopener,noreferrer');
+      return;
+    }
+    if (!button.callbackData || callbackPending) return;
+    setCallbackPending(true);
+    try {
+      await api.botCallback(message.sender.id, message.id, button.callbackData);
+    } catch {
+      // Callback failed — the server will surface errors via status if needed.
+    } finally {
+      setCallbackPending(false);
+    }
+  };
 
   useEffect(() => {
     if (!menu) return;
@@ -90,6 +103,9 @@ export function MessageView(props: Props) {
   }, [menu]);
 
   const senderName = message.sender?.nickname || message.sender?.username || '?';
+  const senderIsBot = !own && props.chats.some(
+    (chat) => chat.peerUserId === message.sender?.id && !!chat.isBot,
+  );;
   const status = message.pending ? 'Uploading…'
     : message.status === 'sending' ? 'Sending…'
       : message.status === 'read' ? 'Read'
@@ -106,16 +122,19 @@ export function MessageView(props: Props) {
     >
       <div className="wpf-message-line">
         {!own && (
-          <button
-            type="button"
-            className="message-avatar message-avatar-button"
-            title="Open profile"
-            onClick={() => props.onOpenPeer?.()}
-          >
-            {message.sender?.avatarDisplayUrl || message.sender?.avatarUrl
-              ? <MessageAvatar api={props.api} url={message.sender.avatarDisplayUrl || message.sender.avatarUrl!} />
-              : (senderName[0] || '?').toUpperCase()}
-          </button>
+          <span className="wpf-message-avatar-wrap">
+            <button
+              type="button"
+              className="message-avatar message-avatar-button"
+              title="Open profile"
+              onClick={() => props.onOpenPeer?.()}
+            >
+              {message.sender?.avatarDisplayUrl || message.sender?.avatarUrl
+                ? <MessageAvatar api={props.api} url={message.sender.avatarDisplayUrl || message.sender.avatarUrl!} />
+                : (senderName[0] || '?').toUpperCase()}
+            </button>
+            {senderIsBot && <span className="wpf-bot-badge">Bot</span>}
+          </span>
         )}
         <div className={`wpf-message-bubble ${message.pinScope ? 'pinned' : ''}`}>
         {message.forwardedFromSenderNickname && (
@@ -148,9 +167,27 @@ export function MessageView(props: Props) {
           {message.kind === 'poll'
             && <PollMessage api={api} message={message} pollOverride={props.pollOverride} onVoted={props.onVoted} />}
           {message.kind === 'call' && <CallLog message={message} />}
-          {!special && <IgnisBody message={message} />}
+          {!special && message.kind === 'bot_callback' && (
+            <div className="wpf-bot-callback-note">{message.text || 'Button pressed'}</div>
+          )}
+          {!special && message.kind !== 'bot_callback' && <IgnisBody message={message} />}
           {!special && <LinkPreview api={api} text={message.text || ''} own={own} />}
         </div>
+        {message.buttons && message.buttons.length > 0 && (
+          <div className="wpf-bot-buttons">
+            {message.buttons.map((button, index) => (
+              <button
+                key={index}
+                type="button"
+                className={`wpf-bot-button ${button.style || 'secondary'}`}
+                disabled={callbackPending}
+                onClick={() => void handleBotButton(button)}
+              >
+                {button.text}
+              </button>
+            ))}
+          </div>
+        )}
         {message.pending && (
           <div className="wpf-upload-progress">
             <input type="range" min={0} max={100} value={Math.round((message.progress || 0) * 100)} disabled aria-label="Upload progress" />

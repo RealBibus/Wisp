@@ -7,14 +7,17 @@ import com.wisp.media.DefaultAvatarService;
 import com.wisp.media.MediaStore;
 import com.wisp.repository.UserRepository;
 import com.wisp.service.AuthService;
+import com.wisp.service.BotMessagePayloadCodec;
 import com.wisp.service.ChatService;
 import com.wisp.service.PresenceService;
+import com.wisp.service.builtin.BuiltinBotService;
 import com.wisp.web.dto.ApiDtos;
 import com.wisp.web.dto.UserDto;
 import org.springframework.stereotype.Component;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 
 
@@ -54,14 +57,20 @@ public class DtoMapper {
                 presence.effectiveStatus(user.id()),
                 presence.manualStatusUntil(user.id()),
                 displayUrl,
-                media.publicUrl(user.bannerPath())
+                media.publicUrl(user.bannerPath()),
+                user.birthDate(),
+                user.showBirthDate(),
+                users.isBot(user.id())
         );
     }
 
 
     public UserDto user(User target, UUID viewerId) {
         UserDto full = user(target);
-        if (viewerId == null || viewerId.equals(target.id()) || !presence.hidesPresence(viewerId)) {
+        boolean owner = viewerId != null && viewerId.equals(target.id());
+        boolean hideBirthDate = !owner && !target.showBirthDate();
+        boolean hidePresence = viewerId != null && !owner && presence.hidesPresence(viewerId);
+        if (!hideBirthDate && !hidePresence) {
             return full;
         }
 
@@ -73,12 +82,15 @@ public class DtoMapper {
                 full.avatarUrl(),
                 full.createdAt(),
                 full.updatedAt(),
-                false,
-                presence.lastSeenFor(viewerId, target.id()),
-                "offline",
-                null,
+                hidePresence ? false : full.online(),
+                hidePresence ? presence.lastSeenFor(viewerId, target.id()) : full.lastSeenAt(),
+                hidePresence ? "offline" : full.status(),
+                hidePresence ? null : full.statusUntil(),
                 full.avatarDisplayUrl(),
-                full.bannerUrl()
+                full.bannerUrl(),
+                hideBirthDate ? null : full.birthDate(),
+                full.showBirthDate(),
+                full.isBot()
         );
     }
 
@@ -96,16 +108,17 @@ public class DtoMapper {
 
     public ApiDtos.ChatDto chat(ChatService.EnrichedChat enriched) {
         Chat chat = enriched.chat();
+        User peer = chat.peerUserId() == null
+                ? null
+                : users.findById(chat.peerUserId()).orElse(null);
         String avatarUrl = media.url(chat.avatarPath(), chat.avatarUrl());
         String displayUrl = avatarUrl;
         if ("favorites".equals(chat.kind())) {
             displayUrl = defaults.favoritesUrl();
         } else if (displayUrl == null || displayUrl.isBlank()) {
-            displayUrl = chat.peerUserId() == null
+            displayUrl = peer == null
                     ? defaults.urlFor(chat.title(), chat.username())
-                    : users.findById(chat.peerUserId())
-                            .map(defaults::urlFor)
-                            .orElseGet(() -> defaults.urlFor(chat.title(), chat.username()));
+                    : defaults.urlFor(peer);
         }
 
         boolean mutedNow = chat.mutedAt() != null
@@ -128,7 +141,10 @@ public class DtoMapper {
                 displayUrl,
                 chat.pinnedAt() != null,
                 mutedNow,
-                mutedNow ? chat.mutedUntil() : null
+                mutedNow ? chat.mutedUntil() : null,
+                peer == null ? null : peer.bio(),
+                peer != null && users.isBot(peer.id()),
+                peer != null && BuiltinBotService.isSystemBotUsername(peer.username())
         );
     }
 
@@ -142,6 +158,18 @@ public class DtoMapper {
             );
         }
         String text = message.text();
+        List<ApiDtos.BotButtonDto> buttons = List.of();
+        String callbackData = null;
+        if ("bot".equals(message.kind())) {
+            ApiDtos.BotMessagePayload payload = BotMessagePayloadCodec.decode(text);
+            text = payload.text();
+            buttons = payload.buttons();
+        } else if ("bot_callback".equals(message.kind())) {
+            ApiDtos.BotCallbackPayload callback = BotMessagePayloadCodec.decodeCallback(text);
+            callbackData = callback.callbackData();
+            // Render the pressed button's label; never raw callback data or raw JSON.
+            text = BotMessagePayloadCodec.callbackLabel(callback);
+        }
         if ("voice".equals(message.kind())) {
             text = rewriteVoiceText(text);
         }
@@ -173,7 +201,9 @@ public class DtoMapper {
                 message.pinScope(),
                 message.editedAt(),
                 message.forwardedFromSenderNickname(),
-                message.forwardedFromText()
+                message.forwardedFromText(),
+                buttons,
+                callbackData
         );
     }
 

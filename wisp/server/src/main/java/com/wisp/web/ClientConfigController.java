@@ -14,15 +14,19 @@ public class ClientConfigController {
 
     private final DeletePolicy deletePolicy;
     private final LiveLimits limits;
+    private final com.wisp.service.ServiceToggleService serviceToggles;
 
-    public ClientConfigController(DeletePolicy deletePolicy, LiveLimits limits) {
+    public ClientConfigController(DeletePolicy deletePolicy, LiveLimits limits,
+                                  com.wisp.service.ServiceToggleService serviceToggles) {
         this.deletePolicy = deletePolicy;
         this.limits = limits;
+        this.serviceToggles = serviceToggles;
     }
 
     @GetMapping
     public ApiDtos.ClientConfigDto get() {
-        return new ApiDtos.ClientConfigDto(deletePolicy.isAllowDeleteOthers(), dto(limits.get()));
+        return new ApiDtos.ClientConfigDto(deletePolicy.isAllowDeleteOthers(), dto(limits.get()),
+                serviceToggles.toggleMap());
     }
 
     public static ApiDtos.LimitsDto dto(LiveLimits.Limits limits) {

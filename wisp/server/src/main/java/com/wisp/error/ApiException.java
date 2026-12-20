@@ -94,4 +94,9 @@ public class ApiException extends RuntimeException {
         return new ApiException(HttpStatus.UNAUTHORIZED, "ADMIN_UNAUTHORIZED",
                 "Неверный секрет администратора");
     }
+
+    public static ApiException serviceDisabled(String service) {
+        return new ApiException(HttpStatus.FORBIDDEN, "SERVICE_DISABLED",
+                "Сервис \"" + service + "\" отключён администратором сервера");
+    }
 }

@@ -23,7 +23,10 @@ public sealed record ChatSummary(
     string? AvatarDisplayUrl = null,
     bool Pinned = false,
     bool Muted = false,
-    DateTimeOffset? MutedUntil = null)
+    DateTimeOffset? MutedUntil = null,
+    string? PeerBio = null,
+    bool IsBot = false,
+    bool SystemBot = false)
 {
     public bool IsFavorites => string.Equals(Kind, "favorites", StringComparison.Ordinal);
     public bool IsSecret => string.Equals(Kind, "secret", StringComparison.Ordinal);
@@ -48,6 +51,12 @@ public sealed record ReplyPreview(
     string Text,
     string SenderNickname);
 
+public sealed record BotButton(
+    string Text,
+    string? CallbackData = null,
+    string? Url = null,
+    string? Style = null);
+
 public sealed record ChatMessage(
     string Id,
     string ChatId,
@@ -65,7 +74,9 @@ public sealed record ChatMessage(
     bool Listened = false,
     double PlaybackSpeed = 1.0,
     string? PollJson = null,
-    string? MediaJson = null)
+    string? MediaJson = null,
+    IReadOnlyList<BotButton>? Buttons = null,
+    string? CallbackData = null)
 {
     public bool IsCall => string.Equals(Kind, "call", StringComparison.OrdinalIgnoreCase);
     public bool IsVoice => string.Equals(Kind, "voice", StringComparison.OrdinalIgnoreCase);

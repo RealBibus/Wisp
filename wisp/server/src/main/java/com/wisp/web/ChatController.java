@@ -5,8 +5,10 @@ import com.wisp.error.ApiException;
 import com.wisp.media.MediaStore;
 import com.wisp.realtime.RealtimeEvents;
 import com.wisp.security.RequestContext;
+import com.wisp.service.BotApiService;
 import com.wisp.service.ChatService;
 import com.wisp.service.MessageService;
+import com.wisp.service.builtin.BuiltinBotService;
 import com.wisp.web.dto.ApiDtos;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.HttpStatus;
@@ -37,20 +39,29 @@ public class ChatController {
     private final DtoMapper mapper;
     private final RealtimeEvents realtime;
     private final MediaStore media;
+    private final BuiltinBotService builtinBots;
+    private final BotApiService botApi;
     private final com.wisp.web.filter.IgnisCloudParts ignisParts;
+    private final com.wisp.service.ServiceToggleService serviceToggles;
 
     public ChatController(ChatService chats,
                           MessageService messages,
                           DtoMapper mapper,
                           RealtimeEvents realtime,
                           MediaStore media,
-                          com.wisp.web.filter.IgnisCloudParts ignisParts) {
+                          BuiltinBotService builtinBots,
+                          BotApiService botApi,
+                          com.wisp.web.filter.IgnisCloudParts ignisParts,
+                          com.wisp.service.ServiceToggleService serviceToggles) {
         this.chats = chats;
         this.messages = messages;
         this.mapper = mapper;
         this.realtime = realtime;
         this.media = media;
+        this.builtinBots = builtinBots;
+        this.botApi = botApi;
         this.ignisParts = ignisParts;
+        this.serviceToggles = serviceToggles;
     }
 
     @GetMapping
@@ -166,6 +177,7 @@ public class ChatController {
             @PathVariable String chatId,
             @RequestBody(required = false) ApiDtos.SendMessageRequest body,
             HttpServletRequest request) {
+        serviceToggles.require(com.wisp.service.ServiceToggleService.SEND_MESSAGES);
         String text = body == null ? null : body.text();
         String replyToId = body == null ? null : body.replyToId();
         UUID id = parseChatId(chatId);
@@ -175,6 +187,9 @@ public class ChatController {
                 body == null ? null : body.kind(),
                 body == null ? null : body.forwardedFrom(),
                 body == null ? null : body.forwardedPreview());
+        // Built-in test bot: greet on /start in a direct chat with it.
+        builtinBots.onUserText(RequestContext.userId(request), id, text);
+        botApi.handleUserText(RequestContext.userId(request), id, text);
         ApiDtos.MessageDto dto = mapper.message(message);
         realtime.messageCreated(id, dto);
         return ResponseEntity.status(HttpStatus.CREATED).body(dto);
@@ -187,6 +202,7 @@ public class ChatController {
             @RequestParam(value = "durationSec", required = false, defaultValue = "0") int durationSec,
             @RequestParam(value = "replyToId", required = false) String replyToId,
             HttpServletRequest request) throws java.io.IOException {
+        serviceToggles.require(com.wisp.service.ServiceToggleService.SEND_MEDIA);
         UUID id = parseChatId(chatId);
         String voicePath = media.saveVoice(ignisParts.wrap(request, audio), id);
         try {
@@ -207,6 +223,7 @@ public class ChatController {
             @RequestPart("file") MultipartFile file,
             @RequestParam(value = "kind", required = false) String kind,
             HttpServletRequest request) throws java.io.IOException {
+        serviceToggles.require(com.wisp.service.ServiceToggleService.SEND_MEDIA);
         UUID id = parseChatId(chatId);
         MediaStore.StoredMedia stored = media.saveMedia(ignisParts.wrap(request, file), id);
         try {
@@ -226,6 +243,7 @@ public class ChatController {
             @PathVariable String messageId,
             @RequestBody(required = false) ApiDtos.EditMessageRequest body,
             HttpServletRequest request) {
+        serviceToggles.require(com.wisp.service.ServiceToggleService.SEND_MESSAGES);
         UUID chat = parseChatId(chatId);
         UUID msg = parseId(messageId, "сообщения");
         String text = body == null ? null : body.text();
@@ -240,6 +258,7 @@ public class ChatController {
             @PathVariable String chatId,
             @RequestBody(required = false) ApiDtos.ForwardMessageRequest body,
             HttpServletRequest request) {
+        serviceToggles.require(com.wisp.service.ServiceToggleService.SEND_MESSAGES);
         UUID targetChat = parseChatId(chatId);
         if (body == null || body.fromChatId() == null || body.messageId() == null) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "fromChatId и messageId обязательны");

@@ -127,7 +127,12 @@ public class CallSignalingService {
             return;
         }
 
-        Optional<UUID> peer = chats.listMemberIds(chatId).stream()
+        var members = chats.listMemberIds(chatId);
+        if (members.stream().anyMatch(users::isBot)) {
+            log.info("call invite blocked because chat contains a bot from={} chatId={}", from, chatId);
+            return;
+        }
+        Optional<UUID> peer = members.stream()
                 .filter(id -> !id.equals(from))
                 .findFirst();
         if (peer.isEmpty()) {

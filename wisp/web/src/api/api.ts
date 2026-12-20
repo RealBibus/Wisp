@@ -1,16 +1,25 @@
 import type {
   AdminTokenDto,
+  AdminUserDto,
   AuthResponse,
+  BotDto,
   ChatDto,
   ChatListResponse,
   ClientConfigDto,
+  CreateBotResponse,
   LimitsDto,
   LinkPreviewDto,
   MessageDto,
   MessageListResponse,
   PollDto,
+  ServiceToggleDto,
   Session,
+  SessionDto,
+  TelegramAuthDto,
+  TelegramPollResponse,
+  TelegramStartDto,
   UserDto,
+  WallpaperDto,
 } from '../types';
 import { aeadDecrypt, aeadEncrypt } from '../content/ignis/crypto';
 
@@ -341,6 +350,22 @@ export class ApiClient {
     return this.applyAuth(response);
   }
 
+  async loginWithTelegram(data: TelegramAuthDto): Promise<Session> {
+    const response = await this.request<AuthResponse>('/auth/telegram', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }, false);
+    return this.applyAuth(response);
+  }
+
+  async telegramStart(): Promise<TelegramStartDto> {
+    return this.request('/auth/telegram/start', {}, false);
+  }
+
+  async telegramPoll(state: string): Promise<TelegramPollResponse> {
+    return this.request('/auth/telegram/poll?state=' + encodeURIComponent(state), {}, false);
+  }
+
   async githubStart(): Promise<{ authorizeUrl: string; state: string; expiresAt: string }> {
     return this.request('/auth/github/start', {}, false);
   }
@@ -365,6 +390,10 @@ export class ApiClient {
   }
 
   completeGithub(response: AuthResponse): Session {
+    return this.applyAuth(response);
+  }
+
+  completeTelegram(response: AuthResponse): Session {
     return this.applyAuth(response);
   }
 
@@ -426,8 +455,58 @@ export class ApiClient {
     return this.request('/users/me');
   }
 
-  updateProfile(body: { nickname?: string; username?: string; bio?: string }): Promise<{ user: UserDto }> {
+  updateProfile(body: { nickname?: string; username?: string; bio?: string; birthDate?: string | null; showBirthDate?: boolean }): Promise<{ user: UserDto }> {
     return this.request('/users/me', { method: 'PATCH', body: JSON.stringify(body) });
+  }
+
+  sessions(): Promise<{ items: SessionDto[] }> {
+    return this.request('/sessions');
+  }
+
+  deleteSession(id: string): Promise<void> {
+    return this.request('/sessions/' + encodeURIComponent(id), { method: 'DELETE' });
+  }
+
+  revokeOtherSessions(): Promise<void> {
+    return this.request('/sessions/others', { method: 'DELETE' });
+  }
+
+  bots(): Promise<{ items: BotDto[] }> {
+    return this.request('/bots');
+  }
+
+  createBot(name: string, description?: string, settings?: { greeting?: string; capabilities?: string }): Promise<CreateBotResponse> {
+    return this.request('/bots', {
+      method: 'POST',
+      body: JSON.stringify({ name, ...(description ? { description } : {}), ...settings }),
+    });
+  }
+
+  deleteBot(id: string): Promise<void> {
+    return this.request('/bots/' + encodeURIComponent(id), { method: 'DELETE' });
+  }
+
+  updateBot(id: string, body: { name?: string; description?: string; greeting?: string; capabilities?: string }): Promise<BotDto> {
+    return this.request('/bots/' + encodeURIComponent(id), { method: 'PATCH', body: JSON.stringify(body) });
+  }
+
+  botCallback(botUserId: string, messageId: string, callbackData: string): Promise<MessageDto> {
+    return this.request('/bots/callback/' + encodeURIComponent(botUserId), {
+      method: 'POST',
+      body: JSON.stringify({ messageId, callbackData }),
+    });
+  }
+
+  wallpapers(): Promise<{ items: WallpaperDto[] }> {
+    return this.request('/wallpapers');
+  }
+
+  publishWallpaper(body: { title: string; settingsJson: string; thumbnailData: string }): Promise<WallpaperDto> {
+    return this.request('/wallpapers', { method: 'POST', body: JSON.stringify(body) });
+  }
+
+  downloadWallpaper(id: string): Promise<{ fileName: string; thumbnailData: string }> {
+    return this.request('/wallpapers/' + encodeURIComponent(id) + '/download', { method: 'POST' });
   }
 
   updateAvatar(file: File): Promise<{ user: UserDto }> {
@@ -715,6 +794,28 @@ export class ApiClient {
     return this.adminRequest('/admin/limits', secret, {
       method: 'POST',
       body: JSON.stringify(limits),
+    });
+  }
+
+  adminServices(secret: string): Promise<{ items: ServiceToggleDto[] }> {
+    return this.adminRequest('/admin/services', secret);
+  }
+
+  updateServiceToggle(secret: string, service: string, enabled: boolean): Promise<ServiceToggleDto> {
+    return this.adminRequest('/admin/services/' + encodeURIComponent(service), secret, {
+      method: 'PUT',
+      body: JSON.stringify({ enabled }),
+    });
+  }
+
+  adminUser(secret: string, id: string): Promise<AdminUserDto> {
+    return this.adminRequest('/admin/users/' + encodeURIComponent(id) + '/admin', secret);
+  }
+
+  setUserAdmin(secret: string, id: string, admin: boolean): Promise<AdminUserDto> {
+    return this.adminRequest('/admin/users/' + encodeURIComponent(id) + '/admin', secret, {
+      method: 'PUT',
+      body: JSON.stringify({ admin }),
     });
   }
 }

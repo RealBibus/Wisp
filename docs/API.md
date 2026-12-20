@@ -85,13 +85,14 @@ Rate limits are per IP in a 60 second window. Auth and admin paths allow 30 requ
 
 ## 2. Users
 
-UserDto fields: `id`, `username`, `nickname`, `bio`, `avatarUrl`, `createdAt`, `updatedAt`, `online`, `lastSeenAt`, `status` (`online`, `idle`, `dnd`, `invisible`), `statusUntil`, `avatarDisplayUrl`, `bannerUrl`.
+UserDto fields: `id`, `username`, `nickname`, `bio`, `avatarUrl`, `createdAt`, `updatedAt`, `online`, `lastSeenAt`, `status` (`online`, `idle`, `dnd`, `invisible`), `statusUntil`, `avatarDisplayUrl`, `bannerUrl`, `birthDate` (null when hidden from the viewer), `showBirthDate`, `isBot`. `isBot` is true for the built-in `wisp_official` and `wisp_test` users and for every user-created bot account.
 
 | Method | Path | Body or parameters | Response |
 |---|---|---|---|
 | GET | `/api/v1/users/me` | none | `{"user": UserDto}` |
-| PATCH | `/api/v1/users/me` | `{"nickname"?, "username"?, "bio"?}` | `{"user": UserDto}` |
-| GET | `/api/v1/users/search?q=...` | username substring, case insensitive | `{"users": [UserDto]}`, up to 20, without self |
+| PATCH | `/api/v1/users/me` | `{"nickname"?, "username"?, "bio"?, "birthDate"?, "showBirthDate"?}` | `{"user": UserDto}` |
+| PATCH | `/api/v1/profile` | `{"birthDate"?, "showBirthDate"?}` | `{"user": UserDto}`, birth date settings only |
+| GET | `/api/v1/users/search?q=...` | username, nickname or bio substring, case insensitive | `{"users": [UserDto]}`, up to 20, without self |
 | GET | `/api/v1/users/username-available?username=...` | public | `{"username", "available", "reason": "invalid" \| "reserved" \| "taken" \| null}` |
 | POST | `/api/v1/users/me/avatar` | multipart field `avatar` | `{"user": UserDto}` |
 | DELETE | `/api/v1/users/me/avatar` | none | `{"user": UserDto}` |
@@ -104,9 +105,9 @@ Nickname is at most 50 characters and not unique. Username matches `^[a-z][a-z0-
 
 ## 3. Chats and messages
 
-ChatDto fields: `id`, `kind` (`direct`, `favorites` or `secret`), `title`, `username`, `avatarUrl`, `createdAt`, `peerUserId`, `lastMessageText`, `lastMessageAt`, `peerOnline`, `peerLastSeenAt`, `peerStatus`, `peerTyping`, `unreadCount` (integer), `avatarDisplayUrl`, `pinned` (boolean, per viewer), `muted` (boolean, per viewer), `mutedUntil` (instant or null).
+ChatDto fields: `id`, `kind` (`direct`, `favorites` or `secret`), `title`, `username`, `avatarUrl`, `createdAt`, `peerUserId`, `lastMessageText`, `lastMessageAt`, `peerOnline`, `peerLastSeenAt`, `peerStatus`, `peerTyping`, `unreadCount` (integer), `avatarDisplayUrl`, `pinned` (boolean, per viewer), `muted` (boolean, per viewer), `mutedUntil` (instant or null), `peerBio`, `isBot`, `systemBot`. `isBot` is true when the peer is a bot (`wisp_official`, `wisp_test` or a user-created bot). `systemBot` is true **only** for the official `wisp_official` bot — `wisp_test` and user bots always have `systemBot: false`. See [BOTS.md](BOTS.md) for the bot API.
 
-MessageDto fields: `id`, `chatId`, `sender` with `id`, `username`, `nickname`, `avatarUrl`, `text`, `algorithm` (`plain`, `ignis-v1` or the legacy `GOST34.12-2015/KUZNYECHIK/CTR`), `kind` (`text`, `voice`, `call`, `photo`, `video`, `file`, `poll` or `ignis`), `createdAt`, `replyTo` or null, `status` (`sent` or `read`), `pinScope` (`me`, `chat` or null), `editedAt`, `forwardedFromSenderNickname`, `forwardedFromText`.
+MessageDto fields: `id`, `chatId`, `sender` with `id`, `username`, `nickname`, `avatarUrl`, `text`, `algorithm` (`plain` for server-decrypted cloud messages and legacy records, `ignis-v1` for secret-chat envelopes; the database-only `GOST34.12-2015/KUZNYECHIK/CTR` at-rest tag is not exposed as the content algorithm), `kind` (`text`, `voice`, `call`, `photo`, `video`, `file`, `poll`, `bot`, `bot_callback` or `ignis`), `createdAt`, `replyTo` or null, `status` (`sent` or `read`), `pinScope` (`me`, `chat` or null), `editedAt`, `forwardedFromSenderNickname`, `forwardedFromText`, `buttons` (for bot messages) and `callbackData` (for bot callbacks). See [BOTS.md](BOTS.md) for the bot API.
 
 The `status` field is relative to the viewer. `read` appears on your own messages after the peer reads them. `nextCursor` is currently always null.
 
@@ -267,8 +268,9 @@ Ignis is the current encryption stack. It has three layers.
 
 - The server root is a 32-byte MasterKey: from `WISP_MASTER_KEY` (hex or Base64) or the file `master.key` next to the database, generated on first start.
 - Every user has a random UserKEK, wrapped with the MasterKey (`w1:` prefix). Every chat has a random ChatKey, wrapped with the UserKEK of each member (`w1:` prefix).
-- Message texts, replies and encrypted payloads are sealed with the ChatKey: XChaCha20-Poly1305, random 24-byte nonce, AAD = chat id, stored as `ign1:base64(nonce‖ct‖tag)`.
-- Records from the legacy GOST layer (`GOST34.12-2015/KUZNYECHIK/CTR`) are still readable; new writes never use it. Damaged legacy messages return 400 `MESSAGE_DAMAGED` on forward.
+- Current cloud messages, replies and payloads use `MessageCipher`: GOST R 34.12-2015 Kuznyechik in CTR mode plus HMAC-SHA-256. The database stores Base64 `ciphertext`, `nonce` and `mac` fields with algorithm `GOST34.12-2015/KUZNYECHIK/CTR`. The key comes from `MESSAGE_KEY` (64 hex characters or Base64 of 32 bytes); when it is empty, a domain-separated key is derived from `JWT_SECRET` so messages remain readable after a restart.
+- Ignis secret-chat envelopes retain the ChatKey at-rest layer: XChaCha20-Poly1305, random 24-byte nonce, AAD = chat id, stored as `ign1:base64(nonce‖ct‖tag)`. Legacy `plain` and `ignis-v1` records remain readable through this layer.
+- Damaged GOST records are returned as a damaged-message placeholder and cannot be forwarded (`400 MESSAGE_DAMAGED`).
 
 ### 9.2 Ignis Cloud (client ↔ server transport)
 
@@ -345,7 +347,7 @@ All variables are environment variables or keys in a `.env` file in the working 
 | `AUTO_MIGRATE` | `true` | Apply migrations on startup |
 | `ALLOW_DELETE_OTHERS_MESSAGES` | `true` | Allow deleting other people's messages, exposed in `/client-config` |
 | `ADMIN_SECRET` | empty | Empty disables the admin API |
-| `MESSAGE_KEY` | empty | Legacy GOST layer, kept for old records |
+| `MESSAGE_KEY` | empty (derived from `JWT_SECRET`) | 32-byte key for current GOST cloud-message encryption; hex or Base64 |
 | `TELEGRAM_BOT_TOKEN` | empty | Enables Telegram login (section 1) |
 | `TELEGRAM_PROXY` | empty | Optional proxy for Telegram Bot API calls |
 | `LINK_PREVIEW_PROXY` | `http://127.0.0.1:10809` | Optional HTTP proxy for fetching link previews |
@@ -379,3 +381,53 @@ Desktop client environment variables: `WISP_API_URL` selects the server (default
 | `Wisp-Setup-v1.2.0-win-x64.exe.sha256` | Checksum for the installer. |
 
 The update source is hardcoded to `https://github.com/RealBibus/Wisp`. An installer update runs with `/VERYSILENT /NORESTART /NOCANCEL /CLOSEAPPLICATIONS`, then the client restarts. After a successful update the success notice and release notes are shown again.
+
+## 13. Wallgen community wallpapers
+
+Wallgen publications belong to the authenticated Wisp account and are shared through the server feed; they are not stored only in a browser or desktop `localStorage`. All four endpoints require `Authorization: Bearer` (they are not public paths).
+
+| Method | Path | Body | Response |
+|---|---|---|---|
+| GET | `/api/v1/wallpapers` | none | `{"items": [WallpaperDto]}`, newest first, at most 100 |
+| POST | `/api/v1/wallpapers` | `{"title", "settingsJson", "thumbnailData"}` | 201 WallpaperDto |
+| POST | `/api/v1/wallpapers/{id}/download` | none | `{"fileName", "thumbnailData"}`, increments the download counter |
+| DELETE | `/api/v1/wallpapers/{id}` | none | 204, owner only |
+
+`WallpaperDto` fields: `id`, `title`, `author` (nickname), `authorUsername`, `thumbnailData`, `settingsJson`, `createdAt`, `downloads` (integer counter).
+
+Limits: `title` is required, up to 100 code points. `settingsJson` is optional (defaults to `{}`), up to 8000 characters and must be a JSON object. `thumbnailData` is required: a PNG or JPEG data URL (`data:image/png;base64,...` or `data:image/jpeg;base64,...`), up to 8 000 000 characters, with the decoded image at most 6 000 000 bytes. `download` returns a safe file name built from the title plus the `.png`/`.jpg` extension and the same `thumbnailData`.
+
+The desktop Wallgen WebView sends download and set-background messages to the native messenger, which saves the image in `Downloads/Wisp Desktop` and can use it as the chat background. The desktop Wallgen opens full-window with a side close button; Settings → Appearance also has **Выбрать обои Wallgen**.
+
+## 14. Bots
+
+Bots are regular user accounts with `isBot: true`. Only the official `wisp_official` bot has `systemBot: true` in `ChatDto`; `wisp_test` and user-created bots do not. Full behavior (built-in bots, greetings, capabilities, buttons) is described in [BOTS.md](BOTS.md).
+
+| Method | Path | Auth | Body | Response |
+|---|---|---|---|---|
+| POST | `/api/v1/bots` | Bearer | `{"name"?, "description"?, "greeting"?, "capabilities"?}` | 201 `{"bot": BotDto, "apiKey": "..."}` — `apiKey` shown once |
+| GET | `/api/v1/bots` | Bearer | none | `{"items": [BotDto]}`, own bots |
+| PATCH | `/api/v1/bots/{botId}` | Bearer, owner | same fields as create | 200 BotDto |
+| DELETE | `/api/v1/bots/{botId}` | Bearer, owner | none | 204, deletes the bot and its user account |
+| POST | `/api/v1/bots/callback/{botUserId}` | Bearer (the pressing user) | `{"messageId", "callbackData"}` | 201 MessageDto with `kind: "bot_callback"` |
+| POST | `/api/v1/bot-api/{botId}/send` | `X-Bot-Api-Key` | `{"userId", "text", "buttons"?}` | 201 MessageDto |
+| GET | `/api/v1/bot-api/{botId}/messages?limit=50` | `X-Bot-Api-Key` | limit clamped to 1–100 | `{"items": [MessageDto], "nextCursor": null}` |
+
+`BotDto` fields: `id`, `name`, `description`, `createdAt`, `botUserId`, `username` (`bot_<random>`), `greeting`, `capabilities` (subset of `time`, `weather`, `echo`, default `echo`).
+
+`/api/v1/bot-api/**` is excluded from the Bearer filter and authenticates with the `X-Bot-Api-Key` header instead; a wrong key returns 401 `BOT_API_UNAUTHORIZED`. The API key is stored only as a SHA-256 hash. Messages sent with `buttons` are stored as `kind: "bot"` with a JSON payload; the callback endpoint stores `kind: "bot_callback"` with `{messageId, callbackData, label}`. In both cases `MessageDto.text` is the decoded human-readable text, `buttons` carries the button list and `callbackData` the pressed value — raw JSON is never shown to clients.
+
+## 15. Admin service controls
+
+Global service switches are stored in `service_toggles` and are managed with the existing `X-Admin-Secret` header. They are not user settings and cannot be changed through the ordinary Bearer API.
+
+| Method | Path | Body | Description |
+|---|---|---|---|
+| GET | `/api/v1/admin/services` | none | List all service switches |
+| PUT | `/api/v1/admin/services/{service}` | `{"enabled": false}` | Enable or disable a service |
+| GET | `/api/v1/admin/users/{userId}/admin` | none | Read a user's admin role |
+| PUT | `/api/v1/admin/users/{userId}/admin` | `{"admin": true}` | Grant or revoke the admin role |
+
+Known services are `login_telegram`, `login_github`, `login_server_token`, `send_messages`, `send_media`, `edit_profile`, `create_bots` and `wallgen`. Disabled operations return `403 SERVICE_DISABLED`. Refresh and logout remain available so existing sessions can be closed or renewed. `wallgen` disables the Wallgen feed and its publish/download/delete operations; `create_bots` disables bot creation while bot management remains available.
+
+`GET /api/v1/client-config` now includes `serviceToggles`, a map of service name to boolean, so clients can hide or disable controls. The admin role is stored as `users.is_admin`; the `dev` account is provisioned with that role by migration V27.

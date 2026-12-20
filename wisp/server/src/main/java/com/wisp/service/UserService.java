@@ -11,6 +11,7 @@ import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -26,7 +27,12 @@ public class UserService {
     private final UserRepository users;
     private final MediaStore media;
 
-    public record UpdateProfileInput(String nickname, String username, String bio) {
+    public record UpdateProfileInput(String nickname, String username, String bio,
+                                     boolean birthDateSet, LocalDate birthDate,
+                                     boolean showBirthDateSet, Boolean showBirthDate) {
+        public UpdateProfileInput(String nickname, String username, String bio) {
+            this(nickname, username, bio, false, null, false, null);
+        }
     }
 
     public record UsernameStatus(String username, boolean available, String reason) {
@@ -52,23 +58,35 @@ public class UserService {
 
 
 
+    /**
+     * Searches by username, nickname or bio. Unlike the old username-only search the
+     * query is not restricted to [a-z0-9_], so Cyrillic and mixed-case queries work.
+     */
     public List<User> search(UUID me, String raw) {
-        StringBuilder cleaned = new StringBuilder();
-        String query = Validation.normalizeUsername(raw);
-        for (int i = 0; i < query.length(); i++) {
-            char c = query.charAt(i);
-            if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') {
-                cleaned.append(c);
+        if (raw == null) {
+            return List.of();
+        }
+        String query = raw.strip();
+        if (query.isEmpty()) {
+            return List.of();
+        }
+        StringBuilder cleaned = new StringBuilder(query.length());
+        for (int i = 0; i < query.length(); ) {
+            int codePoint = query.codePointAt(i);
+            if (!Character.isISOControl(codePoint)) {
+                cleaned.appendCodePoint(codePoint);
             }
+            i += Character.charCount(codePoint);
         }
         if (cleaned.isEmpty()) {
             return List.of();
         }
-        return users.searchByUsername(cleaned.toString(), me, 20);
+        return users.searchUsers(cleaned.toString(), me, 20);
     }
 
     public User updateProfile(UUID userId, UpdateProfileInput input) {
-        if (input.nickname() == null && input.username() == null && input.bio() == null) {
+        if (input.nickname() == null && input.username() == null && input.bio() == null
+                && !input.birthDateSet() && !input.showBirthDateSet()) {
             throw new ValidationException(Map.of("body", "нет полей для обновления"));
         }
 
@@ -104,6 +122,10 @@ public class UserService {
             }
         }
 
+        if (input.showBirthDateSet() && input.showBirthDate() == null) {
+            errors.put("showBirthDate", "значение должно быть true или false");
+        }
+
         if (!errors.isEmpty()) {
             throw new ValidationException(errors);
         }
@@ -117,11 +139,14 @@ public class UserService {
             }
         }
 
-        if (nickname == null && username == null && bio == null) {
+        if (nickname == null && username == null && bio == null
+                && !input.birthDateSet() && !input.showBirthDateSet()) {
             return get(userId);
         }
 
-        return users.updateProfile(userId, new UserRepository.ProfilePatch(nickname, username, bio), Instant.now())
+        return users.updateProfile(userId, new UserRepository.ProfilePatch(
+                        nickname, username, bio, input.birthDateSet(), input.birthDate(),
+                        input.showBirthDateSet(), input.showBirthDate()), Instant.now())
                 .orElseThrow(ApiException::notFound);
     }
 

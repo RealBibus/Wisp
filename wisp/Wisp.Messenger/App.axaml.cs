@@ -32,7 +32,8 @@ public partial class App : Application
     public override void OnFrameworkInitializationCompleted()
     {
         base.OnFrameworkInitializationCompleted();
-        AppLog.Info("Wisp starting (v" + UpdateService.CurrentVersion + ").");
+        AppLog.Info(UpdateService.ReleaseDisplayName + " (" + UpdateService.CurrentVersion +
+                    ", channel: " + UpdateService.ReleaseChannel + ").");
 
 
         AudioSessionKeeper.Start();

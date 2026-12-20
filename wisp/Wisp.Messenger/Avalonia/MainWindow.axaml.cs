@@ -43,6 +43,7 @@ public partial class MainWindow : Window
     private readonly Services.VideoPosterService _videoPosters = new();
     private NativeWebView? _callWebView;
     private NativeWebView? _voiceWebView;
+    private NativeWebView? _wallgenWebView;
 
     private IVoiceRecorderWebView? _voiceRecorderBridge;
     private object? _voiceCoreWebView2;
@@ -188,6 +189,7 @@ public partial class MainWindow : Window
         Dispatcher.UIThread.Post(() => AppLog.Info("Main window: dispatcher responsive after DataContext."),
             DispatcherPriority.Loaded);
         ViewModel.CallWebViewFactory = CreateCallWebView;
+        ViewModel.WallgenWebViewFactory = CreateWallgenWebView;
         ViewModel.VoiceRecorderWebViewFactory = CreateVoiceRecorderWebView;
         ViewModel.ScreenSourceProvider = EnumerateScreenSources;
 
@@ -337,7 +339,8 @@ public partial class MainWindow : Window
             e.Handled = true;
     }
 
-    private void TitleBar_PointerPressed(object? sender, PointerPressedEventArgs e)    {
+    private void TitleBar_PointerPressed(object? sender, PointerPressedEventArgs e)
+    {
         Control? source = e.Source as Control;
         while (source is not null && source != this)
         {
@@ -369,6 +372,26 @@ public partial class MainWindow : Window
     {
         Close();
         e.Handled = true;
+    }
+
+    private void RevokeSessionButton_Click(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Control { DataContext: SessionItem session } &&
+            DataContext is MainViewModel vm)
+            vm.ConfirmRevokeSession(session);
+    }
+
+    private void RevokeOthersButton_Click(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm)
+            vm.ConfirmRevokeOthers();
+    }
+
+    private void DeleteBotButton_Click(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Control { DataContext: BotItem bot } &&
+            DataContext is MainViewModel vm)
+            vm.ConfirmDeleteBot(bot);
     }
 
     private void ToggleWindowState()
@@ -863,6 +886,19 @@ public partial class MainWindow : Window
         {
             AppLog.Warn("Call: could not pre-grant browser permissions: " + ex.Message);
         }
+    }
+
+    private NativeWebView CreateWallgenWebView()
+    {
+        if (_wallgenWebView is not null) return _wallgenWebView;
+        _wallgenWebView = new NativeWebView();
+        _wallgenWebView.WebMessageReceived += (_, e) =>
+        {
+            if (DataContext is MainViewModel vm)
+                _ = vm.HandleWallgenMessageAsync(e.Body ?? string.Empty);
+        };
+        WallgenWebViewHost.Content = _wallgenWebView;
+        return _wallgenWebView;
     }
 
     private IVoiceRecorderWebView CreateVoiceRecorderWebView()

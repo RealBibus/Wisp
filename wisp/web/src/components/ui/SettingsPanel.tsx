@@ -8,6 +8,7 @@ interface Props {
   limits: LimitsDto | null;
   adminSecret: string;
   onLimits: (limits: LimitsDto) => void;
+  onOpenAdmin: () => void;
   autoDownload: boolean;
   onAutoDownload: (value: boolean) => void;
   chatBg: string;
@@ -130,6 +131,12 @@ export function SettingsPanel(props: Props) {
             </div>
             <label className="wpf-check"><input type="checkbox" checked={props.autoDownload} onChange={(e) => props.onAutoDownload(e.target.checked)} /> <span>Automatically download media</span></label>
             <p className="settings-note">When off, photos and videos show a download button in the chat and are fetched only when you tap them.</p>
+          </section>
+
+          <section className="settings-card">
+            <div className="settings-card-title"><b>Administration</b></div>
+            <p className="settings-note">Manage service toggles, admin tokens, logs, and user roles. The server admin secret is required.</p>
+            <button className="wpf-secondary" onClick={props.onOpenAdmin}>Open admin panel</button>
           </section>
 
           <section className="settings-card">

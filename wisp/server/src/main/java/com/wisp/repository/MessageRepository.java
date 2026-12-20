@@ -37,6 +37,7 @@ public class MessageRepository {
             String replyNonce,
             String replyMac,
             String replyAlgorithm,
+            String replyKind,
             String replySenderNickname,
             Instant editedAt,
             String forwardedFromSenderNickname,
@@ -68,6 +69,7 @@ public class MessageRepository {
                 rs.getString("reply_nonce"),
                 rs.getString("reply_mac"),
                 rs.getString("reply_algorithm"),
+                rs.getString("reply_kind"),
                 rs.getString("reply_sender_nickname"),
                 editedAt,
                 rs.getString("forwarded_from_sender_nickname"),
@@ -87,6 +89,7 @@ public class MessageRepository {
                    r.nonce AS reply_nonce,
                    r.mac AS reply_mac,
                    r.algorithm AS reply_algorithm,
+                   r.kind AS reply_kind,
                    ru.nickname AS reply_sender_nickname
             FROM messages m
             JOIN users u ON u.id = m.sender_id

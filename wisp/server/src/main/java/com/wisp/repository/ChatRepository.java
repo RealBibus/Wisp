@@ -196,8 +196,7 @@ public class ChatRepository {
                         LIMIT 1
                         """.formatted(CHAT_COLUMNS),
                 CHAT_MAPPER,
-                me, me, me, me, me,
-                me,
+                me, me, me, me, me, me, me, me, me,
                 secondUserId.toString(),
                 kind);
         return chats.stream().findFirst();

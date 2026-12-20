@@ -32,6 +32,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
             "/api/v1/auth/logout",
             "/api/v1/auth/github/start",
             "/api/v1/auth/github/callback",
+            "/api/v1/auth/telegram",
             "/api/v1/auth/telegram/start"
     );
     private static final String GITHUB_POLL_PATH = "/api/v1/auth/github/poll";

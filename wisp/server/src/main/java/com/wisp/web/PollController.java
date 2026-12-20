@@ -26,11 +26,14 @@ public class PollController {
     private final PollService polls;
     private final RealtimeEvents realtime;
     private final DtoMapper mapper;
+    private final com.wisp.service.ServiceToggleService serviceToggles;
 
-    public PollController(PollService polls, RealtimeEvents realtime, DtoMapper mapper) {
+    public PollController(PollService polls, RealtimeEvents realtime, DtoMapper mapper,
+                          com.wisp.service.ServiceToggleService serviceToggles) {
         this.polls = polls;
         this.realtime = realtime;
         this.mapper = mapper;
+        this.serviceToggles = serviceToggles;
     }
 
     @PostMapping
@@ -38,6 +41,7 @@ public class PollController {
             @PathVariable String chatId,
             @RequestBody(required = false) ApiDtos.CreatePollRequest body,
             HttpServletRequest request) {
+        serviceToggles.require(com.wisp.service.ServiceToggleService.SEND_MESSAGES);
         UUID chat = parseChatId(chatId);
         String question = body == null ? null : body.question();
         PollService.CreatedPoll created = polls.create(

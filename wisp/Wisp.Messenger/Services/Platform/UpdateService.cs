@@ -43,6 +43,10 @@ public static class UpdateService
 {
 
     public const string DefaultGitHubRepo = "https://github.com/RealBibus/Wisp";
+    public const string ReleaseChannel = "Beta";
+    public const string ReleaseDisplayName = "Wisp 1.2 Beta";
+    public const string ReleaseVersion = "1.2.1-beta.1";
+    public static bool IsBetaRelease => true;
 
     private const string MarkerFileName = "update-complete.json";
 
@@ -184,11 +188,20 @@ public static class UpdateService
         return ParseRelease(doc.RootElement);
     }
 
+    private static bool TryParseReleaseVersion(string? value, out Version? version)
+    {
+        version = null;
+        if (string.IsNullOrWhiteSpace(value)) return false;
+        string text = value.Trim().TrimStart('v', 'V');
+        int suffix = text.IndexOfAny(new[] { '-', '+' });
+        if (suffix >= 0) text = text[..suffix];
+        return Version.TryParse(text, out version);
+    }
+
     private static UpdateInfo? ParseRelease(JsonElement root)
     {
         string tag = root.TryGetProperty("tag_name", out var tagEl) ? tagEl.GetString() ?? "" : "";
-        string versionText = tag.TrimStart('v', 'V');
-        if (!Version.TryParse(versionText, out Version? latest)) return null;
+        if (!TryParseReleaseVersion(tag, out Version? latest)) return null;
         if (latest <= CurrentVersion) return null;
 
         string name = root.TryGetProperty("name", out var nameEl) ? nameEl.GetString() ?? tag : tag;
@@ -375,7 +388,7 @@ public static class UpdateService
             using var doc = JsonDocument.Parse(File.ReadAllText(MarkerPath));
             string? versionText = doc.RootElement.TryGetProperty("version", out var v) ? v.GetString() : null;
             string? notes = doc.RootElement.TryGetProperty("notes", out var n) ? n.GetString() : null;
-            if (Version.TryParse(versionText, out var target) && target <= CurrentVersion)
+            if (TryParseReleaseVersion(versionText, out var target) && target <= CurrentVersion)
             {
                 File.Delete(MarkerPath);
                 return new UpdateCompletionNotice(target.ToString(), string.IsNullOrWhiteSpace(notes) ? null : notes);

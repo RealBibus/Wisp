@@ -45,6 +45,80 @@
             <Setter Property="Background" Value="{DynamicResource DangerSoftBrush}" />
             <Setter Property="Foreground" Value="{DynamicResource DangerBrush}" />
         </Style>
+        <Style Selector="Button.serviceTab">
+            <Setter Property="Background" Value="{DynamicResource SurfaceBrush}" />
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="14" />
+            <Setter Property="Padding" Value="18,14" />
+            <Setter Property="MinWidth" Value="190" />
+            <Setter Property="Height" Value="68" />
+            <Setter Property="HorizontalContentAlignment" Value="Left" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="FontSize" Value="14" />
+            <Setter Property="Cursor" Value="Hand" />
+        </Style>
+        <Style Selector="Button.serviceTab:pointerover">
+            <Setter Property="Background" Value="{DynamicResource SurfaceHoverBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource MutedBrush}" />
+        </Style>
+        <Style Selector="Button.serviceTab.active">
+            <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+            <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
+
+        <Style Selector="Border.serviceTile">
+            <Setter Property="Width" Value="360" />
+            <Setter Property="Margin" Value="0,0,16,16" />
+        </Style>
+
+        <Style Selector="Button.botButton">
+            <Setter Property="Background" Value="{DynamicResource SurfaceHoverBrush}" />
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="9" />
+            <Setter Property="Padding" Value="12,8" />
+            <Setter Property="Margin" Value="0,0,0,6" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Cursor" Value="Hand" />
+        </Style>
+        <Style Selector="Button.botButton.primary">
+            <Setter Property="Background" Value="#2A9FD6" />
+            <Setter Property="BorderBrush" Value="#2A9FD6" />
+            <Setter Property="Foreground" Value="White" />
+        </Style>
+        <Style Selector="Button.botButton.secondary">
+            <Setter Property="Background" Value="#26282E" />
+            <Setter Property="BorderBrush" Value="#3A3D46" />
+            <Setter Property="Foreground" Value="#8AB4F8" />
+        </Style>
+        <Style Selector="Button.botButton.danger">
+            <Setter Property="Background" Value="{DynamicResource DangerSoftBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource DangerBrush}" />
+            <Setter Property="Foreground" Value="{DynamicResource DangerBrush}" />
+        </Style>
+
+        <Style Selector="Button.wallgenClose">
+            <Setter Property="Width" Value="44" />
+            <Setter Property="Height" Value="44" />
+            <Setter Property="CornerRadius" Value="22,22,4,22" />
+            <Setter Property="Background" Value="{DynamicResource AccentBrush}" />
+            <Setter Property="Foreground" Value="{DynamicResource PrimaryForegroundBrush}" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="FontSize" Value="25" />
+            <Setter Property="Padding" Value="0,0,3,3" />
+            <Setter Property="Cursor" Value="Hand" />
+        </Style>
+        <Style Selector="Button.wallgenClose:pointerover">
+            <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+            <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
+        </Style>
 
         <Style Selector="Button.glyph">
             <Setter Property="FontFamily" Value="Segoe MDL2 Assets, Segoe UI Symbol, Arial" />
@@ -1093,6 +1167,19 @@
                                                VerticalAlignment="Center" />
                                 </Grid>
                             </Button>
+                            <Button Classes="profileCardItem" Command="{Binding OpenServicesCommand}">
+                                <Grid ColumnDefinitions="Auto,*,Auto">
+                                    <Border Classes="pcChip">
+                                        <materialIcons:MaterialIcon Kind="ViewGridOutline" Width="14" Height="14"
+                                                                    Foreground="{DynamicResource AccentBrush}" />
+                                    </Border>
+                                    <TextBlock Grid.Column="1" Text="Services" Margin="10,0,0,0"
+                                               VerticalAlignment="Center" />
+                                    <materialIcons:MaterialIcon Grid.Column="2" Kind="ChevronRight" Width="13"
+                                                                Height="13" VerticalAlignment="Center"
+                                                                Foreground="{DynamicResource FaintBrush}" />
+                                </Grid>
+                            </Button>
                             <Button Classes="profileCardItem" Command="{Binding CopyMyIdCommand}"
                                     ToolTip.Tip="{Binding User.Id}">
                                 <Grid ColumnDefinitions="Auto,*,Auto">
@@ -1424,7 +1511,7 @@
                                                 </MenuItem>
                                             </ContextMenu>
                                         </Button.ContextMenu>
-                                        <Grid ColumnDefinitions="32,*">
+                                        <Grid ColumnDefinitions="32,*,Auto">
                                             <Border Grid.Column="0" Classes="peopleAvatar"
                                                     Background="{DynamicResource SurfaceHoverBrush}" ClipToBounds="True">
                                                 <Grid>
@@ -1446,7 +1533,16 @@
                                                 <TextBlock Text="{Binding Subtitle}" FontSize="11"
                                                            Foreground="{DynamicResource MutedBrush}"
                                                            TextTrimming="CharacterEllipsis" />
+                                                <TextBlock Text="{Binding BirthDateText}" FontSize="11"
+                                                           Foreground="{DynamicResource FaintBrush}"
+                                                           IsVisible="{Binding HasBirthDate}" />
                                             </StackPanel>
+                                            <Border Grid.Column="2" CornerRadius="12" Padding="10,5"
+                                                    Background="{DynamicResource AccentSoftBrush}" Margin="8,0,0,0"
+                                                    VerticalAlignment="Center">
+                                                <TextBlock Text="START" FontSize="10" FontWeight="SemiBold"
+                                                           Foreground="{DynamicResource AccentBrush}" />
+                                            </Border>
                                         </Grid>
                                     </Button>
                                 </DataTemplate>
@@ -1510,7 +1606,7 @@
                                             </MenuItem>
                                         </MenuItem>
                                         <Separator />
-                                        <MenuItem Header="Start call" IsVisible="{Binding !IsFavorites}"
+                                        <MenuItem Header="Start call" IsVisible="{Binding CanStartCall}"
                                                   Command="{Binding StartCallCommand}" CommandParameter="{Binding}">
                                             <MenuItem.Icon>
                                                 <materialIcons:MaterialIcon Kind="Phone" Width="15" Height="15"
@@ -1578,6 +1674,11 @@
                                         <TextBlock Text="{Binding Title}" FontSize="13" FontWeight="SemiBold"
                                                    Foreground="{DynamicResource TextBrush}" Classes="chatName"
                                                    TextTrimming="CharacterEllipsis" />
+                                        <Border CornerRadius="7" Padding="5,1" Background="{DynamicResource AccentSoftBrush}"
+                                                IsVisible="{Binding IsSystemBot}">
+                                            <TextBlock Text="SYSTEM" FontSize="8" FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource AccentBrush}" />
+                                        </Border>
                                     </StackPanel>
 
                                     <Grid ColumnDefinitions="Auto,*,Auto" Margin="0,2,0,0"
@@ -1676,7 +1777,7 @@
                             <Grid ColumnDefinitions="Auto,Auto">
                             <Button Classes="avatarButton" Grid.Column="0" Padding="0" Margin="0"
                                     VerticalAlignment="Center"
-                                    ToolTip.Tip="Profile" Command="{Binding TogglePeerPanelCommand}">
+                                    Command="{Binding TogglePeerPanelCommand}">
                                 <Panel>
                                     <Border Classes="callAvatar" Classes.compact="{Binding IsCallPanelVisible}"
                                             ClipToBounds="True"
@@ -1894,7 +1995,7 @@
                                HorizontalAlignment="Right" IsVisible="{Binding !IsCallPanelVisible}">
                             <Button Classes="ghost icon"
                                     ToolTip.Tip="Voice call" Command="{Binding StartCallCommand}"
-                                    VerticalAlignment="Center">
+                                    IsVisible="{Binding CanStartCall}" VerticalAlignment="Center">
                                 <materialIcons:MaterialIcon Kind="PhoneOutline" Width="19" Height="19" />
                             </Button>
                         </Panel>
@@ -2548,12 +2649,6 @@
                                                                    Foreground="{Binding BubbleMutedBrush}" />
                                                     </StackPanel>
 
-                                                    <StackPanel Spacing="4" IsVisible="{Binding ShowLegacyPlaceholder}">
-                                                        <TextBlock Text="This message can't be displayed on this newer version of Wisp."
-                                                                   FontSize="13" FontStyle="Italic" TextWrapping="Wrap" MaxWidth="340"
-                                                                   Foreground="{Binding BubbleMutedBrush}" />
-                                                    </StackPanel>
-
                                                     <TextBlock FontSize="14"
                                                                Foreground="{Binding BubbleForegroundBrush}"
                                                                TextWrapping="Wrap" IsVisible="{Binding ShowText}"
@@ -2561,6 +2656,39 @@
                                                                behaviors:MessageTextBehavior.MentionCommand="{Binding OpenMentionCommand}"
                                                                behaviors:MessageTextBehavior.LinkCommand="{Binding OpenLinkCommand}"
                                                                behaviors:MessageTextBehavior.Segments="{Binding TextSegments}" />
+
+                                                    <StackPanel Spacing="5" IsVisible="{Binding HasBotButtons}" Margin="0,3,0,2">
+                                                        <ItemsControl ItemsSource="{Binding PrimaryBotButtons}"
+                                                                      IsVisible="{Binding HasPrimaryBotButtons}">
+                                                            <ItemsControl.ItemTemplate>
+                                                                <DataTemplate>
+                                                                    <Button Classes="botButton primary"
+                                                                            HorizontalAlignment="Stretch"
+                                                                            Command="{Binding ClickCommand}">
+                                                                        <TextBlock Text="{Binding Text}" TextWrapping="Wrap" />
+                                                                    </Button>
+                                                                </DataTemplate>
+                                                            </ItemsControl.ItemTemplate>
+                                                        </ItemsControl>
+                                                        <ItemsControl ItemsSource="{Binding SecondaryBotButtons}"
+                                                                      IsVisible="{Binding HasSecondaryBotButtons}">
+                                                            <ItemsControl.ItemsPanel>
+                                                                <ItemsPanelTemplate>
+                                                                    <WrapPanel />
+                                                                </ItemsPanelTemplate>
+                                                            </ItemsControl.ItemsPanel>
+                                                            <ItemsControl.ItemTemplate>
+                                                                <DataTemplate>
+                                                                    <Button Classes="botButton secondary"
+                                                                            Classes.danger="{Binding IsDanger}"
+                                                                            Width="170" Margin="0,0,6,6"
+                                                                            Command="{Binding ClickCommand}">
+                                                                        <TextBlock Text="{Binding Text}" TextWrapping="Wrap" />
+                                                                    </Button>
+                                                                </DataTemplate>
+                                                            </ItemsControl.ItemTemplate>
+                                                        </ItemsControl>
+                                                    </StackPanel>
 
                                                     <Button Padding="0" Margin="0,2,0,0"
                                                             Background="Transparent" BorderThickness="0"
@@ -2812,19 +2940,19 @@
                                         </Popup.Styles>
                                         <Border Classes="attachMenu">
                                             <StackPanel>
-                                                <Button Classes="attachRow" Command="{Binding AttachMenuPhotoCommand}">
+                                                <Button Classes="attachRow" Command="{Binding AttachMenuPhotoCommand}" IsEnabled="{Binding MediaEnabled}">
                                                     <StackPanel Orientation="Horizontal" Spacing="10">
                                                         <materialIcons:MaterialIcon Kind="ImageOutline" Width="16" Height="16" />
                                                         <TextBlock Text="Photo or video" VerticalAlignment="Center" />
                                                     </StackPanel>
                                                 </Button>
-                                                <Button Classes="attachRow" Command="{Binding AttachMenuDocumentCommand}">
+                                                <Button Classes="attachRow" Command="{Binding AttachMenuDocumentCommand}" IsEnabled="{Binding MediaEnabled}">
                                                     <StackPanel Orientation="Horizontal" Spacing="10">
                                                         <materialIcons:MaterialIcon Kind="FileDocumentOutline" Width="16" Height="16" />
                                                         <TextBlock Text="Document" VerticalAlignment="Center" />
                                                     </StackPanel>
                                                 </Button>
-                                                <Button Classes="attachRow" Command="{Binding AttachMenuPollCommand}">
+                                                <Button Classes="attachRow" Command="{Binding AttachMenuPollCommand}" IsEnabled="{Binding MessagesEnabled}">
                                                     <StackPanel Orientation="Horizontal" Spacing="10">
                                                         <materialIcons:MaterialIcon Kind="Poll" Width="16" Height="16" />
                                                         <TextBlock Text="Poll" VerticalAlignment="Center" />
@@ -2838,7 +2966,7 @@
                                 <Grid Grid.Column="1">
                                     <TextBox x:Name="MessageBox" Classes="message" Margin="0,0,8,0"
                                              AcceptsReturn="True" TextWrapping="Wrap" Watermark="Write a message…"
-                                             Text="{Binding DraftText}" />
+                                             Text="{Binding DraftText}" IsEnabled="{Binding MessagesEnabled}" />
 
                                     <Popup x:Name="EmojiPopup" IsOpen="{Binding IsEmojiOpen, Mode=TwoWay}"
                                            PlacementTarget="{Binding #EmojiButton}" PlacementMode="Top"
@@ -2932,7 +3060,7 @@
                                 </Grid>
 
                                 <Button Grid.Column="2" x:Name="VoiceMic" Classes="ghost icon" Margin="8,0,0,0"
-                                        ToolTip.Tip="Hold to record a voice message">
+                                        ToolTip.Tip="Hold to record a voice message" IsEnabled="{Binding MediaEnabled}">
                                     <materialIcons:MaterialIcon Kind="Microphone" Width="18" Height="18" />
                                     <Button.ContextMenu>
                                         <ContextMenu>
@@ -3006,6 +3134,9 @@
                             <TextBlock Text="{Binding PeerHandle}" FontSize="13"
                                        Foreground="{DynamicResource MutedBrush}" TextAlignment="Center"
                                        Margin="0,4,0,0" />
+                            <TextBlock Text="BOT" FontSize="10" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource AccentBrush}" TextAlignment="Center"
+                                       Margin="0,6,0,0" IsVisible="{Binding SelectedChat.IsBot}" />
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="7"
                                         Margin="0,12,0,0">
                                 <Ellipse Width="9" Height="9" VerticalAlignment="Center"
@@ -3344,6 +3475,167 @@
                 </Grid>
             </Border>
 
+            <Border Grid.ColumnSpan="4" Background="{DynamicResource BgBrush}" IsVisible="{Binding IsServicesOpen}"
+                    ZIndex="27">
+                <Grid RowDefinitions="Auto,Auto,*">
+                    <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="40,30,40,0">
+                        <StackPanel>
+                            <TextBlock Text="Services" FontSize="23" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource TextBrush}" />
+                            <TextBlock Text="Small tools built into Wisp" FontSize="12"
+                                       Foreground="{DynamicResource MutedBrush}" Margin="0,4,0,0" />
+                        </StackPanel>
+                        <Button Grid.Column="1" Classes="secondary" Content="Close"
+                                Command="{Binding CloseServicesCommand}" VerticalAlignment="Center" />
+                    </Grid>
+                    <WrapPanel Grid.Row="1" Margin="40,18,40,0">
+                        <Button Classes="serviceTab" Classes.active="{Binding IsBotServiceSelected}"
+                                Content="Bot Creator" Command="{Binding SelectServiceCommand}"
+                                CommandParameter="bot" Margin="0,0,8,8" />
+                        <Button Classes="serviceTab" Classes.active="{Binding IsWallgenServiceSelected}"
+                                Content="Wallgen" Command="{Binding SelectServiceCommand}"
+                                CommandParameter="wallgen" Margin="0,0,0,8" IsVisible="{Binding WallgenEnabled}" />
+                    </WrapPanel>
+                    <ScrollViewer Grid.Row="2" Margin="0,8,0,0">
+                        <StackPanel Margin="40,16,40,40" MaxWidth="760" HorizontalAlignment="Left" Spacing="16">
+                            <WrapPanel IsVisible="{Binding IsBotServiceSelected}">
+                                <Border Classes="serviceTile" Padding="20" CornerRadius="14" Background="{DynamicResource SurfaceBrush}"
+                                        BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
+                                    <StackPanel Spacing="8">
+                                        <TextBlock Text="Wisp Bot Creator" FontSize="18" FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource TextBrush}" />
+                                        <TextBlock Text="Create your own in-app Wisp bot, get an API key and connect it to your messages. No Telegram bot required."
+                                                   FontSize="12.5" TextWrapping="Wrap"
+                                                   Foreground="{DynamicResource MutedBrush}" />
+                                        <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,4,0,0">
+                                            <Border CornerRadius="8" Padding="8,4" Background="{DynamicResource AccentSoftBrush}">
+                                                <TextBlock Text="In-app bots" FontSize="11" Foreground="{DynamicResource AccentBrush}" />
+                                            </Border>
+                                            <Border CornerRadius="8" Padding="8,4" Background="{DynamicResource SurfaceHoverBrush}">
+                                                <TextBlock Text="API key access" FontSize="11" Foreground="{DynamicResource MutedBrush}" />
+                                            </Border>
+                                        </StackPanel>
+                                    </StackPanel>
+                                </Border>
+
+                                <Border Classes="serviceTile" Padding="20" CornerRadius="14" Background="{DynamicResource SurfaceBrush}"
+                                        BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
+                                    <StackPanel Spacing="10">
+                                        <TextBlock Text="Create a bot" FontSize="15" FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource TextBrush}" />
+                                        <TextBlock Text="Bot name" FontSize="12" Foreground="{DynamicResource MutedBrush}" />
+                                        <TextBox Classes="field" Text="{Binding BotName}" Watermark="For example: Order notifications"
+                                                 MaxLength="50" />
+                                        <TextBlock Text="Description (optional)" FontSize="12"
+                                                   Foreground="{DynamicResource MutedBrush}" />
+                                        <TextBox Classes="field" Text="{Binding BotDescription}"
+                                                 Watermark="What does your bot help with?" MaxLength="300" />
+                                        <TextBlock Text="Greeting (optional)" FontSize="12"
+                                                   Foreground="{DynamicResource MutedBrush}" />
+                                        <TextBox Classes="field" Text="{Binding BotGreeting}"
+                                                 Watermark="Hello! Choose an action" MaxLength="1000" />
+                                        <TextBlock Text="Capabilities: time, weather, echo" FontSize="12"
+                                                   Foreground="{DynamicResource MutedBrush}" />
+                                        <TextBox Classes="field" Text="{Binding BotCapabilities}"
+                                                 Watermark="time,weather,echo" MaxLength="200" />
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <Button Classes="secondary" Content="Create bot" Height="34" MinHeight="0"
+                                                    Padding="14,0" FontSize="12.5" HorizontalAlignment="Left"
+                                                    IsEnabled="{Binding BotCreationEnabled}" Command="{Binding CreateBotCommand}" />
+                                            <Button Classes="secondary" Content="Open test bot" Height="34" MinHeight="0"
+                                                    Padding="14,0" FontSize="12.5" HorizontalAlignment="Left"
+                                                    IsEnabled="{Binding !ProfileBusy}" Command="{Binding CreateTestBotCommand}" />
+                                        </StackPanel>
+                                        <TextBlock Text="{Binding BotsStatus}" FontSize="12"
+                                                   Foreground="{DynamicResource FaintBrush}" TextWrapping="Wrap"
+                                                   IsVisible="{Binding HasBotsStatus}" />
+                                    </StackPanel>
+                                </Border>
+
+                                <Border Classes="serviceTile" Background="{DynamicResource AccentSoftBrush}" CornerRadius="12"
+                                        Padding="16" IsVisible="{Binding HasCreatedApiKey}">
+                                    <StackPanel Spacing="6">
+                                        <TextBlock Text="API key (shown once)" FontSize="12" FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource AccentBrush}" />
+                                        <TextBlock Text="{Binding CreatedApiKey}" FontSize="12"
+                                                   Foreground="{DynamicResource TextBrush}" TextWrapping="Wrap"
+                                                   FontFamily="Cascadia Mono, Consolas, monospace" />
+                                        <TextBlock Text="Use it as the X-Bot-Api-Key header when calling the bot API. Copy it now — it will not be shown again."
+                                                   FontSize="11.5" Foreground="{DynamicResource MutedBrush}"
+                                                   TextWrapping="Wrap" />
+                                    </StackPanel>
+                                </Border>
+
+                                <Border Classes="serviceTile" Padding="20" CornerRadius="14" Background="{DynamicResource SurfaceBrush}"
+                                        BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
+                                    <StackPanel Spacing="10">
+                                        <TextBlock Text="Your bots" FontSize="15" FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource TextBrush}" />
+                                        <ItemsControl ItemsSource="{Binding Bots}">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <Border BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
+                                                            CornerRadius="10" Padding="12,10" Margin="0,0,0,8">
+                                                        <Grid ColumnDefinitions="*,Auto">
+                                                            <StackPanel>
+                                                                <TextBlock Text="{Binding Title}" FontSize="13"
+                                                                           FontWeight="SemiBold"
+                                                                           Foreground="{DynamicResource TextBrush}" />
+                                                                <TextBlock Text="{Binding Description}" FontSize="11.5"
+                                                                           Foreground="{DynamicResource MutedBrush}"
+                                                                           TextWrapping="Wrap" Margin="0,2,0,0" />
+                                                                <TextBlock Text="{Binding Capabilities}" FontSize="10.5"
+                                                                           Foreground="{DynamicResource AccentBrush}" Margin="0,2,0,0" />
+                                                                <TextBlock Text="{Binding CreatedText}" FontSize="10.5"
+                                                                           Foreground="{DynamicResource FaintBrush}" />
+                                                            </StackPanel>
+                                                            <Button Grid.Column="1" Classes="ghost" Content="Delete"
+                                                                    Height="30" MinHeight="0" Padding="10,0" FontSize="12"
+                                                                    VerticalAlignment="Center"
+                                                                    Click="DeleteBotButton_Click" />
+                                                        </Grid>
+                                                    </Border>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </StackPanel>
+                                </Border>
+
+                                <Border Classes="serviceTile" Padding="20" CornerRadius="14" Background="{DynamicResource SurfaceBrush}"
+                                        BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
+                                    <StackPanel Spacing="8">
+                                        <TextBlock Text="How it works" FontSize="15" FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource TextBrush}" />
+                                        <TextBlock Text="1. Create a bot and copy its API key.  2. POST /api/v1/bot-api/{botId}/send with userId, text and optional buttons.  3. Button clicks are delivered to the bot as callbackData."
+                                                   FontSize="12" TextWrapping="Wrap"
+                                                   Foreground="{DynamicResource MutedBrush}" />
+                                    </StackPanel>
+                                </Border>
+                            </WrapPanel>
+
+                        </StackPanel>
+                    </ScrollViewer>
+                </Grid>
+            </Border>
+
+            <Border Grid.ColumnSpan="4" Background="{DynamicResource BgBrush}"
+                    IsVisible="{Binding IsWallgenServiceSelected}" ZIndex="30">
+                <Grid ColumnDefinitions="*,Auto">
+                    <ContentControl x:Name="WallgenWebViewHost" Grid.Column="0"
+                                    HorizontalContentAlignment="Stretch"
+                                    VerticalContentAlignment="Stretch" />
+                    <Border Grid.Column="1" Width="76" Background="{DynamicResource SurfaceBrush}"
+                            BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1,0,0,0">
+                        <Grid RowDefinitions="Auto,*">
+                            <Button Grid.Row="0" Classes="wallgenClose" Content="×"
+                                    HorizontalAlignment="Right" VerticalAlignment="Top"
+                                    Margin="0,12,12,0" Command="{Binding CloseServicesCommand}"
+                                    ToolTip.Tip="Close Wallgen" />
+                        </Grid>
+                    </Border>
+                </Grid>
+            </Border>
+
             <Border Grid.ColumnSpan="4" Background="{DynamicResource BgBrush}" IsVisible="{Binding IsSettingsOpen}"
                     ZIndex="27">
                 <Grid RowDefinitions="Auto,*">
@@ -3441,6 +3733,8 @@
                                             </DataTemplate>
                                         </ItemsControl.ItemTemplate>
                                     </ItemsControl>
+                                    <Button Classes="secondary" Content="Выбрать обои Wallgen"
+                                            Command="{Binding OpenWallgenCommand}" HorizontalAlignment="Left" />
                                     <Grid ColumnDefinitions="160,*" Margin="0,4,0,0">
                                         <TextBlock Text="Dim" VerticalAlignment="Center"
                                                    Foreground="{DynamicResource MutedBrush}" />
@@ -3599,12 +3893,12 @@
                                     <StackPanel Orientation="Horizontal" Spacing="4">
                                         <Button Classes="ghost" Content="Change banner" Height="30" MinHeight="0"
                                                 Padding="12,0" FontSize="12"
-                                                IsEnabled="{Binding !ProfileBusy}"
+                                                IsEnabled="{Binding ProfileEditingEnabled}"
                                                 Command="{Binding UploadBannerCommand}" />
                                         <Button Classes="ghost" Content="Remove" Height="30" MinHeight="0"
                                                 Padding="12,0" FontSize="12"
                                                 IsVisible="{Binding HasUploadedBanner}"
-                                                IsEnabled="{Binding !ProfileBusy}"
+                                                IsEnabled="{Binding ProfileEditingEnabled}"
                                                 Command="{Binding RemoveBannerCommand}" />
                                     </StackPanel>
                                 </Border>
@@ -3653,12 +3947,12 @@
                                         VerticalAlignment="Bottom" Margin="0,0,0,4">
                                 <Button Classes="secondary" Content="Upload avatar" Height="34" MinHeight="0"
                                         Padding="12,0" FontSize="12.5"
-                                        IsEnabled="{Binding !ProfileBusy}"
+                                        IsEnabled="{Binding ProfileEditingEnabled}"
                                         Command="{Binding UploadAvatarCommand}" />
                                 <Button Classes="ghost" Content="Remove avatar" Height="34" MinHeight="0"
                                         Padding="12,0" FontSize="12.5"
                                         IsVisible="{Binding HasUploadedAvatar}"
-                                        IsEnabled="{Binding !ProfileBusy}"
+                                        IsEnabled="{Binding ProfileEditingEnabled}"
                                         Command="{Binding RemoveAvatarCommand}" />
                             </StackPanel>
                         </Grid>
@@ -3698,6 +3992,121 @@
                                 <TextBox Classes="field" Height="104" MaxLength="300" AcceptsReturn="True"
                                          TextWrapping="Wrap" VerticalContentAlignment="Top" Padding="10,9"
                                          Watermark="A few words about you" Text="{Binding ProfileBio}" />
+
+                                <TextBlock Text="DATE OF BIRTH" FontSize="10.5" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource FaintBrush}" Margin="0,18,0,10" />
+                                <Grid ColumnDefinitions="*,Auto">
+                                    <DatePicker SelectedDate="{Binding ProfileBirthDateValue}"
+                                                HorizontalAlignment="Stretch" />
+                                    <Button Grid.Column="1" Classes="ghost" Content="Clear"
+                                            Height="34" MinHeight="0" Padding="12,0" FontSize="12"
+                                            VerticalAlignment="Center" Command="{Binding ClearBirthDateCommand}" />
+                                </Grid>
+                                <ToggleButton Classes="birthSwitch" IsChecked="{Binding ProfileShowBirthDate}"
+                                              Margin="0,12,0,0" Cursor="Hand" Focusable="False">
+                                    <ToggleButton.Styles>
+                                        <Style Selector="ToggleButton.birthSwitch /template/ Border#PART_Track">
+                                            <Setter Property="Transitions">
+                                                <Transitions>
+                                                    <BrushTransition Property="Background" Duration="0:0:0.18" />
+                                                </Transitions>
+                                            </Setter>
+                                        </Style>
+                                        <Style Selector="ToggleButton.birthSwitch /template/ Border#PART_Thumb">
+                                            <Setter Property="RenderTransform" Value="translateX(0px)" />
+                                            <Setter Property="Transitions">
+                                                <Transitions>
+                                                    <TransformOperationsTransition Property="RenderTransform"
+                                                                                    Duration="0:0:0.18"
+                                                                                    Easing="CubicEaseOut" />
+                                                </Transitions>
+                                            </Setter>
+                                        </Style>
+                                        <Style Selector="ToggleButton.birthSwitch:checked /template/ Border#PART_Track">
+                                            <Setter Property="Background" Value="{DynamicResource AccentBrush}" />
+                                        </Style>
+                                        <Style Selector="ToggleButton.birthSwitch:checked /template/ Border#PART_Thumb">
+                                            <Setter Property="RenderTransform" Value="translateX(18px)" />
+                                            <Setter Property="Background" Value="{DynamicResource PrimaryForegroundBrush}" />
+                                        </Style>
+                                    </ToggleButton.Styles>
+                                    <ToggleButton.Template>
+                                        <ControlTemplate>
+                                            <Grid ColumnDefinitions="Auto,*">
+                                                <Border x:Name="PART_Track" Width="42" Height="24" CornerRadius="12"
+                                                        Background="{DynamicResource SearchFieldBrush}"
+                                                        VerticalAlignment="Center">
+                                                    <Border x:Name="PART_Thumb" Width="18" Height="18" CornerRadius="9"
+                                                            HorizontalAlignment="Left" Margin="3"
+                                                            Background="{DynamicResource MutedBrush}" />
+                                                </Border>
+                                                <TextBlock Grid.Column="1" Margin="12,0,0,0"
+                                                           VerticalAlignment="Center"
+                                                           Text="Show birth date"
+                                                           FontSize="12.5"
+                                                           Foreground="{DynamicResource MutedBrush}" />
+                                            </Grid>
+                                        </ControlTemplate>
+                                    </ToggleButton.Template>
+                                </ToggleButton>
+
+                                <Grid ColumnDefinitions="*,Auto" Margin="0,18,0,10">
+                                    <TextBlock Text="SESSIONS" FontSize="10.5" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource FaintBrush}"
+                                               VerticalAlignment="Center" />
+                                    <Button Grid.Column="1" Classes="ghost" Content="Revoke others"
+                                            Height="28" MinHeight="0" Padding="10,0" FontSize="12"
+                                            Click="RevokeOthersButton_Click" />
+                                </Grid>
+                                <TextBlock Text="{Binding SessionsStatus}" FontSize="12"
+                                           Foreground="{DynamicResource FaintBrush}" TextWrapping="Wrap"
+                                           IsVisible="{Binding HasSessionsStatus}" />
+                                <ItemsControl ItemsSource="{Binding Sessions}" Margin="0,4,0,0">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
+                                                    CornerRadius="10" Padding="12,10" Margin="0,0,0,8">
+                                                <Grid ColumnDefinitions="*,Auto">
+                                                    <StackPanel>
+                                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                                            <TextBlock Text="{Binding Title}" FontSize="13"
+                                                                       FontWeight="SemiBold"
+                                                                       Foreground="{DynamicResource TextBrush}"
+                                                                       TextTrimming="CharacterEllipsis" />
+                                                            <Border CornerRadius="8" Padding="6,2"
+                                                                    Background="{DynamicResource AccentSoftBrush}"
+                                                                    IsVisible="{Binding Current}"
+                                                                    VerticalAlignment="Center">
+                                                                <TextBlock Text="This device" FontSize="10.5"
+                                                                           Foreground="{DynamicResource AccentBrush}" />
+                                                            </Border>
+                                                        </StackPanel>
+                                                        <TextBlock Text="{Binding PlatformText}" FontSize="11.5"
+                                                                   Foreground="{DynamicResource MutedBrush}"
+                                                                   Margin="0,2,0,0" />
+                                                        <TextBlock Text="{Binding LocationText}" FontSize="11.5"
+                                                                   Foreground="{DynamicResource MutedBrush}" />
+                                                        <TextBlock Text="{Binding LastSeenText}" FontSize="11.5"
+                                                                   Foreground="{DynamicResource FaintBrush}"
+                                                                   Margin="0,2,0,0" />
+                                                        <TextBlock Text="{Binding CreatedText}" FontSize="10.5"
+                                                                   Foreground="{DynamicResource FaintBrush}" />
+                                                        <TextBlock Text="{Binding UserAgent}" FontSize="10.5"
+                                                                   Foreground="{DynamicResource FaintBrush}"
+                                                                   TextTrimming="CharacterEllipsis"
+                                                                   ToolTip.Tip="{Binding UserAgent}" />
+                                                    </StackPanel>
+                                                    <Button Grid.Column="1" Classes="ghost" Content="Revoke"
+                                                            Height="30" MinHeight="0" Padding="10,0" FontSize="12"
+                                                            VerticalAlignment="Center"
+                                                            IsVisible="{Binding !Current}"
+                                                            Click="RevokeSessionButton_Click" />
+                                                </Grid>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+
                             </StackPanel>
                         </ScrollViewer>
 
@@ -3711,7 +4120,7 @@
                                     <Button Classes="secondary" Content="Cancel" MinWidth="90"
                                             Command="{Binding CloseProfileCommand}" />
                                     <Button Classes="primary" Content="Save changes" MinWidth="130"
-                                            IsEnabled="{Binding !ProfileBusy}"
+                                            IsEnabled="{Binding ProfileEditingEnabled}"
                                             Command="{Binding SaveProfileCommand}" />
                                 </StackPanel>
                             </Grid>
@@ -3933,6 +4342,59 @@
             </Border>
 
         </Grid>
+
+        <Border Grid.Row="0" Grid.RowSpan="2" ZIndex="100"
+                IsVisible="{Binding IsBetaBannerOpen}" Background="#B3000000">
+            <Border Width="780" Height="600" Padding="24" CornerRadius="16"
+                    HorizontalAlignment="Center" VerticalAlignment="Center"
+                    Background="{DynamicResource BgBrush}"
+                    BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
+                    BoxShadow="0 12 36 0 #66000000">
+                <Grid RowDefinitions="Auto,*,Auto">
+                    <StackPanel Grid.Row="0" Spacing="6" Margin="0,0,0,16">
+                        <TextBlock Text="Wisp 1.2 beta" FontSize="24" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextBrush}" />
+                        <TextBlock Text="GoPing → Wisp · full changelog"
+                                   FontSize="13" Foreground="{DynamicResource AccentBrush}" />
+                        <TextBlock Text="Some features and design elements may still be rough. We are continuing to improve them in future updates."
+                                   FontSize="12" TextWrapping="Wrap"
+                                   Foreground="{DynamicResource MutedBrush}" />
+                    </StackPanel>
+                    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto"
+                                  HorizontalScrollBarVisibility="Disabled">
+                        <ItemsControl ItemsSource="{Binding BetaBannerSections}" HorizontalAlignment="Stretch">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border Margin="0,0,0,12" Padding="14" CornerRadius="10"
+                                            Background="#18000000"
+                                            BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
+                                        <StackPanel Spacing="8">
+                                            <TextBlock Text="{Binding Title}" FontSize="15" FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource AccentBrush}" TextWrapping="Wrap" />
+                                            <ItemsControl ItemsSource="{Binding Lines}">
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate>
+                                                        <TextBlock Text="{Binding}" FontSize="12" TextWrapping="Wrap"
+                                                                   LineHeight="18" Foreground="{DynamicResource TextBrush}" Margin="0,2" />
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                        </StackPanel>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </ScrollViewer>
+                    <Button Grid.Row="2" Content="Got it, continue"
+                            Command="{Binding CloseBetaBannerCommand}"
+                            HorizontalAlignment="Right" Margin="0,16,0,0" Padding="18,10"
+                            CornerRadius="10" FontSize="14" FontWeight="SemiBold"
+                            Background="{DynamicResource PrimaryBrush}"
+                            Foreground="{DynamicResource PrimaryForegroundBrush}"
+                            BorderThickness="0" Cursor="Hand" />
+                </Grid>
+            </Border>
+        </Border>
         </Grid>
     </Grid>
 </Window>

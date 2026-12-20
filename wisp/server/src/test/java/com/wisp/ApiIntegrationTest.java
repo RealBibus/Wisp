@@ -351,14 +351,14 @@ class ApiIntegrationTest {
         ResponseEntity<String> noState = rest.getForEntity(
                 "/api/v1/auth/github/callback", String.class);
         assertThat(noState.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(noState.getBody()).contains("Не удалось войти");
+        assertThat(noState.getBody()).contains("Вход не удался");
 
         JsonNode start = githubStart();
         String state = start.get("state").asText();
         ResponseEntity<String> cancelled = rest.getForEntity(
                 "/api/v1/auth/github/callback?error=access_denied&state=" + state, String.class);
         assertThat(cancelled.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(cancelled.getBody()).contains("Не удалось войти");
+        assertThat(cancelled.getBody()).contains("Вход не удался");
 
         ResponseEntity<JsonNode> afterCancel = rest.getForEntity(
                 "/api/v1/auth/github/poll?state=" + state, JsonNode.class);
@@ -478,7 +478,7 @@ class ApiIntegrationTest {
         JsonNode favorites = chatOfKind(chats, "favorites");
         String displayUrl = favorites.get("avatarDisplayUrl").asText();
 
-        assertThat(displayUrl).endsWith("/media/avatars/default/favorites.png");
+        assertThat(displayUrl).endsWith("/media/avatars/default/favorites-v3.png");
         ResponseEntity<byte[]> media = rest.getForEntity(
                 displayUrl.substring(PUBLIC_BASE.length()), byte[].class);
         assertThat(media.getStatusCode()).isEqualTo(HttpStatus.OK);
@@ -542,7 +542,9 @@ class ApiIntegrationTest {
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(response.getBody().get("items").isArray()).isTrue();
-        assertThat(response.getBody().get("items").size()).isEqualTo(1);
+        // Official bot (wisp_official) opens a direct chat on login, so the total
+        // list size is not fixed; count the favorites chat by identity instead.
+        assertThat(countOfKind(response.getBody().get("items"), "favorites")).isEqualTo(1);
         JsonNode favorites = chatOfKind(response.getBody().get("items"), "favorites");
         assertThat(favorites.get("title").asText()).isEqualTo("Favorites");
         assertThat(favorites.get("peerUserId").isNull()).isTrue();
@@ -560,7 +562,8 @@ class ApiIntegrationTest {
 
         JsonNode second = authed(HttpMethod.GET, "/api/v1/chats", alice.accessToken(), null)
                 .getBody().get("items");
-        assertThat(second.size()).isEqualTo(1);
+        // The official bot direct chat is expected alongside favorites.
+        assertThat(countOfKind(second, "favorites")).isEqualTo(1);
         assertThat(chatOfKind(second, "favorites").get("id").asText()).isEqualTo(favoritesId);
 
         ResponseEntity<JsonNode> sent = authed(HttpMethod.POST,
@@ -624,6 +627,37 @@ class ApiIntegrationTest {
         throw new AssertionError("Chat not found: " + kind);
     }
 
+    private int countOfKind(JsonNode items, String kind) {
+        int count = 0;
+        for (JsonNode item : items) {
+            if (kind.equals(item.path("kind").asText())) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private int countOfDirectWith(JsonNode items, String username) {
+        int count = 0;
+        for (JsonNode item : items) {
+            if ("direct".equals(item.path("kind").asText())
+                    && username.equals(item.path("username").asText())) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private JsonNode directChatWith(JsonNode items, String username) {
+        for (JsonNode item : items) {
+            if ("direct".equals(item.path("kind").asText())
+                    && username.equals(item.path("username").asText())) {
+                return item;
+            }
+        }
+        throw new AssertionError("Direct chat not found with: " + username);
+    }
+
     @Test
     void messagesAreEncryptedWithGostAndVisibleToBothMembers() {
         AuthData alice = tokenLogin(issueToken());
@@ -643,12 +677,12 @@ class ApiIntegrationTest {
 
         assertThat(sent.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         assertThat(sent.getBody().get("text").asText()).isEqualTo(plain);
-        assertThat(sent.getBody().get("algorithm").asText())
-                .isEqualTo("GOST34.12-2015/KUZNYECHIK/CTR");
+        assertThat(sent.getBody().get("algorithm").asText()).isEqualTo("plain");
         assertThat(sent.getBody().get("sender").get("id").asText()).isEqualTo(alice.id());
 
         var stored = jdbc.queryForMap(
-                "SELECT ciphertext, nonce, mac FROM messages WHERE chat_id = ?", chatId);
+                "SELECT ciphertext, nonce, mac, algorithm FROM messages WHERE chat_id = ?", chatId);
+        assertThat((String) stored.get("algorithm")).isEqualTo("GOST34.12-2015/KUZNYECHIK/CTR");
         byte[] ciphertext = Base64.getDecoder().decode((String) stored.get("ciphertext"));
         assertThat(ciphertext).isNotEqualTo(plain.getBytes(java.nio.charset.StandardCharsets.UTF_8));
         assertThat(new String(ciphertext, java.nio.charset.StandardCharsets.UTF_8))
@@ -725,8 +759,11 @@ class ApiIntegrationTest {
         assertThat(fromBob).isEqualTo(first);
         JsonNode chats = authed(HttpMethod.GET, "/api/v1/chats", alice.accessToken(), null)
                 .getBody().get("items");
-        assertThat(chats.size()).isEqualTo(2);
-        assertThat(chatOfKind(chats, "direct").get("id").asText()).isEqualTo(first);
+        // Favorites + direct chat with Bob + the official bot chat created at login:
+        // count chats by identity instead of the total list size.
+        assertThat(countOfKind(chats, "favorites")).isEqualTo(1);
+        assertThat(countOfDirectWith(chats, bob.username())).isEqualTo(1);
+        assertThat(directChatWith(chats, bob.username()).get("id").asText()).isEqualTo(first);
     }
 
     @Test
@@ -1196,5 +1233,112 @@ class ApiIntegrationTest {
         assertThat(lines.isArray()).isTrue();
         assertThat(lines.size()).isGreaterThan(0);
         assertThat(lines.get(lines.size() - 1).asText()).contains("http request");
+    }
+
+    private ResponseEntity<JsonNode> adminJson(HttpMethod method, String path, String json) {
+        HttpHeaders headers = new HttpHeaders();
+        headers.set("X-Admin-Secret", ADMIN_SECRET);
+        if (json != null) {
+            headers.setContentType(MediaType.APPLICATION_JSON);
+        }
+        return rest.exchange(path, method, new HttpEntity<>(json, headers), JsonNode.class);
+    }
+
+    @Test
+    void serviceTogglesAreExposedInClientConfig() {
+        AuthData auth = tokenLogin(issueToken());
+        JsonNode config = authed(HttpMethod.GET, "/api/v1/client-config",
+                auth.accessToken(), null).getBody();
+        JsonNode toggles = config.get("serviceToggles");
+        assertThat(toggles.isObject()).isTrue();
+        for (String service : new String[]{"login_telegram", "login_github", "login_server_token",
+                "send_messages", "send_media", "edit_profile", "create_bots", "wallgen"}) {
+            assertThat(toggles.has(service)).as(service).isTrue();
+            assertThat(toggles.get(service).asBoolean()).as(service).isTrue();
+        }
+    }
+
+    @Test
+    void adminCanManageServiceTogglesAndEnforcementApplies() {
+        ResponseEntity<JsonNode> missing = rest.getForEntity("/api/v1/admin/services", JsonNode.class);
+        assertThat(missing.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+
+        ResponseEntity<JsonNode> listed = adminJson(HttpMethod.GET, "/api/v1/admin/services", null);
+        assertThat(listed.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(listed.getBody().get("items").size()).isEqualTo(8);
+
+        AuthData auth = tokenLogin(issueToken());
+        String favorites = favoritesChatId(auth);
+
+        try {
+            ResponseEntity<JsonNode> updated = adminJson(HttpMethod.PUT,
+                    "/api/v1/admin/services/create_bots", "{\"enabled\":false}");
+            assertThat(updated.getStatusCode()).isEqualTo(HttpStatus.OK);
+            assertThat(updated.getBody().get("enabled").asBoolean()).isFalse();
+
+            ResponseEntity<JsonNode> botRejected = authed(HttpMethod.POST, "/api/v1/bots",
+                    auth.accessToken(), "{}");
+            assertThat(botRejected.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+            assertThat(botRejected.getBody().get("error").get("code").asText())
+                    .isEqualTo("SERVICE_DISABLED");
+
+            ResponseEntity<JsonNode> unknown = adminJson(HttpMethod.PUT,
+                    "/api/v1/admin/services/no_such_service", "{\"enabled\":false}");
+            assertThat(unknown.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+            assertThat(unknown.getBody().get("error").get("code").asText())
+                    .isEqualTo("UNKNOWN_SERVICE");
+
+            adminJson(HttpMethod.PUT, "/api/v1/admin/services/send_messages", "{\"enabled\":false}");
+            ResponseEntity<JsonNode> messageRejected = authed(HttpMethod.POST,
+                    "/api/v1/chats/" + favorites + "/messages", auth.accessToken(), "{\"text\":\"hi\"}");
+            assertThat(messageRejected.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+            assertThat(messageRejected.getBody().get("error").get("code").asText())
+                    .isEqualTo("SERVICE_DISABLED");
+
+            // login_server_token off: new token logins rejected, refresh keeps working
+            String raw = issueToken();
+            adminJson(HttpMethod.PUT, "/api/v1/admin/services/login_server_token", "{\"enabled\":false}");
+            ResponseEntity<JsonNode> loginRejected = rest.postForEntity("/api/v1/auth/token",
+                    jsonEntity("{\"token\":\"" + raw + "\"}"), JsonNode.class);
+            assertThat(loginRejected.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+            assertThat(loginRejected.getBody().get("error").get("code").asText())
+                    .isEqualTo("SERVICE_DISABLED");
+
+            ResponseEntity<JsonNode> refreshed = rest.postForEntity("/api/v1/auth/refresh",
+                    jsonEntity("{\"refreshToken\":\"" + auth.refreshToken() + "\"}"), JsonNode.class);
+            assertThat(refreshed.getStatusCode()).isEqualTo(HttpStatus.OK);
+        } finally {
+            adminJson(HttpMethod.PUT, "/api/v1/admin/services/create_bots", "{\"enabled\":true}");
+            adminJson(HttpMethod.PUT, "/api/v1/admin/services/send_messages", "{\"enabled\":true}");
+            adminJson(HttpMethod.PUT, "/api/v1/admin/services/login_server_token", "{\"enabled\":true}");
+        }
+
+        assertThat(authed(HttpMethod.POST, "/api/v1/chats/" + favorites + "/messages",
+                auth.accessToken(), "{\"text\":\"back\"}").getStatusCode()).isEqualTo(HttpStatus.CREATED);
+    }
+
+    @Test
+    void adminUserRoleCanBeGrantedAndRevoked() {
+        AuthData auth = tokenLogin(issueToken());
+        String path = "/api/v1/admin/users/" + auth.id() + "/admin";
+
+        ResponseEntity<JsonNode> initial = adminJson(HttpMethod.GET, path, null);
+        assertThat(initial.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(initial.getBody().get("username").asText()).isEqualTo(auth.username());
+        assertThat(initial.getBody().get("isAdmin").asBoolean()).isFalse();
+
+        try {
+            ResponseEntity<JsonNode> granted = adminJson(HttpMethod.PUT, path, "{\"admin\":true}");
+            assertThat(granted.getStatusCode()).isEqualTo(HttpStatus.OK);
+            assertThat(granted.getBody().get("isAdmin").asBoolean()).isTrue();
+
+            ResponseEntity<JsonNode> reread = adminJson(HttpMethod.GET, path, null);
+            assertThat(reread.getBody().get("isAdmin").asBoolean()).isTrue();
+        } finally {
+            adminJson(HttpMethod.PUT, path, "{\"admin\":false}");
+        }
+
+        ResponseEntity<JsonNode> revoked = adminJson(HttpMethod.GET, path, null);
+        assertThat(revoked.getBody().get("isAdmin").asBoolean()).isFalse();
     }
 }

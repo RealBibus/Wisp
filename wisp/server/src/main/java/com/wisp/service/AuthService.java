@@ -10,8 +10,11 @@ import com.wisp.repository.ServerTokenRepository.StoredServerToken;
 import com.wisp.repository.SessionRepository;
 import com.wisp.repository.UserRepository;
 import com.wisp.security.TokenService;
+import com.wisp.service.official.OfficialBotService;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -39,11 +42,22 @@ public class AuthService {
     private final ServerTokenService serverTokens;
     private final DefaultAvatarService avatars;
     private final com.wisp.media.MediaStore mediaStore;
+    private final OfficialBotService officialBotMessages;
     private final Duration refreshTtl;
     private final SecureRandom random = new SecureRandom();
     private final ConcurrentHashMap<UUID, Object> activationLocks = new ConcurrentHashMap<>();
 
-    public record SessionMeta(String userAgent, String ip) {
+    public record SessionMeta(String userAgent, String ip, String device, String platform,
+                              String city, String api) {
+        public SessionMeta(String userAgent, String ip) {
+            this(userAgent, ip, "", "", null, "unknown");
+        }
+
+        public SessionMeta {
+            if (api == null || api.isBlank()) {
+                api = "unknown";
+            }
+        }
     }
 
     public record AuthResult(User user, String accessToken, String refreshToken, Instant expiresAt) {
@@ -58,13 +72,15 @@ public class AuthService {
                        ServerTokenService serverTokens,
                        DefaultAvatarService avatars,
                        com.wisp.media.MediaStore mediaStore,
-                       AppProperties properties) {
+                       AppProperties properties,
+                       OfficialBotService officialBotMessages) {
         this.users = users;
         this.sessions = sessions;
         this.tokens = tokens;
         this.serverTokens = serverTokens;
         this.avatars = avatars;
         this.mediaStore = mediaStore;
+        this.officialBotMessages = officialBotMessages;
         this.refreshTtl = properties.refreshTokenTtl();
     }
 
@@ -212,7 +228,7 @@ public class AuthService {
             throw ApiException.invalidRefreshToken();
         }
 
-        TokenService.Issued access = tokens.issue(user.id());
+        TokenService.Issued access = tokens.issue(user.id(), newSession.id());
         return new AuthResult(user, access.token(), refresh.raw(), access.expiresAt());
     }
 
@@ -259,8 +275,11 @@ public class AuthService {
 
             }
         }
+        String avatarUrl = profile.photoUrl() != null
+                && (profile.photoUrl().startsWith("https://") || profile.photoUrl().startsWith("http://"))
+                ? profile.photoUrl() : null;
         Instant now = Instant.now();
-        return new User(UUID.randomUUID(), username, nickname, "", avatarPath, null, null,
+        return new User(UUID.randomUUID(), username, nickname, "", avatarPath, avatarUrl, null,
                 null, Long.toString(profile.id()), avatars.randomColor(), now, now);
     }
 
@@ -338,8 +357,9 @@ public class AuthService {
 
     private AuthResult issue(User user, SessionMeta meta) {
         RefreshToken refresh = newRefreshToken();
-        createSession(user.id(), refresh.hash(), meta);
-        TokenService.Issued access = tokens.issue(user.id());
+        Session session = createSession(user.id(), refresh.hash(), meta);
+        TokenService.Issued access = tokens.issue(user.id(), session.id());
+        notifyOfficialBot(user, session, meta.api());
         return new AuthResult(user, access.token(), refresh.raw(), access.expiresAt());
     }
 
@@ -353,10 +373,40 @@ public class AuthService {
                 now,
                 null,
                 truncate(meta.userAgent(), 512),
-                truncate(meta.ip(), 64)
+                truncate(meta.ip(), 64),
+                truncate(meta.device(), 128),
+                truncate(meta.platform(), 64),
+                meta.city() == null || meta.city().isBlank() ? null : truncate(meta.city(), 128),
+                now
         );
         sessions.create(session);
         return session;
+    }
+
+    private void notifyOfficialBot(User user, Session session, String api) {
+        try {
+            if (TransactionSynchronizationManager.isSynchronizationActive()
+                    && TransactionSynchronizationManager.isActualTransactionActive()) {
+                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                    @Override
+                    public void afterCommit() {
+                        sendOfficialBotMessage(user, session, api);
+                    }
+                });
+            } else {
+                sendOfficialBotMessage(user, session, api);
+            }
+        } catch (RuntimeException ignored) {
+            // Official bot delivery must never break authentication.
+        }
+    }
+
+    private void sendOfficialBotMessage(User user, Session session, String api) {
+        try {
+            officialBotMessages.onLogin(user, session, api);
+        } catch (RuntimeException ignored) {
+            // The login has already committed; bot delivery is best effort.
+        }
     }
 
     private RefreshToken newRefreshToken() {

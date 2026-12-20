@@ -1,7 +1,13 @@
 package com.wisp.web.dto;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.annotation.JsonSetter;
+
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
 
 public final class ApiDtos {
 
@@ -14,7 +20,99 @@ public final class ApiDtos {
     public record RefreshRequest(String refreshToken) {
     }
 
-    public record UpdateProfileRequest(String nickname, String username, String bio) {
+    public record TelegramWidgetLoginRequest(
+            long id,
+            @JsonProperty("first_name") String firstName,
+            @JsonProperty("last_name") String lastName,
+            @JsonProperty("username") String username,
+            @JsonProperty("photo_url") String photoUrl,
+            @JsonProperty("auth_date") long authDate,
+            String hash
+    ) {
+    }
+
+    public static final class UpdateProfileRequest extends UpdateProfileSettingsRequest {
+        private String nickname;
+        private String username;
+        private String bio;
+
+        public UpdateProfileRequest() {
+        }
+
+        public UpdateProfileRequest(String nickname, String username, String bio) {
+            this.nickname = nickname;
+            this.username = username;
+            this.bio = bio;
+        }
+
+        @JsonSetter("nickname")
+        public void setNickname(String nickname) {
+            this.nickname = nickname;
+        }
+
+        @JsonSetter("username")
+        public void setUsername(String username) {
+            this.username = username;
+        }
+
+        @JsonSetter("bio")
+        public void setBio(String bio) {
+            this.bio = bio;
+        }
+
+        @JsonIgnore
+        public String nickname() {
+            return nickname;
+        }
+
+        @JsonIgnore
+        public String username() {
+            return username;
+        }
+
+        @JsonIgnore
+        public String bio() {
+            return bio;
+        }
+    }
+
+    public static class UpdateProfileSettingsRequest {
+        private LocalDate birthDate;
+        private Boolean showBirthDate;
+        private boolean birthDateSet;
+        private boolean showBirthDateSet;
+
+        @JsonSetter("birthDate")
+        public void setBirthDate(LocalDate birthDate) {
+            this.birthDate = birthDate;
+            this.birthDateSet = true;
+        }
+
+        @JsonSetter("showBirthDate")
+        public void setShowBirthDate(Boolean showBirthDate) {
+            this.showBirthDate = showBirthDate;
+            this.showBirthDateSet = true;
+        }
+
+        @JsonIgnore
+        public LocalDate birthDate() {
+            return birthDate;
+        }
+
+        @JsonIgnore
+        public Boolean showBirthDate() {
+            return showBirthDate;
+        }
+
+        @JsonIgnore
+        public boolean birthDateSet() {
+            return birthDateSet;
+        }
+
+        @JsonIgnore
+        public boolean showBirthDateSet() {
+            return showBirthDateSet;
+        }
     }
 
     public record UserEnvelope(UserDto user) {
@@ -34,6 +132,38 @@ public final class ApiDtos {
     }
 
     public record UserSearchResponse(List<UserDto> users) {
+    }
+
+    public record SessionListResponse(List<SessionDto> items) {
+    }
+
+    public record CreateBotRequest(String name, String description, String greeting, String capabilities) {
+    }
+
+    public record UpdateBotRequest(String name, String description, String greeting, String capabilities) {
+    }
+
+    public record BotCreatedResponse(BotDto bot, String apiKey) {
+    }
+
+    public record BotListResponse(List<BotDto> items) {
+    }
+
+    public record BotButtonDto(String text, String callbackData, String url, String style) {
+    }
+
+    public record BotSendRequest(String userId, String text, List<BotButtonDto> buttons) {
+    }
+
+    public record BotMessagePayload(String text, List<BotButtonDto> buttons) {
+    }
+
+    public record BotCallbackRequest(String messageId, String callbackData) {
+    }
+
+    /** Stored payload of a "bot_callback" message: the pressed button's label is kept
+     *  so clients can render a human-readable text instead of raw callback data. */
+    public record BotCallbackPayload(String messageId, String callbackData, String label) {
     }
 
     public record GithubStartResponse(String authorizeUrl, String state, Instant expiresAt) {
@@ -87,7 +217,10 @@ public final class ApiDtos {
             String avatarDisplayUrl,
             boolean pinned,
             boolean muted,
-            Instant mutedUntil
+            Instant mutedUntil,
+            String peerBio,
+            boolean isBot,
+            boolean systemBot
     ) {
     }
 
@@ -125,7 +258,23 @@ public final class ApiDtos {
     public record AdminLogsResponse(List<String> lines) {
     }
 
-    public record ClientConfigDto(boolean allowDeleteOthersMessages, LimitsDto limits) {
+    public record ServiceToggleDto(String service, boolean enabled) {
+    }
+
+    public record ServiceToggleListResponse(List<ServiceToggleDto> items) {
+    }
+
+    public record UpdateServiceToggleRequest(Boolean enabled) {
+    }
+
+    public record AdminUserDto(String id, String username, String nickname, boolean isAdmin) {
+    }
+
+    public record UpdateAdminRoleRequest(Boolean admin) {
+    }
+
+    public record ClientConfigDto(boolean allowDeleteOthersMessages, LimitsDto limits,
+                                  Map<String, Boolean> serviceToggles) {
     }
 
 
@@ -172,7 +321,9 @@ public final class ApiDtos {
             String pinScope,
             Instant editedAt,
             String forwardedFromSenderNickname,
-            String forwardedFromText
+            String forwardedFromText,
+            List<BotButtonDto> buttons,
+            String callbackData
     ) {
     }
 

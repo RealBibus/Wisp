@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.wisp.config.DeletePolicy;
 import com.wisp.config.LiveLimits;
+import com.wisp.crypto.MessageCipher;
 import com.wisp.domain.Message;
 import com.wisp.domain.User;
 import com.wisp.error.ApiException;
@@ -12,6 +13,8 @@ import com.wisp.media.MediaStore;
 import com.wisp.repository.ChatRepository;
 import com.wisp.repository.MessageRepository;
 import com.wisp.repository.UserRepository;
+import com.wisp.util.TextUtils;
+import com.wisp.web.dto.ApiDtos;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
@@ -20,10 +23,12 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.io.IOException;
 import java.time.Instant;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -42,7 +47,8 @@ public class MessageService {
 
     public static final String ALGORITHM_IGNIS = "ignis-v1";
     public static final String ALGORITHM_PLAIN = "plain";
-    public static final String LEGACY_GOST = "GOST34.12-2015/KUZNYECHIK/CTR";
+    /** At-rest algorithm for cloud-chat messages: GOST R 34.12-2015 Kuznyechik CTR + HMAC-SHA-256. */
+    public static final String ALGORITHM_GOST = "GOST34.12-2015/KUZNYECHIK/CTR";
     private static final int MAX_ENVELOPE_LENGTH = 12000;
     private static final Set<String> IGNIS_KINDS = Set.of("text", "ignis");
 
@@ -50,6 +56,7 @@ public class MessageService {
     private final MessageRepository messages;
     private final UserRepository users;
     private final ChatKeysService chatKeys;
+    private final MessageCipher messageCipher;
     private final DeletePolicy deletePolicy;
     private final Validation validation;
     private final LiveLimits limits;
@@ -58,6 +65,7 @@ public class MessageService {
                           MessageRepository messages,
                           UserRepository users,
                           ChatKeysService chatKeys,
+                          MessageCipher messageCipher,
                           DeletePolicy deletePolicy,
                           Validation validation,
                           LiveLimits limits) {
@@ -65,6 +73,7 @@ public class MessageService {
         this.messages = messages;
         this.users = users;
         this.chatKeys = chatKeys;
+        this.messageCipher = messageCipher;
         this.deletePolicy = deletePolicy;
         this.validation = validation;
         this.limits = limits;
@@ -129,8 +138,8 @@ public class MessageService {
             safeForwardedFrom = null;
         }
         String safeForwardedPreview = forwardedPreview == null ? null : forwardedPreview.strip();
-        if (safeForwardedPreview != null && safeForwardedPreview.length() > 300) {
-            safeForwardedPreview = safeForwardedPreview.substring(0, 299) + "…";
+        if (safeForwardedPreview != null) {
+            safeForwardedPreview = TextUtils.truncate(safeForwardedPreview, 300);
         }
 
         return storeMessage(userId, chatId, text, algorithm, kind, createdNow(), replyToId,
@@ -240,7 +249,17 @@ public class MessageService {
         }
 
         Instant editedAt = Instant.now();
-        messages.updateContent(messageId, chatKeys.seal(stored.chatId(), newText), "", "", editedAt);
+        if (ALGORITHM_GOST.equals(stored.algorithm())) {
+            MessageCipher.Sealed sealed = messageCipher.seal(newText);
+            messages.updateContent(messageId,
+                    Base64.getEncoder().encodeToString(sealed.ciphertext()),
+                    Base64.getEncoder().encodeToString(sealed.nonce()),
+                    Base64.getEncoder().encodeToString(sealed.mac()),
+                    editedAt);
+        } else {
+            // Ignis-конверты и legacy-записи: at-rest слой ChatKey чата.
+            messages.updateContent(messageId, chatKeys.seal(stored.chatId(), newText), "", "", editedAt);
+        }
         return messages.findById(messageId)
                 .map(m -> decrypt(m, userId, null))
                 .orElseThrow(ApiException::notFound);
@@ -267,17 +286,16 @@ public class MessageService {
                     "Зашифрованные сообщения пересылаются клиентом");
         }
 
-        // Расшифровываем at-rest слой исходного чата; в целевой чат запишется заново его ChatKey.
-        String originalText = chatKeys.open(fromChatId, stored.ciphertext());
-        if (LEGACY_GOST.equals(stored.algorithm())) {
+        // Расшифровываем at-rest слой исходного чата; в целевой чат сообщение
+        // запишется заново, зашифрованное ключом этого чата (storeMessage).
+        String originalText = openText(stored.chatId(), stored.algorithm(),
+                stored.ciphertext(), stored.nonce(), stored.mac());
+        if (DAMAGED_TEXT.equals(originalText)) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "MESSAGE_DAMAGED", "Нельзя переслать повреждённое сообщение");
         }
 
         String forwardedNick = stored.senderNickname() == null ? "" : stored.senderNickname();
-        String preview = forwardPreview(stored.kind(), originalText);
-        if (preview.length() > 300) {
-            preview = preview.substring(0, 299) + "…";
-        }
+        String preview = TextUtils.truncate(forwardPreview(stored.kind(), originalText), 300);
 
         return storeMessage(userId, targetChatId, originalText, ALGORITHM_PLAIN, stored.kind(), createdNow(), null, forwardedNick, preview);
     }
@@ -292,6 +310,8 @@ public class MessageService {
             case "file" -> "File";
             case "call" -> callPreview(originalText);
             case "poll" -> pollPreview(originalText);
+            case "bot" -> botPreview(originalText);
+            case "bot_callback" -> callbackPreview(originalText);
             default -> originalText;
         };
     }
@@ -308,6 +328,16 @@ public class MessageService {
             case "missed", "declined", "cancelled" -> "Missed call";
             default -> "Voice call";
         };
+    }
+
+    private static String botPreview(String originalText) {
+        return BotMessagePayloadCodec.tryDecode(originalText)
+                .map(BotMessagePayloadCodec::botText)
+                .orElse(BotMessagePayloadCodec.GENERIC_BOT_TEXT);
+    }
+
+    private static String callbackPreview(String originalText) {
+        return BotMessagePayloadCodec.callbackLabel(BotMessagePayloadCodec.decodeCallback(originalText));
     }
 
     private static String pollPreview(String originalText) {
@@ -327,23 +357,37 @@ public class MessageService {
     }
 
     /**
-     * Сохраняет сообщение как есть: для Ignis это base64-конверт от клиента,
-     * для служебных payload'ов (голосовые, медиа, звонки, опросы) — открытый JSON.
+     * Сохраняет сообщение как есть: для Ignis это base64-конверт от клиента
+     * (at-rest слой ChatKey чата), для остальных cloud-сообщений — ГОСТ-шифрование
+     * (Kuznyechik CTR + HMAC-SHA-256) с base64-полями ciphertext/nonce/mac.
      */
     private Message storeMessage(UUID userId, UUID chatId, String text, String algorithm, String kind,
                                  Instant createdAt, UUID replyToId,
                                  String forwardedFromSenderNickname, String forwardedFromText) {
         UUID id = UUID.randomUUID();
-        // Шифруем сообщение ChatKey чата при записи (cloud chats); для secret-чатов
-        // это дополнительный слой at-rest поверх клиентского Ignis-конверта.
+        String ciphertext;
+        String nonce = "";
+        String mac = "";
+        String storedAlgorithm = algorithm;
+        if (ALGORITHM_IGNIS.equals(algorithm)) {
+            // Secret-чаты: сообщение уже зашифровано клиентом (Ignis), сервер хранит
+            // дополнительный at-rest слой ChatKey поверх конверта.
+            ciphertext = chatKeys.seal(chatId, text);
+        } else {
+            MessageCipher.Sealed sealed = messageCipher.seal(text);
+            ciphertext = Base64.getEncoder().encodeToString(sealed.ciphertext());
+            nonce = Base64.getEncoder().encodeToString(sealed.nonce());
+            mac = Base64.getEncoder().encodeToString(sealed.mac());
+            storedAlgorithm = ALGORITHM_GOST;
+        }
         messages.insert(
                 id,
                 chatId,
                 userId,
-                chatKeys.seal(chatId, text),
-                "",
-                "",
-                algorithm,
+                ciphertext,
+                nonce,
+                mac,
+                storedAlgorithm,
                 kind,
                 createdAt,
                 replyToId,
@@ -387,6 +431,11 @@ public class MessageService {
         return messages.findLatestForChat(chatId, viewerId)
                 .map(stored -> decrypt(stored, viewerId, null))
                 .orElse(null);
+    }
+
+    /** Decrypts a single stored message for internal use (e.g. resolving bot button labels). */
+    public Optional<Message> findDecrypted(UUID messageId, UUID viewerId) {
+        return messages.findById(messageId).map(stored -> decrypt(stored, viewerId, null));
     }
 
     @Transactional
@@ -454,11 +503,10 @@ public class MessageService {
     }
 
     private Message decrypt(MessageRepository.EncryptedMessage stored, UUID viewerId, String pinScope) {
-        // Расшифровываем at-rest слой (ChatKey); для Ignis-конвертов получаем сам конверт.
-        String text = chatKeys.open(stored.chatId(), stored.ciphertext());
-        if (LEGACY_GOST.equals(stored.algorithm())) {
-            text = DAMAGED_TEXT;
-        }
+        // ГОСТ-записи открываем MessageCipher'ом; legacy plain/ignis-v1 — через ChatKey
+        // (для Ignis-конвертов получаем сам конверт).
+        String text = openText(stored.chatId(), stored.algorithm(),
+                stored.ciphertext(), stored.nonce(), stored.mac());
 
         String replyText = null;
         if (stored.replyToId() != null
@@ -468,10 +516,18 @@ public class MessageService {
                 // Ignis-конверт нельзя показать как превью: клиент расшифрует сам по replyToId.
                 replyText = null;
             } else {
-                replyText = chatKeys.open(stored.chatId(), stored.replyCiphertext());
-                if (replyText.length() > 120) {
-                    replyText = replyText.substring(0, 119) + "…";
+                replyText = openText(stored.chatId(), stored.replyAlgorithm(),
+                        stored.replyCiphertext(), stored.replyNonce(), stored.replyMac());
+                if ("bot".equals(stored.replyKind())) {
+                    // Bot payloads are JSON: show the decoded text, never the raw payload.
+                    replyText = BotMessagePayloadCodec.tryDecode(replyText)
+                            .map(BotMessagePayloadCodec::botText)
+                            .orElse(BotMessagePayloadCodec.GENERIC_BOT_TEXT);
+                } else if ("bot_callback".equals(stored.replyKind())) {
+                    replyText = BotMessagePayloadCodec.callbackLabel(
+                            BotMessagePayloadCodec.decodeCallback(replyText));
                 }
+                replyText = TextUtils.truncate(replyText, 120);
             }
         }
 
@@ -483,6 +539,10 @@ public class MessageService {
             }
         }
 
+        // algorithm in MessageDto describes content encoding, not the database at-rest cipher.
+        // Cloud messages are decrypted by the server and must reach clients as plain text.
+        String dtoAlgorithm = ALGORITHM_GOST.equals(stored.algorithm()) ? ALGORITHM_PLAIN : stored.algorithm();
+
         return new Message(
                 stored.id(),
                 stored.chatId(),
@@ -492,7 +552,7 @@ public class MessageService {
                 stored.senderAvatarPath(),
                 stored.senderAvatarUrl(),
                 text,
-                stored.algorithm(),
+                dtoAlgorithm,
                 stored.kind(),
                 stored.createdAt(),
                 stored.replyToId(),
@@ -504,6 +564,25 @@ public class MessageService {
                 stored.forwardedFromSenderNickname(),
                 stored.forwardedFromText()
         );
+    }
+
+    /**
+     * Расшифровывает at-rest слой сообщения. ГОСТ-записи (включая legacy) открываются
+     * MessageCipher'ом; при ошибке формата или аутентификации возвращается DAMAGED_TEXT.
+     * Старые записи (plain/ignis-v1) открываются через ChatKey чата.
+     */
+    private String openText(UUID chatId, String algorithm, String ciphertext, String nonce, String mac) {
+        if (ALGORITHM_GOST.equals(algorithm)) {
+            try {
+                return messageCipher.open(
+                        Base64.getDecoder().decode(ciphertext),
+                        Base64.getDecoder().decode(nonce),
+                        Base64.getDecoder().decode(mac));
+            } catch (Exception e) {
+                return DAMAGED_TEXT;
+            }
+        }
+        return chatKeys.open(chatId, ciphertext);
     }
 
     public record DeleteResult(boolean forEveryone, UUID onlyForUser) {

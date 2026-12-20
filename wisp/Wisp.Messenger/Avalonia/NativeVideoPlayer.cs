@@ -27,7 +27,13 @@ public sealed class NativeVideoPlayer : IDisposable
         try
         {
             if (e.Level >= LogLevel.Error)
-                AppLog.Error("VLC: " + e.Message);
+            {
+                string message = e.Message ?? string.Empty;
+                if (message.Contains("Failed to set on top", StringComparison.OrdinalIgnoreCase)
+                    || message.Contains("cannot peek", StringComparison.OrdinalIgnoreCase))
+                    return;
+                AppLog.Error("VLC: " + message);
+            }
         }
         catch
         {

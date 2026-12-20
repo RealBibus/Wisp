@@ -8,6 +8,7 @@ import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
 
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -29,7 +30,9 @@ public class UserRepository {
             rs.getString("telegram_id"),
             readAvatarColor(rs),
             Instant.ofEpochMilli(rs.getLong("created_at")),
-            Instant.ofEpochMilli(rs.getLong("updated_at"))
+            Instant.ofEpochMilli(rs.getLong("updated_at")),
+            readBirthDate(rs),
+            readBoolean(rs, "show_birth_date")
     );
 
     private static Integer readAvatarColor(java.sql.ResultSet rs) throws java.sql.SQLException {
@@ -43,8 +46,20 @@ public class UserRepository {
         }
     }
 
+    private static LocalDate readBirthDate(java.sql.ResultSet rs) throws java.sql.SQLException {
+        String value = rs.getString("birth_date");
+        return value == null || value.isBlank() ? null : LocalDate.parse(value);
+    }
+
+    private static boolean readBoolean(java.sql.ResultSet rs, String column) throws java.sql.SQLException {
+        Object value = rs.getObject(column);
+        if (value == null) return false;
+        if (value instanceof Number number) return number.intValue() != 0;
+        return Boolean.parseBoolean(value.toString()) || "1".equals(value.toString());
+    }
+
     private static final String COLUMNS =
-            "id, username, nickname, bio, avatar_path, avatar_url, banner_path, github_id, telegram_id, avatar_color, created_at, updated_at";
+            "id, username, nickname, bio, avatar_path, avatar_url, banner_path, github_id, telegram_id, avatar_color, created_at, updated_at, birth_date, show_birth_date";
 
     private final JdbcTemplate jdbc;
 
@@ -53,7 +68,32 @@ public class UserRepository {
     }
 
 
-    public record ProfilePatch(String nickname, String username, String bio) {
+    public record ProfilePatch(String nickname, String username, String bio,
+                               boolean birthDateSet, LocalDate birthDate,
+                               boolean showBirthDateSet, Boolean showBirthDate) {
+        public ProfilePatch(String nickname, String username, String bio) {
+            this(nickname, username, bio, false, null, false, null);
+        }
+    }
+
+    /** Admin role view of a user (used by the admin API). */
+    public record AdminUserView(UUID id, String username, String nickname, boolean admin) {
+    }
+
+    public Optional<AdminUserView> findAdminView(UUID id) {
+        List<AdminUserView> rows = jdbc.query(
+                "SELECT id, username, nickname, is_admin FROM users WHERE id = ?",
+                (rs, rowNum) -> new AdminUserView(
+                        UUID.fromString(rs.getString("id")),
+                        rs.getString("username"),
+                        rs.getString("nickname"),
+                        rs.getInt("is_admin") != 0),
+                id.toString());
+        return rows.stream().findFirst();
+    }
+
+    public void setAdmin(UUID id, boolean admin) {
+        jdbc.update("UPDATE users SET is_admin = ? WHERE id = ?", admin ? 1 : 0, id.toString());
     }
 
     public void create(User user) {
@@ -63,8 +103,9 @@ public class UserRepository {
             jdbc.update("""
                             INSERT INTO users
                                 (id, username, nickname, email, password_hash, bio,
-                                 avatar_path, avatar_url, banner_path, github_id, telegram_id, avatar_color, created_at, updated_at)
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                 avatar_path, avatar_url, banner_path, github_id, telegram_id, avatar_color, created_at, updated_at,
+                                 birth_date, show_birth_date)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                             """,
                     user.id().toString(),
                     user.username(),
@@ -79,7 +120,9 @@ public class UserRepository {
                     user.telegramId(),
                     user.avatarColor(),
                     user.createdAt().toEpochMilli(),
-                    user.updatedAt().toEpochMilli());
+                    user.updatedAt().toEpochMilli(),
+                    user.birthDate() == null ? null : user.birthDate().toString(),
+                    user.showBirthDate() ? 1 : 0);
         } catch (DataIntegrityViolationException e) {
             throw mapUniqueViolation(e);
         }
@@ -142,7 +185,12 @@ public class UserRepository {
 
 
 
-    public List<User> searchByUsername(String query, UUID excludeId, int limit) {
+    /**
+     * Searches users by username, nickname or bio (bots are discoverable by the name
+     * users see, not only by their generated username). LIKE is ASCII-case-insensitive
+     * in SQLite; '!', '%' and '_' in the query are escaped.
+     */
+    public List<User> searchUsers(String query, UUID excludeId, int limit) {
         if (query == null || query.isBlank()) {
             return List.of();
         }
@@ -156,9 +204,10 @@ public class UserRepository {
         }
         String pattern = "%" + escaped + "%";
         return jdbc.query(
-                "SELECT " + COLUMNS + " FROM users WHERE username LIKE ? ESCAPE '!' "
+                "SELECT " + COLUMNS + " FROM users WHERE (username LIKE ? ESCAPE '!' "
+                        + "OR nickname LIKE ? ESCAPE '!' OR bio LIKE ? ESCAPE '!') "
                         + "AND id <> ? ORDER BY username LIMIT ?",
-                USER_MAPPER, pattern, excludeId.toString(), limit);
+                USER_MAPPER, pattern, pattern, pattern, excludeId.toString(), limit);
     }
 
     public Optional<User> findByGithubId(String githubId) {
@@ -177,6 +226,23 @@ public class UserRepository {
         return count != null && count > 0;
     }
 
+    public boolean isBot(UUID id) {
+        Integer count = jdbc.queryForObject("""
+                        SELECT COUNT(1)
+                        FROM users u
+                        WHERE u.id = ?
+                          AND (
+                              u.username IN ('wisp_official', 'wisp_test')
+                              OR EXISTS (
+                                  SELECT 1 FROM user_bots b WHERE b.bot_user_id = u.id
+                              )
+                          )
+                        """,
+                Integer.class, id.toString());
+        return count != null && count > 0;
+    }
+
+
     public void delete(UUID id) {
         jdbc.update("DELETE FROM users WHERE id = ?", id.toString());
     }
@@ -187,10 +253,17 @@ public class UserRepository {
                             nickname   = COALESCE(?, nickname),
                             username   = COALESCE(?, username),
                             bio        = COALESCE(?, bio),
+                            birth_date = CASE WHEN ? = 1 THEN ? ELSE birth_date END,
+                            show_birth_date = CASE WHEN ? = 1 THEN ? ELSE show_birth_date END,
                             updated_at = ?
                         WHERE id = ?
                         """,
-                patch.nickname(), patch.username(), patch.bio(), updatedAt.toEpochMilli(), id.toString());
+                patch.nickname(), patch.username(), patch.bio(),
+                patch.birthDateSet() ? 1 : 0,
+                patch.birthDate() == null ? null : patch.birthDate().toString(),
+                patch.showBirthDateSet() ? 1 : 0,
+                patch.showBirthDateSet() ? (Boolean.TRUE.equals(patch.showBirthDate()) ? 1 : 0) : null,
+                updatedAt.toEpochMilli(), id.toString());
         return findById(id);
     }
 

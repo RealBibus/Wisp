@@ -100,7 +100,19 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     private string _profileBio = string.Empty;
     private string _profileStatus = string.Empty;
     private bool _profileBusy;
+    private string _profileBirthDate = string.Empty;
+    private DateTimeOffset? _profileBirthDateValue;
+    private bool _profileShowBirthDate;
+    private string _sessionsStatus = string.Empty;
+    private string _botName = string.Empty;
+    private string _botDescription = string.Empty;
+    private string _botGreeting = string.Empty;
+    private string _botCapabilities = "echo";
+    private string _createdApiKey = string.Empty;
+    private string _botsStatus = string.Empty;
     private bool _isSettingsOpen;
+    private bool _isServicesOpen;
+    private bool _isWallgenServiceSelected;
     private bool _isConsoleOpen;
     private bool _isForwardOpen;
     private MessageViewModel? _messageMenuTarget;
@@ -127,7 +139,11 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     private int _pendingSequence;
 
     private IVoiceRecorderWebView? _voiceRecorder;
+    private global::Avalonia.Controls.NativeWebView? _wallgenWebView;
     private LoopbackAssetServer? _voiceAssetServer;
+    private LoopbackAssetServer? _wallgenAssetServer;
+    private bool _wallgenReady;
+    private bool _wallgenInitializing;
     private bool _voiceRecorderReady;
     private bool _voiceRecorderInitializing;
     private bool _voiceRecording;
@@ -267,9 +283,33 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     private ScreenShareItem? _selectedWindow;
     private DateTime? _callConnectedAt;
     private bool _allowDeleteOthers = true;
+    private IReadOnlyDictionary<string, bool> _serviceToggles = new Dictionary<string, bool>();
+
+    public bool MessagesEnabled => ServiceEnabled("send_messages");
+    public bool MediaEnabled => ServiceEnabled("send_media");
+    public bool ProfileEditingEnabled => ServiceEnabled("edit_profile");
+    public bool BotCreationEnabled => ServiceEnabled("create_bots");
+    public bool WallgenEnabled => ServiceEnabled("wallgen");
+
+    private bool ServiceEnabled(string service) =>
+        !_serviceToggles.TryGetValue(service, out bool enabled) || enabled;
+
+    private void ApplyServiceToggles(IReadOnlyDictionary<string, bool>? toggles)
+    {
+        _serviceToggles = toggles is null
+            ? new Dictionary<string, bool>()
+            : new Dictionary<string, bool>(toggles);
+        OnPropertyChanged(nameof(MessagesEnabled));
+        OnPropertyChanged(nameof(MediaEnabled));
+        OnPropertyChanged(nameof(ProfileEditingEnabled));
+        OnPropertyChanged(nameof(BotCreationEnabled));
+        OnPropertyChanged(nameof(WallgenEnabled));
+        UpdateCanSend();
+    }
 
 
     public Func<global::Avalonia.Controls.NativeWebView>? CallWebViewFactory { get; set; }
+    public Func<global::Avalonia.Controls.NativeWebView>? WallgenWebViewFactory { get; set; }
 
 
     public Func<IVoiceRecorderWebView>? VoiceRecorderWebViewFactory { get; set; }
@@ -346,6 +386,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         ClearAppCacheCommand = new RelayCommand(_ => ClearAppCache());
         RestartAppCommand = new RelayCommand(_ => RestartApp());
         CloseRestartPlateCommand = new RelayCommand(_ => IsRestartPlateOpen = false);
+        CloseBetaBannerCommand = new RelayCommand(_ => IsBetaBannerOpen = false);
         ToggleConsoleCommand = new RelayCommand(_ => IsConsoleOpen = !IsConsoleOpen);
         CloseConsoleCommand = new RelayCommand(_ => IsConsoleOpen = false);
         ClearConsoleCommand = new RelayCommand(_ => { AppLog.Clear(); ConsoleLines.Clear(); });
@@ -353,6 +394,26 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         OpenLogFileCommand = new RelayCommand(_ => OpenLogFile());
         OpenSettingsCommand = new RelayCommand(_ => OpenSettings());
         CloseSettingsCommand = new RelayCommand(_ => IsSettingsOpen = false);
+        OpenServicesCommand = new RelayCommand(_ => OpenServices());
+        CloseServicesCommand = new RelayCommand(_ =>
+        {
+            IsServicesOpen = false;
+            IsWallgenServiceSelected = false;
+        });
+        SelectServiceCommand = new RelayCommand(p =>
+        {
+            bool wallgen = string.Equals(p as string, "wallgen", StringComparison.Ordinal);
+            if (wallgen && !WallgenEnabled) return;
+            IsWallgenServiceSelected = wallgen;
+            if (wallgen) _ = EnsureWallgenAsync();
+        });
+        OpenWallgenCommand = new RelayCommand(_ =>
+        {
+            if (!WallgenEnabled) return;
+            IsServicesOpen = true;
+            IsWallgenServiceSelected = true;
+            _ = EnsureWallgenAsync();
+        });
         CheckForUpdatesCommand = new RelayCommand(_ => RunUpdateCheckAsync());
         InstallUpdateCommand = new RelayCommand(_ => UpdateInstallButtonAsync());
         TogglePeerPanelCommand = new RelayCommand(_ => TogglePeerPanel());
@@ -380,6 +441,12 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         CopyMyIdCommand = new RelayCommand(_ => CopyMyIdAsync());
         CloseProfileCommand = new RelayCommand(_ => CloseProfile());
         SaveProfileCommand = new RelayCommand(_ => SaveProfileAsync());
+        ClearBirthDateCommand = new RelayCommand(_ => ProfileBirthDateValue = null);
+        RevokeSessionCommand = new RelayCommand(p => ConfirmRevokeSession(p as SessionItem));
+        RevokeOthersCommand = new RelayCommand(_ => ConfirmRevokeOthers());
+        CreateBotCommand = new RelayCommand(_ => { if (BotCreationEnabled) CreateBotAsync(); });
+        CreateTestBotCommand = new RelayCommand(_ => CreateTestBotAsync());
+        DeleteBotCommand = new RelayCommand(p => ConfirmDeleteBot(p as BotItem));
         RemoveAvatarCommand = new RelayCommand(_ => RemoveAvatarAsync());
         UploadBannerCommand = new RelayCommand(_ => UploadBannerAsync());
         RemoveBannerCommand = new RelayCommand(_ => RemoveBannerAsync());
@@ -549,6 +616,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     public ICommand ClearAppCacheCommand { get; }
     public ICommand RestartAppCommand { get; }
     public ICommand CloseRestartPlateCommand { get; }
+    public ICommand CloseBetaBannerCommand { get; }
     public ICommand ToggleConsoleCommand { get; }
     public ICommand CloseConsoleCommand { get; }
     public ICommand ClearConsoleCommand { get; }
@@ -556,6 +624,10 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     public ICommand OpenLogFileCommand { get; }
     public ICommand OpenSettingsCommand { get; }
     public ICommand CloseSettingsCommand { get; }
+    public ICommand OpenServicesCommand { get; }
+    public ICommand CloseServicesCommand { get; }
+    public ICommand SelectServiceCommand { get; }
+    public ICommand OpenWallgenCommand { get; }
     public ICommand CheckForUpdatesCommand { get; }
     public ICommand InstallUpdateCommand { get; }
     public ICommand TogglePeerPanelCommand { get; }
@@ -568,6 +640,12 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     public ICommand CopyMyIdCommand { get; }
     public ICommand CloseProfileCommand { get; }
     public ICommand SaveProfileCommand { get; }
+    public ICommand ClearBirthDateCommand { get; }
+    public ICommand RevokeSessionCommand { get; }
+    public ICommand RevokeOthersCommand { get; }
+    public ICommand CreateBotCommand { get; }
+    public ICommand CreateTestBotCommand { get; }
+    public ICommand DeleteBotCommand { get; }
     public ICommand RemoveAvatarCommand { get; }
     public ICommand OpenFavoritesCommand { get; }
     public ICommand StartChatWithFirstResultCommand { get; }
@@ -874,7 +952,82 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     public string ProfileBioCount => $"{_profileBio.Length}/300";
     public string ProfileStatus { get => _profileStatus; set => SetProperty(ref _profileStatus, value); }
     public bool ProfileBusy { get => _profileBusy; set => SetProperty(ref _profileBusy, value); }
+    public string ProfileBirthDate
+    {
+        get => _profileBirthDate;
+        set
+        {
+            if (!SetProperty(ref _profileBirthDate, value)) return;
+            _profileBirthDateValue = DateOnly.TryParseExact(value, "yyyy-MM-dd", CultureInfo.InvariantCulture,
+                DateTimeStyles.None, out DateOnly parsed)
+                ? new DateTimeOffset(parsed.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero)
+                : null;
+            OnPropertyChanged(nameof(ProfileBirthDateValue));
+        }
+    }
+    public DateTimeOffset? ProfileBirthDateValue
+    {
+        get => _profileBirthDateValue;
+        set
+        {
+            if (!SetProperty(ref _profileBirthDateValue, value)) return;
+            _profileBirthDate = value?.ToString("yyyy-MM-dd") ?? string.Empty;
+            OnPropertyChanged(nameof(ProfileBirthDate));
+        }
+    }
+    public bool ProfileShowBirthDate
+    {
+        get => _profileShowBirthDate;
+        set => SetProperty(ref _profileShowBirthDate, value);
+    }
+    public ObservableCollection<SessionItem> Sessions { get; } = new();
+    public string SessionsStatus
+    {
+        get => _sessionsStatus;
+        set
+        {
+            if (SetProperty(ref _sessionsStatus, value))
+                OnPropertyChanged(nameof(HasSessionsStatus));
+        }
+    }
+    public bool HasSessionsStatus => !string.IsNullOrEmpty(_sessionsStatus);
+    public string BotName { get => _botName; set => SetProperty(ref _botName, value); }
+    public string BotDescription { get => _botDescription; set => SetProperty(ref _botDescription, value); }
+    public string BotGreeting { get => _botGreeting; set => SetProperty(ref _botGreeting, value); }
+    public string BotCapabilities { get => _botCapabilities; set => SetProperty(ref _botCapabilities, value); }
+    public string CreatedApiKey
+    {
+        get => _createdApiKey;
+        set
+        {
+            if (SetProperty(ref _createdApiKey, value))
+                OnPropertyChanged(nameof(HasCreatedApiKey));
+        }
+    }
+    public bool HasCreatedApiKey => !string.IsNullOrEmpty(_createdApiKey);
+    public ObservableCollection<BotItem> Bots { get; } = new();
+    public string BotsStatus
+    {
+        get => _botsStatus;
+        set
+        {
+            if (SetProperty(ref _botsStatus, value))
+                OnPropertyChanged(nameof(HasBotsStatus));
+        }
+    }
+    public bool HasBotsStatus => !string.IsNullOrEmpty(_botsStatus);
     public bool IsSettingsOpen { get => _isSettingsOpen; set => SetProperty(ref _isSettingsOpen, value); }
+    public bool IsServicesOpen { get => _isServicesOpen; set => SetProperty(ref _isServicesOpen, value); }
+    public bool IsWallgenServiceSelected
+    {
+        get => _isWallgenServiceSelected;
+        set
+        {
+            if (SetProperty(ref _isWallgenServiceSelected, value))
+                OnPropertyChanged(nameof(IsBotServiceSelected));
+        }
+    }
+    public bool IsBotServiceSelected => !IsWallgenServiceSelected;
     public bool IsConsoleOpen { get => _isConsoleOpen; set => SetProperty(ref _isConsoleOpen, value); }
     public bool IsForwardOpen { get => _isForwardOpen; set => SetProperty(ref _isForwardOpen, value); }
     public bool IsEmojiOpen { get => _isEmojiOpen; set => SetProperty(ref _isEmojiOpen, value); }
@@ -1025,6 +1178,11 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     private bool _isRestartPlateOpen;
     public string RestartPlateText { get => _restartPlateText; private set => SetProperty(ref _restartPlateText, value); }
     private string _restartPlateText = string.Empty;
+
+    public bool IsBetaBannerOpen { get => _isBetaBannerOpen; private set => SetProperty(ref _isBetaBannerOpen, value); }
+    private bool _isBetaBannerOpen;
+    public IReadOnlyList<ChangelogSection> BetaBannerSections { get => _betaBannerSections; private set => SetProperty(ref _betaBannerSections, value); }
+    private IReadOnlyList<ChangelogSection> _betaBannerSections = Array.Empty<ChangelogSection>();
 
 
 
@@ -1592,7 +1750,9 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
 
 
     private static string BackgroundPath(string id)
-        => Path.Combine(AppContext.BaseDirectory, "Assets", "backgrounds", $"messenger-bg-{id}.png");
+        => id.StartsWith("custom:", StringComparison.OrdinalIgnoreCase)
+            ? id["custom:".Length..]
+            : Path.Combine(AppContext.BaseDirectory, "Assets", "backgrounds", $"messenger-bg-{id}.png");
 
     private static IBrush? LoadBackgroundBrush(string id, int blurAmount = 0, bool fill = true)
     {
@@ -2016,7 +2176,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         }
     }
 
-    public bool CanSend => !_sendingMessage && SelectedChat is not null && !string.IsNullOrWhiteSpace(DraftText);
+    public bool CanSend => MessagesEnabled && !_sendingMessage && SelectedChat is not null && !string.IsNullOrWhiteSpace(DraftText);
 
     public ChatViewModel? SelectedChat
     {
@@ -2282,8 +2442,24 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         return bitmap;
     }
 
+    private void ShowBetaBannerIfNeeded()
+    {
+        if (!BetaBannerService.ShouldShow()) return;
+        try
+        {
+            BetaBannerSections = BetaBannerService.LoadSections();
+            BetaBannerService.MarkSeen();
+            IsBetaBannerOpen = true;
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn("Beta banner: " + ex.Message);
+        }
+    }
+
     public async Task InitializeAsync()
     {
+        ShowBetaBannerIfNeeded();
 
 
         _ = Task.Run(UpdateCacheSizeText);
@@ -2308,16 +2484,18 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
             }
         });
 
+        ClientConfig? config = null;
         try
         {
             AppLog.Info("Init: loading client config…");
-            ClientConfig config = await _api.GetClientConfigAsync();
+            config = await _api.GetClientConfigAsync();
             _allowDeleteOthers = config.AllowDeleteOthersMessages;
         }
         catch
         {
             _allowDeleteOthers = true;
         }
+        ApplyServiceToggles(config?.ServiceToggles);
         AppLog.Info("Init: client config loaded.");
 
         _ = LoadLimitsFromServerAsync();
@@ -3303,7 +3481,9 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         PeerHandle = string.IsNullOrWhiteSpace(chat.Username) ? string.Empty : "@" + chat.Username;
         PeerBio = chat.IsFavorites
             ? "This is your Favorites. Save messages, links and photos here so you can find them later. Only you can see this chat."
-            : string.Empty;
+            : !string.IsNullOrWhiteSpace(chat.PeerBio)
+                ? chat.PeerBio
+                : chat.IsBot ? "Wisp bot" : string.Empty;
         PeerPresence = chat.PeerTyping ? "typing…" : PeerStatusText(chat);
         NotifyPeerPresenceChanged();
         UpdateCallButtonState();
@@ -5344,6 +5524,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
                 ConnectionLabel = "connected";
                 IsConnectionOk = true;
                 IsConnectionFailed = false;
+                QueueRealtimeRefresh(chats: true, messages: false);
                 if (_realtimeWasDisconnected)
                 {
                     _realtimeWasDisconnected = false;
@@ -5753,6 +5934,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         CanStartCall = _calls?.Current is null
                        && SelectedChat is not null
                        && !SelectedChat.Model.IsFavorites
+                       && !SelectedChat.Model.IsBot
                        && !string.IsNullOrWhiteSpace(SelectedChat.Model.PeerUserId);
         OnPropertyChanged(nameof(CanStartCall));
     }
@@ -5761,7 +5943,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     {
         if (_calls is null || SelectedChat is null) return;
         ChatSummary chat = SelectedChat.Model;
-        if (chat.IsFavorites || string.IsNullOrWhiteSpace(chat.PeerUserId)) return;
+        if (chat.IsFavorites || chat.IsBot || string.IsNullOrWhiteSpace(chat.PeerUserId)) return;
 
         bool allowed = await EnsureMicrophonePermissionAsync(
             "Wisp needs access to your microphone to start a voice call. Your audio is sent peer-to-peer.");
@@ -6146,13 +6328,17 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         IsProfileCardOpen = false;
         ClosePeerPanel();
         IsSettingsOpen = false;
+        IsServicesOpen = false;
         IsConsoleOpen = false;
         ProfileNickname = _user.Nickname ?? string.Empty;
         ProfileUsername = _user.Username ?? string.Empty;
         ProfileBio = _user.Bio ?? string.Empty;
+        ProfileBirthDate = _user.BirthDate?.ToString("yyyy-MM-dd") ?? string.Empty;
+        ProfileShowBirthDate = _user.ShowBirthDate;
         ProfileStatus = string.Empty;
         IsProfileOpen = true;
         _ = LoadMyBannerAsync();
+        _ = LoadSessionsAsync();
     }
 
     private void CloseProfile() => IsProfileOpen = false;
@@ -6295,11 +6481,25 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
             return;
         }
 
+        DateOnly? birth = null;
+        string birthText = ProfileBirthDate.Trim();
+        if (birthText.Length > 0)
+        {
+            if (!DateOnly.TryParseExact(birthText, "yyyy-MM-dd", CultureInfo.InvariantCulture,
+                    DateTimeStyles.None, out DateOnly parsed))
+            {
+                ProfileStatus = "Birth date must look like YYYY-MM-DD.";
+                return;
+            }
+            birth = parsed;
+        }
+
         ProfileBusy = true;
         ProfileStatus = "Saving…";
         try
         {
             UserProfile updated = await _api.UpdateProfileAsync(nickname, username, bio);
+            updated = await _api.UpdateProfileSettingsAsync(birth, ProfileShowBirthDate);
             _user = updated;
             OnPropertyChanged(nameof(User));
             OnPropertyChanged(nameof(HasMyBio));
@@ -6318,6 +6518,197 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         {
             ProfileBusy = false;
         }
+    }
+
+    private async Task LoadSessionsAsync()
+    {
+        SessionsStatus = "Loading sessions…";
+        try
+        {
+            IReadOnlyList<SessionItem> items = await _api.GetSessionsAsync();
+            Sessions.Clear();
+            foreach (SessionItem item in items) Sessions.Add(item);
+            SessionsStatus = items.Count == 0 ? "No active sessions." : string.Empty;
+        }
+        catch (Exception ex)
+        {
+            SessionsStatus = "Could not load sessions: " + ex.Message;
+            AppLog.Error("Sessions load failed: " + ex.Message);
+        }
+    }
+
+    public void ConfirmRevokeSession(SessionItem? session)
+    {
+        if (session is null) return;
+        bool current = session.Current;
+        ShowNotice(
+            current ? "Sign out this device?" : "Revoke session?",
+            current
+                ? "The current session on " + SessionTitle(session) + " will be revoked. You will need to sign in again."
+                : "The session on " + SessionTitle(session) + " will be signed out. This cannot be undone.",
+            MaterialIconKind.DeleteOutline,
+            ("Revoke", () => _ = RevokeSessionConfirmedAsync(session)),
+            ("Cancel", () => { }));
+    }
+
+    private async Task RevokeSessionConfirmedAsync(SessionItem session)
+    {
+        try
+        {
+            await _api.RevokeSessionAsync(session.Id);
+            if (session.Current)
+            {
+                // The current session is revoked: the stored tokens are no longer valid,
+                // so end the session locally and return to sign-in.
+                NotificationService.ShowMessage(
+                    "Session revoked",
+                    "This device was signed out. Please sign in again.");
+                EndSessionLocally();
+                return;
+            }
+            Sessions.Remove(session);
+            ProfileStatus = "Session revoked.";
+            AppLog.Info("Session " + session.Id + " revoked.");
+        }
+        catch (Exception ex)
+        {
+            ProfileStatus = "Could not revoke session: " + ex.Message;
+            AppLog.Error("Session revoke failed: " + ex.Message);
+        }
+    }
+
+    public void ConfirmRevokeOthers()
+    {
+        ShowNotice(
+            "Revoke other sessions?",
+            "All other devices will be signed out. This device stays signed in.",
+            MaterialIconKind.DeleteOutline,
+            ("Revoke others", () => _ = RevokeOthersConfirmedAsync()),
+            ("Cancel", () => { }));
+    }
+
+    private async Task RevokeOthersConfirmedAsync()
+    {
+        try
+        {
+            await _api.RevokeOtherSessionsAsync();
+            ProfileStatus = "Other sessions revoked.";
+            AppLog.Info("Other sessions revoked.");
+            await LoadSessionsAsync();
+        }
+        catch (Exception ex)
+        {
+            ProfileStatus = "Could not revoke other sessions: " + ex.Message;
+            AppLog.Error("Sessions revoke others failed: " + ex.Message);
+        }
+    }
+
+    private async Task LoadBotsAsync()
+    {
+        BotsStatus = "Loading bots…";
+        try
+        {
+            IReadOnlyList<BotItem> items = await _api.GetBotsAsync();
+            Bots.Clear();
+            foreach (BotItem item in items) Bots.Add(item);
+            BotsStatus = items.Count == 0 ? "No bots yet." : string.Empty;
+        }
+        catch (Exception ex)
+        {
+            BotsStatus = "Could not load bots: " + ex.Message;
+            AppLog.Error("Bots load failed: " + ex.Message);
+        }
+    }
+
+    private async Task CreateBotAsync()
+    {
+        if (ProfileBusy) return;
+        string name = BotName.Trim();
+        string description = BotDescription.Trim();
+        if (name.Length == 0)
+        {
+            ProfileStatus = "Enter a bot name.";
+            return;
+        }
+
+        ProfileBusy = true;
+        ProfileStatus = "Creating bot…";
+        try
+        {
+            BotCreatedResponse created = await _api.CreateBotAsync(
+                name, description, greeting: BotGreeting, capabilities: BotCapabilities);
+            CreatedApiKey = created.ApiKey ?? string.Empty;
+            BotName = string.Empty;
+            BotDescription = string.Empty;
+            BotGreeting = string.Empty;
+            BotCapabilities = "echo";
+            await LoadBotsAsync();
+            ProfileStatus = "Bot created. Copy the API key now — it will not be shown again.";
+        }
+        catch (Exception ex)
+        {
+            ProfileStatus = ex.Message;
+            AppLog.Error("Bot create failed: " + ex.Message);
+        }
+        finally
+        {
+            ProfileBusy = false;
+        }
+    }
+
+    private async Task CreateTestBotAsync()
+    {
+        if (ProfileBusy) return;
+        ProfileBusy = true;
+        BotsStatus = "Opening the built-in test bot…";
+        try
+        {
+            await StartChatWithUserAsync("wisp_test");
+            BotsStatus = "Test bot is ready: /start, time and weather buttons.";
+        }
+        catch (Exception ex)
+        {
+            BotsStatus = "Could not open test bot: " + ex.Message;
+            AppLog.Error("Test bot open failed: " + ex.Message);
+        }
+        finally
+        {
+            ProfileBusy = false;
+        }
+    }
+
+    public void ConfirmDeleteBot(BotItem? bot)
+    {
+        if (bot is null) return;
+        ShowNotice(
+            "Delete bot?",
+            "The bot " + bot.Title + " and its API key will stop working. This cannot be undone.",
+            MaterialIconKind.DeleteOutline,
+            ("Delete", () => _ = DeleteBotConfirmedAsync(bot)),
+            ("Cancel", () => { }));
+    }
+
+    private async Task DeleteBotConfirmedAsync(BotItem bot)
+    {
+        try
+        {
+            await _api.DeleteBotAsync(bot.Id);
+            Bots.Remove(bot);
+            ProfileStatus = "Bot deleted.";
+            AppLog.Info("Bot " + bot.Id + " deleted.");
+        }
+        catch (Exception ex)
+        {
+            ProfileStatus = "Could not delete bot: " + ex.Message;
+            AppLog.Error("Bot delete failed: " + ex.Message);
+        }
+    }
+
+    private static string SessionTitle(SessionItem session)
+    {
+        string device = string.IsNullOrWhiteSpace(session.Device) ? "unknown device" : session.Device;
+        string platform = string.IsNullOrWhiteSpace(session.Platform) ? string.Empty : " (" + session.Platform + ")";
+        return device + platform;
     }
 
     private async Task RemoveAvatarAsync()
@@ -6509,7 +6900,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
 
     private async Task StartCallForChatAsync(ChatViewModel? chat)
     {
-        if (chat is null || chat.IsFavorites) return;
+        if (chat is null || chat.IsFavorites || chat.IsBot) return;
         SelectedChat = chat;
         await StartCallAsync();
     }
@@ -6565,8 +6956,124 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     private void OpenSettings()
     {
         IsProfileCardOpen = false;
+        IsServicesOpen = false;
         ApplyUpdateSettingsToUi();
         IsSettingsOpen = true;
+    }
+
+    private async Task EnsureWallgenAsync()
+    {
+        if (_wallgenReady || _wallgenInitializing || WallgenWebViewFactory is null) return;
+        _wallgenInitializing = true;
+        try
+        {
+            global::Avalonia.Controls.NativeWebView view = WallgenWebViewFactory();
+            _wallgenWebView = view;
+            string assets = Path.Combine(AppContext.BaseDirectory, "Assets");
+            string page = Path.Combine(assets, "wallgen", "index.html");
+            if (!File.Exists(page)) throw new FileNotFoundException("Wallgen page is missing.", page);
+
+            _wallgenAssetServer ??= new LoopbackAssetServer(assets);
+            await _wallgenAssetServer.StartAsync();
+            var navigated = new TaskCompletionSource<bool>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            EventHandler<global::Avalonia.Controls.WebViewNavigationCompletedEventArgs> onNavigated = (_, _) => navigated.TrySetResult(true);
+            view.NavigationCompleted += onNavigated;
+            try
+            {
+                view.Navigate(new Uri(_wallgenAssetServer.BaseUri, "wallgen/index.html"));
+                await navigated.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            }
+            finally
+            {
+                view.NavigationCompleted -= onNavigated;
+            }
+
+            string accessToken = await _api.GetAccessTokenAsync();
+            var config = new
+            {
+                apiUrl = _api.BaseUrl + "/api/v1",
+                accessToken,
+                user = new { _user.Id, _user.Username, _user.Nickname }
+            };
+            string script = "window.wispWallgenConfig=" + JsonSerializer.Serialize(config)
+                + ";if(window.wispWallgenInit)window.wispWallgenInit(window.wispWallgenConfig);";
+            await view.InvokeScript(script);
+            _wallgenReady = true;
+            AppLog.Info("Wallgen: account studio loaded");
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Wallgen startup failed: " + ex.Message);
+            ShowNotice("Wallgen", "Could not start the account studio: " + ex.Message,
+                MaterialIconKind.ImageOutline, ("Close", () => { }));
+        }
+        finally
+        {
+            _wallgenInitializing = false;
+        }
+    }
+
+    internal async Task HandleWallgenMessageAsync(string body)
+    {
+        try
+        {
+            using JsonDocument document = JsonDocument.Parse(body);
+            JsonElement root = document.RootElement;
+            string type = root.TryGetProperty("type", out JsonElement typeNode)
+                ? typeNode.GetString() ?? string.Empty : string.Empty;
+            string dataUrl = root.TryGetProperty("dataUrl", out JsonElement dataNode)
+                ? dataNode.GetString() ?? string.Empty : string.Empty;
+            string fileName = root.TryGetProperty("fileName", out JsonElement nameNode)
+                ? nameNode.GetString() ?? "wallgen.png" : "wallgen.png";
+            if (!dataUrl.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase)) return;
+            int comma = dataUrl.IndexOf(',');
+            if (comma < 0) return;
+            byte[] bytes = Convert.FromBase64String(dataUrl[(comma + 1)..]);
+            string path = await Task.Run(() => SaveWallgenBytes(bytes, fileName));
+            if (string.Equals(type, "setBackground", StringComparison.OrdinalIgnoreCase))
+            {
+                ChatBackground = "custom:" + path;
+                StatusText = "Wallgen wallpaper set as chat background.";
+            }
+            else if (string.Equals(type, "download", StringComparison.OrdinalIgnoreCase))
+            {
+                StatusText = "Wallgen wallpaper saved to " + path;
+            }
+        }
+        catch (Exception ex)
+        {
+            StatusText = "Wallgen could not save the wallpaper: " + ex.Message;
+            AppLog.Error("Wallgen native message failed: " + ex.Message);
+        }
+    }
+
+    private static string SaveWallgenBytes(byte[] bytes, string fileName)
+    {
+        string safe = Path.GetFileName(fileName);
+        if (string.IsNullOrWhiteSpace(safe)) safe = "wallgen.png";
+        foreach (char invalid in Path.GetInvalidFileNameChars()) safe = safe.Replace(invalid, '_');
+        if (!Path.HasExtension(safe)) safe += ".png";
+        string directory = MediaImageService.DownloadsDirectory;
+        string stem = Path.GetFileNameWithoutExtension(safe);
+        string extension = Path.GetExtension(safe);
+        string target = Path.Combine(directory, safe);
+        for (int i = 1; File.Exists(target); i++)
+            target = Path.Combine(directory, $"{stem} ({i}){extension}");
+        File.WriteAllBytes(target, bytes);
+        return target;
+    }
+
+    private void OpenServices()
+    {
+        IsProfileCardOpen = false;
+        ClosePeerPanel();
+        IsSettingsOpen = false;
+        IsProfileOpen = false;
+        IsConsoleOpen = false;
+        IsWallgenServiceSelected = false;
+        IsServicesOpen = true;
+        _ = LoadBotsAsync();
     }
 
     private void ApplyUpdateSettingsToUi()
@@ -6780,6 +7287,11 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         IsProfileCardOpen = false;
         try { await _api.LogoutAsync(); }
         catch {   }
+        EndSessionLocally();
+    }
+
+    private void EndSessionLocally()
+    {
         SessionStore.Clear();
         StopRealtime();
         (global::Wisp.App.Current as global::Wisp.App)?.OpenLogin();
@@ -6917,6 +7429,26 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         catch (Exception ex)
         {
             StatusText = "Could not open link: " + ex.Message;
+        }
+    }
+
+    internal async Task HandleBotButtonAsync(BotButton button, string messageId, string botUserId)
+    {
+        if (!string.IsNullOrWhiteSpace(button.Url))
+        {
+            OpenExternalLink(button.Url);
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(button.CallbackData)) return;
+        try
+        {
+            await _api.SendBotCallbackAsync(botUserId, messageId, button.CallbackData);
+            StatusText = "Button sent to bot.";
+        }
+        catch (Exception ex)
+        {
+            StatusText = "Could not send button to bot: " + ex.Message;
+            AppLog.Error("Bot callback failed: " + ex.Message);
         }
     }
 
@@ -7253,6 +7785,13 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
 
     private string MessageDisplayText(ChatMessage message)
     {
+        if (string.Equals(message.Kind, "bot_callback", StringComparison.OrdinalIgnoreCase))
+        {
+            string label = message.Text ?? string.Empty;
+            return label.StartsWith("Button: ", StringComparison.OrdinalIgnoreCase)
+                ? "Button pressed"
+                : string.IsNullOrWhiteSpace(label) ? "Button pressed" : label;
+        }
         if (message.IsVoice)
         {
             VoicePayload? voice = message.ParseVoice();
@@ -7522,6 +8061,9 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         };
         public bool IsFavorites => _model.IsFavorites;
         public bool IsSecret => _model.IsSecret;
+        public bool IsBot => _model.IsBot;
+        public bool IsSystemBot => _model.SystemBot;
+        public bool CanStartCall => !IsFavorites && !IsBot;
         public bool IsOnline => _model.PeerOnline;
 
         public IBrush PresenceBrush => _model.PeerStatus switch
@@ -7569,6 +8111,10 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
             OnPropertyChanged(nameof(PreviewIconKind));
             OnPropertyChanged(nameof(TimeText));
             OnPropertyChanged(nameof(IsFavorites));
+            OnPropertyChanged(nameof(IsSecret));
+            OnPropertyChanged(nameof(IsBot));
+            OnPropertyChanged(nameof(IsSystemBot));
+            OnPropertyChanged(nameof(CanStartCall));
             OnPropertyChanged(nameof(IsOnline));
             OnPropertyChanged(nameof(PresenceBrush));
             OnPropertyChanged(nameof(IsTyping));
@@ -7649,7 +8195,11 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         public ICommand StartCommand { get; }
         public ICommand StartSecretCommand { get; }
         public string Title => string.IsNullOrWhiteSpace(Model.Nickname) ? "@" + Model.Username : Model.Nickname;
-        public string Subtitle => "@" + Model.Username;
+        public string Subtitle => "@" + Model.Username + (Model.IsBot ? " · BOT" : string.Empty);
+        public bool HasBirthDate => Model.ShowBirthDate && Model.BirthDate is not null;
+        public string BirthDateText => HasBirthDate && Model.BirthDate is { } birth
+            ? birth.ToString("yyyy-MM-dd")
+            : string.Empty;
         public string Initial => InitialFor(Title);
         public Bitmap? Avatar => _avatar;
         public bool HasAvatar => _avatar is not null;
@@ -7662,6 +8212,26 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         }
 
         public event PropertyChangedEventHandler? PropertyChanged;
+    }
+
+    public sealed class BotButtonViewModel
+    {
+        private readonly string _messageId;
+        private readonly string _botUserId;
+
+        public BotButtonViewModel(MainViewModel owner, BotButton model, string messageId, string botUserId)
+        {
+            Model = model;
+            _messageId = messageId;
+            _botUserId = botUserId;
+            ClickCommand = new RelayCommand(_ => _ = owner.HandleBotButtonAsync(model, _messageId, _botUserId));
+        }
+
+        public BotButton Model { get; }
+        public string Text => Model.Text;
+        public bool IsPrimary => string.Equals(Model.Style, "primary", StringComparison.OrdinalIgnoreCase);
+        public bool IsDanger => string.Equals(Model.Style, "danger", StringComparison.OrdinalIgnoreCase);
+        public ICommand ClickCommand { get; }
     }
 
     public sealed class MessageViewModel : INotifyPropertyChanged
@@ -7766,11 +8336,31 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
                 foreach (PollOption option in _poll.PollOptions)
                     PollOptions.Add(new PollOptionViewModel(this, option, 0, null));
             }
+
+            BotButtons = new ObservableCollection<BotButtonViewModel>();
+            PrimaryBotButtons = new ObservableCollection<BotButtonViewModel>();
+            SecondaryBotButtons = new ObservableCollection<BotButtonViewModel>();
+            if (model.Buttons is not null)
+            {
+                foreach (BotButton button in model.Buttons)
+                {
+                    var buttonViewModel = new BotButtonViewModel(owner, button, model.Id, model.Sender.Id);
+                    BotButtons.Add(buttonViewModel);
+                    if (buttonViewModel.IsPrimary) PrimaryBotButtons.Add(buttonViewModel);
+                    else SecondaryBotButtons.Add(buttonViewModel);
+                }
+            }
         }
 
         public ChatMessage Model { get; }
         public string Id => Model.Id;
         public ObservableCollection<PollOptionViewModel> PollOptions { get; }
+        public ObservableCollection<BotButtonViewModel> BotButtons { get; }
+        public ObservableCollection<BotButtonViewModel> PrimaryBotButtons { get; }
+        public ObservableCollection<BotButtonViewModel> SecondaryBotButtons { get; }
+        public bool HasBotButtons => BotButtons.Count > 0;
+        public bool HasPrimaryBotButtons => PrimaryBotButtons.Count > 0;
+        public bool HasSecondaryBotButtons => SecondaryBotButtons.Count > 0;
 
         public ICommand ReplyCommand { get; }
         public ICommand EditCommand { get; }
@@ -7926,7 +8516,6 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
             && !IsCall && !string.IsNullOrWhiteSpace(Model.Text)
             && !IsEmojiSticker && !IsIncompatibleMessage;
 
-        private const string LegacyAlgorithm = "GOST34.12-2015/KUZNYECHIK/CTR";
         private const int IgnisVersion = 1;
 
         /// <summary>Body area is usable for text/placeholder rendering.</summary>
@@ -7944,10 +8533,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
             }
         }
 
-        /// <summary>Message uses the legacy (pre-Ignis) scheme dropped by this client version.</summary>
-        public bool ShowLegacyPlaceholder => HasTextBody && Model.Algorithm == LegacyAlgorithm;
-
-        public bool IsIncompatibleMessage => ShowUpdatePlaceholder || ShowLegacyPlaceholder;
+        public bool IsIncompatibleMessage => ShowUpdatePlaceholder;
 
         private IImage? _emojiStickerImage;
         private bool _emojiStickerResolved;

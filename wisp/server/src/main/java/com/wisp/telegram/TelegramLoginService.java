@@ -47,7 +47,11 @@ public class TelegramLoginService {
     private volatile boolean running;
     private volatile String botUsername;
 
-    public record Profile(long id, String username, String displayName, byte[] photo, String photoExtension) {
+    public record Profile(long id, String username, String displayName, byte[] photo,
+                          String photoExtension, String photoUrl) {
+        public Profile(long id, String username, String displayName, byte[] photo, String photoExtension) {
+            this(id, username, displayName, photo, photoExtension, null);
+        }
     }
 
     public record Start(String link, String state, Instant expiresAt) {
@@ -139,8 +143,6 @@ public class TelegramLoginService {
     public boolean configured() {
         return properties.telegramConfigured();
     }
-
-
 
     private void runLoop() {
         String token = properties.telegramBotToken();
@@ -459,7 +461,10 @@ public class TelegramLoginService {
     }
 
     private String botUsername() {
-        String name = botUsername;
+        String name = properties.telegramBotUsername();
+        if (name == null || name.isBlank()) {
+            name = botUsername;
+        }
         if (name == null || name.isBlank()) {
             try {
                 fetchBotUsername(properties.telegramBotToken());

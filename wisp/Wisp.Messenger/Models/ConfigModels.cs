@@ -11,7 +11,9 @@ public sealed record LimitsConfig(
     public static LimitsConfig Default { get; } = new(4000, 300, 0, 524288000);
 }
 
-public sealed record ClientConfig(bool AllowDeleteOthersMessages);
+public sealed record ClientConfig(
+    bool AllowDeleteOthersMessages,
+    IReadOnlyDictionary<string, bool>? ServiceToggles = null);
 
 public sealed record RtcConfigResponse(IReadOnlyList<JsonElement>? IceServers);
 

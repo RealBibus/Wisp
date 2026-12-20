@@ -71,6 +71,7 @@ app:
   # и в окне входа появится кнопка «Войти через Telegram» (ник и аватарка
   # подтягиваются из профиля Telegram автоматически).
   telegram-bot-token: ${TELEGRAM_BOT_TOKEN:}
+  telegram-bot-username: ${TELEGRAM_BOT_USERNAME:}
   # HTTP-прокси для api.telegram.org (например http://127.0.0.1:10809), если
   # сервер не может достучаться до Telegram напрямую. Пусто — прямое соединение.
   telegram-proxy: ${TELEGRAM_PROXY:}

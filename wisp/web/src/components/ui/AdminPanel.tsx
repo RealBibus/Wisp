@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { ApiError, type ApiClient } from '../../api/api';
-import type { AdminTokenDto, LimitsDto } from '../../types';
+import type { AdminTokenDto, AdminUserDto, LimitsDto, ServiceToggleDto } from '../../types';
 
 interface Props {
   api: ApiClient;
@@ -15,6 +15,9 @@ export function AdminPanel({ api, secret, onSecretChange, onClose }: Props) {
   const [logs, setLogs] = useState<string[]>([]);
   const [label, setLabel] = useState('');
   const [newToken, setNewToken] = useState('');
+  const [services, setServices] = useState<ServiceToggleDto[]>([]);
+  const [userId, setUserId] = useState('');
+  const [adminUser, setAdminUser] = useState<AdminUserDto | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -47,6 +50,27 @@ export function AdminPanel({ api, secret, onSecretChange, onClose }: Props) {
     await loadTokens();
   });
 
+  const loadServices = () => run(async () => {
+    const response = await api.adminServices(secret);
+    setServices(response.items || []);
+  });
+
+  const toggleService = (item: ServiceToggleDto) => run(async () => {
+    const updated = await api.updateServiceToggle(secret, item.service, !item.enabled);
+    setServices((items) => items.map((s) => (s.service === updated.service ? updated : s)));
+  });
+
+  const loadAdminUser = () => run(async () => {
+    const found = await api.adminUser(secret, userId.trim());
+    setAdminUser(found);
+  });
+
+  const setAdminRole = (admin: boolean) => run(async () => {
+    if (!adminUser) return;
+    const updated = await api.setUserAdmin(secret, adminUser.id, admin);
+    setAdminUser(updated);
+  });
+
   return (
     <div className="wpf-modal-backdrop" onMouseDown={onClose}>
       <div className="wpf-admin-card" onMouseDown={(e) => e.stopPropagation()}>
@@ -73,6 +97,40 @@ export function AdminPanel({ api, secret, onSecretChange, onClose }: Props) {
             </div>
           ))}
         </div>
+        <div className="admin-row">
+          <button className="wpf-secondary" disabled={busy} onClick={() => void loadServices()}>Load services</button>
+        </div>
+        <div className="admin-token-list">
+          {services.map((item) => (
+            <div key={item.service} className="admin-item">
+              <label>
+                <input
+                  type="checkbox"
+                  checked={item.enabled}
+                  disabled={busy}
+                  onChange={() => void toggleService(item)}
+                />{' '}
+                {item.service}
+              </label>
+            </div>
+          ))}
+        </div>
+        <div className="admin-row">
+          <input
+            placeholder="User ID"
+            value={userId}
+            onChange={(e) => setUserId(e.target.value)}
+          />
+          <button className="wpf-ghost" disabled={busy || !userId.trim()} onClick={() => void loadAdminUser()}>Load user</button>
+        </div>
+        {adminUser && (
+          <div className="admin-item">
+            <span>{adminUser.username} ({adminUser.nickname || adminUser.id}) — {adminUser.isAdmin ? 'admin' : 'user'}</span>
+            <button className="wpf-ghost" disabled={busy} onClick={() => void setAdminRole(!adminUser.isAdmin)}>
+              {adminUser.isAdmin ? 'Remove admin' : 'Make admin'}
+            </button>
+          </div>
+        )}
         <div className="admin-status">{error}</div>
         <div className="admin-close-row"><button className="wpf-ghost" onClick={onClose}>Close</button></div>
       </div>

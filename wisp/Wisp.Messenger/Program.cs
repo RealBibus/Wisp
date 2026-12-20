@@ -10,6 +10,9 @@ internal static class Program
     [STAThread]
     public static void Main(string[] args)
     {
+        Wisp.Services.LegacyMigration.MigrateFromGoPing();
+        if (Wisp.Services.LegacyMigration.RestartGoPingAsWispIfNeeded()) return;
+
         // Dev-режим: WISP_ALLOW_MULTI=1 снимает одиночный инстанс.
         bool devMulti = Environment.GetEnvironmentVariable("WISP_ALLOW_MULTI") == "1";
         if (!devMulti && !AcquireSingleInstance())

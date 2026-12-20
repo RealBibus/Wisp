@@ -32,7 +32,8 @@ public class WebConfig implements WebMvcConfigurer {
         registry.addMapping("/**")
                 .allowedOriginPatterns(properties.corsOrigins().toArray(String[]::new))
                 .allowedMethods("GET", "POST", "PATCH", "DELETE", "OPTIONS")
-                .allowedHeaders("Authorization", "Content-Type", "X-Request-ID", "X-Admin-Secret")
+                .allowedHeaders("Authorization", "Content-Type", "X-Request-ID", "X-Admin-Secret",
+                "X-Client-API", "X-Device", "X-Platform", "X-City")
                 .exposedHeaders("X-Request-ID")
                 .maxAge(600);
     }
@@ -56,7 +57,8 @@ public class WebConfig implements WebMvcConfigurer {
         CorsConfiguration config = new CorsConfiguration();
         config.setAllowedOriginPatterns(properties.corsOrigins());
         config.setAllowedMethods(List.of("GET", "POST", "PATCH", "DELETE", "OPTIONS", "HEAD"));
-        config.setAllowedHeaders(List.of("Authorization", "Content-Type", "X-Request-ID", "X-Admin-Secret"));
+        config.setAllowedHeaders(List.of("Authorization", "Content-Type", "X-Request-ID", "X-Admin-Secret",
+                "X-Client-API", "X-Device", "X-Platform", "X-City"));
         config.setExposedHeaders(List.of("X-Request-ID"));
         config.setMaxAge(600L);
 

@@ -1165,3 +1165,213 @@ textarea { min-height: 40px; padding-top: 9px; line-height: 1.35; resize: none; 
 }
 .wpf-chat-list-column.compact .wpf-compact-search { max-height: 34px; margin: 6px auto 2px; opacity: 1; pointer-events: auto; }
 .wpf-compact-search:hover { background: var(--selected); color: var(--text); }
+
+/* ---- Telegram login ---- */
+.telegram-login { margin-top: 16px; display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.telegram-login-label { color: var(--faint); font-size: 12px; }
+.telegram-login-widget { min-height: 42px; display: flex; align-items: center; justify-content: center; }
+.telegram-login-hint { color: var(--faint); font-size: 11px; text-align: center; }
+.telegram-fallback-button { display: inline-flex; align-items: center; justify-content: center; gap: 0; }
+
+/* ---- Profile: birth date ---- */
+.profile-birthdate-toggle { margin-top: 10px; }
+
+/* ---- Profile: sessions ---- */
+.profile-sessions-section { margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--line); }
+.profile-sessions-list { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.profile-session-item {
+  display: flex; align-items: flex-start; gap: 10px;
+  padding: 12px; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--bg);
+}
+.profile-session-item.current { border-color: var(--accent); background: var(--accent-soft); }
+.profile-session-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.profile-session-title { display: flex; align-items: center; gap: 8px; }
+.profile-session-title b { color: var(--text); font-size: 13px; font-weight: 600; }
+.profile-session-current-badge {
+  padding: 2px 6px; border-radius: 6px; background: var(--accent); color: #fff;
+  font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em;
+}
+.profile-session-current-note { color: var(--faint); font-size: 11px; flex: none; align-self: center; }
+.profile-session-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; color: var(--muted); font-size: 12px; }
+.profile-session-ua {
+  color: var(--faint); font-size: 11px; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; max-width: 100%;
+}
+.profile-session-dates { display: flex; flex-wrap: wrap; gap: 4px 12px; color: var(--faint); font-size: 11px; }
+.profile-session-delete { flex: none; }
+.profile-session-confirm { display: flex; align-items: center; gap: 6px; flex: none; }
+.profile-session-confirm span { color: var(--muted); font-size: 12px; }
+.profile-sessions-error { color: var(--danger); font-size: 12px; margin-top: 8px; }
+.profile-sessions-loading, .profile-sessions-empty { color: var(--muted); font-size: 13px; padding: 12px 0; text-align: center; }
+
+/* ---- Profile: WISP BOT CREATOR ---- */
+.profile-bots-section { margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--line); }
+.profile-bot-create { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.profile-bot-create .wpf-field { width: 100%; }
+.profile-bot-create .wpf-primary { align-self: flex-start; }
+.profile-bots-list { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+.profile-bot-item {
+  display: flex; align-items: flex-start; gap: 10px;
+  padding: 12px; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--bg);
+}
+.profile-bot-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.profile-bot-title { display: flex; align-items: center; gap: 8px; }
+.profile-bot-title b { color: var(--text); font-size: 13px; font-weight: 600; }
+.profile-bot-description { color: var(--muted); font-size: 12px; line-height: 1.4; }
+.profile-bot-created { color: var(--faint); font-size: 11px; }
+.profile-bot-delete { flex: none; }
+.profile-bot-confirm { display: flex; align-items: center; gap: 6px; flex: none; }
+.profile-bot-confirm span { color: var(--muted); font-size: 12px; }
+.profile-bots-error { color: var(--danger); font-size: 12px; margin-top: 8px; }
+.profile-bots-loading, .profile-bots-empty { color: var(--muted); font-size: 13px; padding: 12px 0; text-align: center; }
+
+.profile-bot-apikey {
+  margin-top: 12px; padding: 14px; border: 1px solid var(--accent); border-radius: 10px;
+  background: var(--accent-soft);
+}
+.profile-bot-apikey-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.profile-bot-apikey-head b { color: var(--text); font-size: 13px; }
+.profile-bot-apikey-value {
+  display: flex; align-items: center; gap: 8px; margin-bottom: 8px;
+}
+.profile-bot-apikey-value code {
+  flex: 1; padding: 6px 10px; border-radius: 6px; background: var(--bg);
+  font-family: 'Cascadia Mono', Consolas, monospace; font-size: 12px; color: var(--accent);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.profile-bot-apikey-note { color: var(--muted); font-size: 12px; margin: 0 0 6px; }
+.profile-bot-apikey-instructions { margin: 0; padding-left: 18px; color: var(--muted); font-size: 12px; line-height: 1.6; }
+.profile-bot-apikey-instructions code {
+  padding: 1px 4px; border-radius: 4px; background: var(--bg);
+  font-family: 'Cascadia Mono', Consolas, monospace; font-size: 11px; color: var(--accent);
+}
+
+/* ---- Birth date display in other profiles ---- */
+.global-birthdate { color: var(--faint) !important; font-size: 11px !important; }
+.wpf-peer-birthdate { margin-top: 8px; color: var(--muted); font-size: 13px; }
+
+/* ---- Services ---- */
+.wpf-title-services { width: auto; min-width: 34px; padding: 0 9px; gap: 6px; font-size: 12px; }
+.wpf-title-services .glyph { font-size: 14px; }
+.services-panel { display: flex; flex-direction: column; }
+.services-head {
+  flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 24px 24px 16px; border-bottom: 1px solid var(--line);
+}
+.services-head p { margin: 5px 0 0; color: var(--muted); font-size: 12px; }
+.services-head .wpf-heading { font-size: 22px; }
+.services-tabs { flex: none; display: flex; gap: 6px; padding: 14px 24px 0; }
+.services-tab {
+  display: inline-flex; align-items: center; gap: 7px; min-height: 34px; padding: 0 12px;
+  border-radius: 9px; background: transparent; color: var(--muted); font-size: 12px; font-weight: 600;
+  transition: background .16s ease, color .16s ease;
+}
+.services-tab:hover { background: var(--surface-hover); color: var(--text); }
+.services-tab.active { background: var(--accent-soft); color: var(--accent); }
+.services-soon { padding: 2px 5px; border-radius: 5px; background: var(--surface-hover); color: var(--faint); font-size: 9px; text-transform: uppercase; }
+.services-scroll { flex: 1; min-height: 0; overflow-y: auto; }
+.services-content { display: flex; flex-direction: column; gap: 14px; padding: 18px 24px 28px; }
+.service-hero {
+  display: flex; align-items: flex-start; gap: 14px; padding: 18px;
+  border: 1px solid var(--line); border-radius: 14px; background: var(--surface);
+}
+.service-hero-icon, .wallgen-icon {
+  flex: none; display: grid; place-items: center; width: 48px; height: 48px;
+  border-radius: 13px; background: var(--accent-soft); color: var(--accent);
+}
+.service-hero h2, .wallgen-card h2 { margin: 0; color: var(--text); font-size: 18px; font-weight: 650; }
+.service-hero p, .wallgen-card p { margin: 7px 0 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
+.service-badges { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.service-badges span { padding: 4px 7px; border-radius: 6px; background: var(--surface-hover); color: var(--muted); font-size: 10px; }
+.service-card {
+  padding: 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface);
+}
+.service-card-title { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; color: var(--text); font-size: 14px; }
+.service-card .wpf-field-label { margin-top: 10px; }
+.service-card .wpf-field-label:first-of-type { margin-top: 0; }
+.service-textarea { height: 76px !important; padding-top: 9px !important; resize: vertical; }
+.service-create { margin-top: 14px; }
+.service-error { margin-top: 10px; color: var(--danger); font-size: 12px; }
+.service-status { margin-top: 8px; color: var(--accent); font-size: 12px; }
+.service-api-key { padding: 16px; border: 1px solid var(--accent); border-radius: 12px; background: var(--accent-soft); }
+.service-api-key-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.service-api-key-head b { color: var(--text); font-size: 13px; }
+.service-api-key-value { display: flex; align-items: center; gap: 8px; margin: 12px 0 8px; }
+.service-api-key-value code { flex: 1; min-width: 0; padding: 8px; overflow: hidden; border-radius: 7px; background: var(--bg); color: var(--accent); font-family: 'Cascadia Mono', Consolas, monospace; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.service-api-key p { margin: 0 0 8px; color: var(--muted); font-size: 12px; }
+.service-api-key ul { margin: 0; padding-left: 18px; color: var(--muted); font-size: 11px; line-height: 1.7; }
+.service-api-key code, .service-how code { padding: 1px 4px; border-radius: 4px; background: var(--bg); color: var(--accent); font-family: 'Cascadia Mono', Consolas, monospace; font-size: 10px; word-break: break-all; }
+.service-how ol { margin: 0; padding-left: 20px; color: var(--muted); font-size: 12px; line-height: 1.7; }
+.service-list-title { justify-content: space-between; }
+.service-empty { padding: 16px 0; color: var(--muted); font-size: 12px; text-align: center; }
+.service-bot-list { display: flex; flex-direction: column; gap: 8px; }
+.service-bot-item { display: flex; align-items: flex-start; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
+.service-bot-info { flex: 1; min-width: 0; }
+.service-bot-info b { color: var(--text); font-size: 13px; }
+.service-bot-info p { margin: 4px 0; color: var(--muted); font-size: 12px; line-height: 1.4; }
+.service-bot-info small { color: var(--faint); font-size: 10px; }
+.service-bot-confirm { display: flex; align-items: center; gap: 5px; flex: none; }
+.service-bot-confirm span { color: var(--muted); font-size: 11px; }
+.wpf-secondary.small { height: 26px; padding: 0 9px; font-size: 11px; }
+.wallgen-card { display: flex; flex-direction: column; align-items: flex-start; margin: 18px 24px; padding: 24px; }
+.wallgen-card .wallgen-icon { margin-bottom: 16px; }
+.wallgen-unavailable { display: inline-block; margin-top: 12px; padding: 5px 8px; border-radius: 7px; background: var(--surface-hover); color: var(--muted); font-size: 11px; font-weight: 600; }
+.wallgen-card .wpf-secondary { margin-top: 18px; }
+.wpf-peer-bot-badge { align-self: center; margin-top: 8px; padding: 3px 7px; border-radius: 6px; background: var(--accent-soft); color: var(--accent); font-size: 10px; font-weight: 700; letter-spacing: .08em; }
+.wpf-peer-bot-note { margin-top: 20px; padding: 10px; border-radius: 9px; background: var(--surface-hover); color: var(--muted); font-size: 12px; text-align: center; }
+.services-head, .services-tabs, .services-content { width: 100%; max-width: 860px; margin-left: auto; margin-right: auto; }
+.wallgen-card { max-width: 860px; margin-left: auto; margin-right: auto; }
+
+/* ---- Bot badges (chat list, message sender) ---- */
+.wpf-bot-badge {
+  display: inline-flex; align-items: center; flex: none;
+  margin-left: 6px;
+  padding: 1px 5px; border-radius: 5px;
+  background: var(--accent-soft); color: var(--accent);
+  font-size: 9px; font-weight: 700; letter-spacing: .06em;
+  text-transform: uppercase; vertical-align: middle;
+}
+.wpf-message-sender .wpf-bot-badge { margin-left: 6px; }
+.wpf-message-avatar-wrap { position: relative; flex: none; display: inline-flex; }
+.wpf-message-avatar-wrap .wpf-bot-badge { position: absolute; right: -4px; bottom: -4px; margin-left: 0; }
+.global-bot-start {
+  flex: none; align-self: center; padding: 4px 10px; border-radius: 8px;
+  background: var(--accent); color: #fff; font-size: 11px; font-weight: 600;
+}
+.global-bot-start:hover { opacity: .88; }
+.global-bot-hint { color: var(--accent) !important; }
+
+/* ---- Telegram-like bot buttons in messages ---- */
+.wpf-bot-buttons { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.wpf-bot-button {
+  display: block; width: 100%; min-height: 36px; padding: 7px 12px;
+  border: 1px solid var(--line); border-radius: 9px;
+  background: var(--surface); color: var(--accent);
+  font-size: 13px; font-weight: 500; text-align: center;
+  cursor: pointer; transition: background .15s ease, border-color .15s ease;
+}
+.wpf-bot-button:hover { background: var(--surface-hover); border-color: var(--accent); }
+.wpf-bot-button:active { background: var(--accent-soft); }
+.wpf-bot-button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.wpf-bot-button.primary:hover { background: var(--accent); opacity: .88; }
+.wpf-bot-button.danger { color: var(--danger); }
+.wpf-bot-button.danger:hover { border-color: var(--danger); background: var(--danger-soft); }
+.wpf-bot-button.secondary { color: var(--text); }
+.wpf-bot-callback-note { margin-top: 6px; color: var(--faint); font-size: 11px; font-style: italic; }
+
+/* ---- Bot edit form in Services panel ---- */
+.service-bot-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+.service-bot-item.editing { flex-direction: column; align-items: stretch; }
+.service-bot-edit {
+  display: flex; flex-direction: column; gap: 8px; width: 100%;
+  margin-top: 0; padding: 12px; border: 1px solid var(--accent); border-radius: 10px;
+  background: var(--accent-soft);
+}
+.service-bot-edit > b { color: var(--text); font-size: 13px; }
+.service-bot-edit .wpf-field-label { margin-top: 4px; }
+.service-bot-edit .wpf-field-label:first-of-type { margin-top: 0; }
+.service-bot-edit-actions { display: flex; gap: 8px; margin-top: 6px; }
+.service-bot-meta { color: var(--faint); font-size: 11px; }
+.wpf-primary.small { height: 26px; padding: 0 9px; font-size: 11px; }

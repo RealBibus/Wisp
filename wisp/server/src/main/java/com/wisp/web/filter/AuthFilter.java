@@ -33,6 +33,7 @@ public class AuthFilter extends OncePerRequestFilter {
             "/api/v1/auth/github/start",
             "/api/v1/auth/github/callback",
             "/api/v1/auth/github/poll",
+            "/api/v1/auth/telegram",
             "/api/v1/auth/telegram/start",
             "/api/v1/auth/telegram/poll",
             "/api/v1/users/username-available",
@@ -60,6 +61,7 @@ public class AuthFilter extends OncePerRequestFilter {
         if (!path.startsWith("/api/v1/")
                 || PUBLIC_PATHS.contains(path)
                 || path.startsWith("/api/v1/admin/")
+                || path.startsWith("/api/v1/bot-api/")
                 || path.startsWith("/api/v1/ws")) {
             filterChain.doFilter(request, response);
             return;
@@ -78,8 +80,11 @@ public class AuthFilter extends OncePerRequestFilter {
         }
 
         try {
-            UUID userId = tokens.parse(rawToken);
-            request.setAttribute(RequestContext.USER_ID_ATTRIBUTE, userId);
+            TokenService.ParsedToken parsed = tokens.parseWithSession(rawToken);
+            request.setAttribute(RequestContext.USER_ID_ATTRIBUTE, parsed.userId());
+            if (parsed.sessionId() != null) {
+                request.setAttribute(RequestContext.SESSION_ID_ATTRIBUTE, parsed.sessionId());
+            }
         } catch (ApiException e) {
             ErrorResponseWriter.write(response, objectMapper, HttpStatus.UNAUTHORIZED,
                     e.code(), e.getMessage(), e.details(), RequestContext.requestId(request));

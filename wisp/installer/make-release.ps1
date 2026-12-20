@@ -1,22 +1,13 @@
 <#
 .SYNOPSIS
-Prepares Wisp release files for upload to GitHub Releases.
+Prepares the Wisp beta release files for GitHub Releases.
 
 .DESCRIPTION
-1. Publishes the cross-platform Avalonia Wisp.Messenger (self-contained).
-2. Packs the publish output into output\Wisp-{Runtime}.zip.
-3. Writes the sha256 next to it as output\Wisp-{Runtime}.zip.sha256.
-4. For win-x64, also builds the native Inno Setup installer and its sha256.
+Win-x64 produces both OTA ZIP bundles, their SHA-256 files and the custom
+installer with the ZIP embedded. Other runtimes produce only their ZIP bundle.
 
-Manual steps after this script:
-1. Create a GitHub release with tag v{version from csproj}, for example v1.0.3.
-2. Attach Wisp-{Runtime}.zip, Wisp-{Runtime}.zip.sha256, and on Windows
-   Wisp-Setup-v{version}-{Runtime}.exe plus its .sha256 file.
-3. Clients discover the update automatically. The repository RealBibus/Wisp is built in.
-
-Usage:
-  powershell -ExecutionPolicy Bypass -File .\installer\make-release.ps1
-  powershell -ExecutionPolicy Bypass -File .\installer\make-release.ps1 -Runtime linux-x64
+After the build, create a GitHub prerelease with tag v{version}, attach all
+files from installer\output and enable the Beta updates channel in clients.
 #>
 
 [CmdletBinding()]
@@ -28,63 +19,35 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$repoRoot = Resolve-Path (Join-Path $scriptDir '..')
-$project = Join-Path $repoRoot 'Wisp.Messenger\Wisp.Messenger.csproj'
-$publishDir = Join-Path $scriptDir "publish\$Runtime"
-$outputDir = Join-Path $scriptDir 'output'
-
-# Version from csproj
+$project = Join-Path $scriptDir '..\Wisp.Messenger\Wisp.Messenger.csproj'
 [xml]$csproj = Get-Content $project
 $version = $csproj.Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1
-if (-not $version) { $version = '1.0.3' }
+if (-not $version) { $version = '1.2.1-beta.1' }
 
-$buildScript = Join-Path $scriptDir 'build-installer.ps1'
-Write-Host "==> Publishing Wisp v$version" -ForegroundColor Cyan
 if ($Runtime -eq 'win-x64') {
-    & $buildScript -Configuration $Configuration -Runtime $Runtime
+    & (Join-Path $scriptDir 'build-installer.ps1') -Configuration $Configuration -Runtime $Runtime
 } else {
-    & $buildScript -Configuration $Configuration -Runtime $Runtime -SkipInstaller
-}
-if (-not $?) { throw "publish failed" }
+    & (Join-Path $scriptDir 'build-installer.ps1') -Configuration $Configuration -Runtime $Runtime -SkipInstaller
+    if ($LASTEXITCODE -ne 0) { throw 'publish failed' }
 
-New-Item -ItemType Directory -Force -Path $outputDir | Out-Null
-$zipPath = Join-Path $outputDir "Wisp-$Runtime.zip"
-if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
-
-Write-Host "==> Packing $zipPath" -ForegroundColor Cyan
-Compress-Archive -Path (Join-Path $publishDir '*') -DestinationPath $zipPath -CompressionLevel Optimal
-
-$hash = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
-$shaPath = "$zipPath.sha256"
-Set-Content -Path $shaPath -Value "$hash  Wisp-$Runtime.zip" -Encoding ascii
-
-$sizeMb = [math]::Round((Get-Item $zipPath).Length / 1MB, 1)
-Write-Host ""
-Write-Host "==> Release files ready:" -ForegroundColor Green
-Write-Host "    $zipPath ($sizeMb MB)"
-Write-Host "    $shaPath"
-Write-Host "    sha256: $hash"
-
-if ($Runtime -eq 'win-x64') {
-    $installerName = "Wisp-Setup-v$version-$Runtime.exe"
-    $installerPath = Join-Path $outputDir $installerName
-    if (-not (Test-Path $installerPath)) { throw "Installer was not produced: $installerPath" }
-    $installerHash = (Get-FileHash $installerPath -Algorithm SHA256).Hash.ToLowerInvariant()
-    $installerShaPath = "$installerPath.sha256"
-    Set-Content -Path $installerShaPath -Value "$installerHash  $installerName" -Encoding ascii
-    $installerMb = [math]::Round((Get-Item $installerPath).Length / 1MB, 1)
-    Write-Host "    $installerPath ($installerMb MB)"
-    Write-Host "    $installerShaPath"
-    Write-Host "    installer sha256: $installerHash"
+    $outputDir = Join-Path $scriptDir 'output'
+    $publishDir = Join-Path $scriptDir "publish\$Runtime"
+    New-Item -ItemType Directory -Force -Path $outputDir | Out-Null
+    $zipPath = Join-Path $outputDir "Wisp-$Runtime.zip"
+    if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
+    Compress-Archive -Path (Join-Path $publishDir '*') -DestinationPath $zipPath -CompressionLevel Optimal
+    $name = Split-Path -Leaf $zipPath
+    $hash = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    Set-Content -Path "$zipPath.sha256" -Value "$hash  $name" -Encoding ascii
+    Write-Host "==> $zipPath" -ForegroundColor Green
+    Write-Host "    sha256: $hash" -ForegroundColor Green
 }
 
-Write-Host ""
+if ($LASTEXITCODE -ne 0) { throw 'release build failed' }
+
+Write-Host "" -ForegroundColor Yellow
 Write-Host "Next steps:" -ForegroundColor Yellow
-Write-Host "  1. Create a GitHub release with tag v$version"
-Write-Host "  2. Attach Wisp-$Runtime.zip and Wisp-$Runtime.zip.sha256"
-if ($Runtime -eq 'win-x64') {
-    Write-Host "     Also attach Wisp-Setup-v$version-$Runtime.exe and its .sha256 file"
-}
-Write-Host "  3. Clients pick up the release through the built-in updater"
+Write-Host "  1. Create a GitHub prerelease with tag v$version"
+Write-Host "  2. Attach every file from $scriptDir\output"
+Write-Host "  3. Mark the release as prerelease; clients use Settings -> Updates -> Beta updates"

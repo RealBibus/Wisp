@@ -18,6 +18,7 @@ public sealed class AppSettings
 
     public bool ScreenShareShowCursor { get; set; } = true;
     public bool UseBetaUpdates { get; set; }
+    public string FirstRunBannerVersion { get; set; } = string.Empty;
     public bool LaunchOnStartup { get; set; }
 
     private string _updateGitHubRepo = UpdateService.DefaultGitHubRepo;
@@ -157,6 +158,8 @@ public static class AppSettingsStore
             AppSettings? loaded = JsonSerializer.Deserialize<AppSettings>(json, Json);
             AppSettings settings = loaded ?? new AppSettings();
             settings.Servers ??= new List<ServerEntry>();
+            if (settings.UpdateGitHubRepo.Contains("GoPing", StringComparison.OrdinalIgnoreCase))
+                settings.UpdateGitHubRepo = UpdateService.DefaultGitHubRepo;
             return settings;
         }
         catch
